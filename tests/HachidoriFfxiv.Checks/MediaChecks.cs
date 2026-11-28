@@ -93,6 +93,7 @@ static class MediaChecks
         CheckBgmSceneSelectionAndVoiceDetection(check);
         CheckPluginAudioAndScdVoiceExtraction(check);
         CheckPerformancePresetsAndTimelineCaches(check);
+        CheckVoicedDialogueBlurAndNonSpokenExceptions(check);
 
         // ------------------------------------------------------------------- GIF
         var frames = Enumerable.Range(0, 3).Select(f =>
@@ -228,6 +229,102 @@ static class MediaChecks
 
         check(Ffmpeg.ManagedPath(@"C:\cfg").EndsWith(@"bin\ffmpeg.exe", StringComparison.OrdinalIgnoreCase),
             "managed FFmpeg installs under the plugin config bin directory");
+    }
+
+    private static void CheckVoicedDialogueBlurAndNonSpokenExceptions(Action<bool, string> check)
+    {
+        // Language tag parsing & sibling language path generation.
+        check(VoiceLinePath.TryGetLanguageCode("cut/ex1/sound/VOICEM/VOICEMAN_03003/vo_VOICEMAN_03003_N00010_m_ja.scd", out var prefix, out var lang)
+              && prefix == "cut/ex1/sound/VOICEM/VOICEMAN_03003/vo_VOICEMAN_03003_N00010_m_"
+              && lang == "ja",
+            "VoiceLinePath parses _ja.scd language suffix cleanly");
+        var siblings = VoiceLinePath.SiblingLanguagePaths("sound/voice/Vo_Line/8201197_ja.scd");
+        check(siblings.Count == 3
+              && siblings[0] == "sound/voice/Vo_Line/8201197_en.scd"
+              && siblings[1] == "sound/voice/Vo_Line/8201197_de.scd"
+              && siblings[2] == "sound/voice/Vo_Line/8201197_fr.scd",
+            "VoiceLinePath resolves sibling language SCD paths in preferred comparison order");
+        check(!VoiceLinePath.TryGetLanguageCode("cut/ex1/sound/voicem/vo_dragon_roar.scd", out _, out _),
+            "VoiceLinePath recognizes voice paths without a language tag");
+
+        // Cross-language SCD byte identity detection (Dragonspeak / creature vocalizations vs localized speech).
+        byte[] dragonScd = [1, 2, 3, 4, 5, 6, 7, 8];
+        byte[] humanJaScd = [10, 20, 30, 40, 50, 60];
+        byte[] humanEnScd = [10, 20, 30, 99, 50, 60, 70];
+        var vfs = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["cut/ex1/sound/voicem/voiceman_03003/vo_voiceman_03003_N00010_m_ja.scd"] = dragonScd,
+            ["cut/ex1/sound/voicem/voiceman_03003/vo_voiceman_03003_N00010_m_en.scd"] = [.. dragonScd],
+            ["cut/ex1/sound/voicem/voiceman_03003/vo_voiceman_03003_N00030_m_ja.scd"] = humanJaScd,
+            ["cut/ex1/sound/voicem/voiceman_03003/vo_voiceman_03003_N00030_m_en.scd"] = humanEnScd,
+            ["sound/voice/vo_line/8201197_ja.scd"] = dragonScd,
+            ["sound/voice/vo_line/8201197_de.scd"] = [.. dragonScd], // _en missing -> falls back to _de
+            ["sound/voice/vo_line/9999999_ja.scd"] = humanJaScd,     // no sibling language present
+        };
+        byte[]? ReadVfs(string p) => vfs.TryGetValue(p, out var b) ? b : null;
+
+        check(VoiceLinePath.IsLanguageIndependentVoice("cut/ex1/sound/voicem/voiceman_03003/vo_voiceman_03003_N00010_m_ja.scd", ReadVfs),
+            "identical JA/EN SCD bytes classify Dragonspeak/creature audio as language-independent");
+        check(!VoiceLinePath.IsLanguageIndependentVoice("cut/ex1/sound/voicem/voiceman_03003/vo_voiceman_03003_N00030_m_ja.scd", ReadVfs),
+            "different JA/EN SCD bytes classify localized speech as spoken language");
+        check(VoiceLinePath.IsLanguageIndependentVoice("sound/voice/vo_line/8201197_ja.scd", ReadVfs),
+            "language-independence check falls back to DE/FR when EN sibling is absent");
+        check(VoiceLinePath.IsLanguageIndependentVoice("cut/ex1/sound/voicem/vo_untagged_creature.scd", ReadVfs),
+            "voice SCD without a language suffix is treated as language-independent");
+        check(!VoiceLinePath.IsLanguageIndependentVoice("sound/voice/vo_line/9999999_ja.scd", ReadVfs),
+            "localized-tagged SCD without any sibling files conservatively remains localized speech");
+
+        // VoicedDialogueBlurPolicy decision matrix.
+        const long tps = 10_000_000;
+        var localizedVoice = new VoicePlaybackEvent("cut/ex1/sound/voicem/vo_human_ja.scd", VoiceLineKind.Cutscene, 10 * tps)
+        {
+            IsLanguageIndependent = false,
+            DurationSeconds = 3.0,
+        };
+        var dragonVoice = new VoicePlaybackEvent("cut/ex1/sound/voicem/vo_dragon_ja.scd", VoiceLineKind.Cutscene, 10 * tps)
+        {
+            IsLanguageIndependent = true,
+            DurationSeconds = 4.0,
+        };
+        var pendingVoice = new VoicePlaybackEvent("cut/ex1/sound/voicem/vo_pending_ja.scd", VoiceLineKind.Cutscene, 10 * tps);
+
+        check(VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, true, true, false, "エスティニアン", localizedVoice, 11 * tps, tps),
+            "voiced blur activates on localized voiced Talk lines");
+        check(!VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, true, true, false, "エスティニアン", null, 11 * tps, tps),
+            "voiced blur never activates on unvoiced Talk lines");
+        check(!VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, true, true, false, "フレースヴェルグ", dragonVoice, 11 * tps, tps),
+            "voiced blur automatically skips Dragonspeak and non-spoken creature voices");
+        check(VoicedDialogueBlurPolicy.ShouldBlur(true, false, false, true, true, false, "フレースヴェルグ", dragonVoice, 11 * tps, tps),
+            "disabling the non-spoken creature exception allows blurring language-independent voices");
+        check(!VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, true, true, false, "ニーズヘッグ", pendingVoice, 11 * tps, tps),
+            "voiced blur waits while language-independence is still resolving so dragon lines never flash blurred");
+        check(!VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, false, true, true, "アルフィノ", localizedVoice, 11 * tps, tps)
+              && VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, true, true, true, "アルフィノ", localizedVoice, 11 * tps, tps),
+            "voiced blur respects the Include battle talk toggle");
+        check(!VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, true, false, false, "アルフィノ", localizedVoice, 11 * tps, tps),
+            "voiced blur ignores non-dialogue sources like Chat");
+        check(!VoicedDialogueBlurPolicy.ShouldBlur(true, true, false, true, true, false, "モーグリ", localizedVoice, 11 * tps, tps, "アルファ、モーグリ\nチョコボ"),
+            "voiced blur honors custom excluded speaker lists (Japanese comma and newline separated)");
+        check(VoicedDialogueBlurPolicy.ShouldBlur(true, true, true, true, true, false, "エスティニアン", localizedVoice, 12 * tps, tps)
+              && !VoicedDialogueBlurPolicy.ShouldBlur(true, true, true, true, true, false, "エスティニアン", localizedVoice, 14 * tps, tps),
+            "reveal-after-voice stays blurred during playback and reveals after clip duration + grace");
+
+        localizedVoice.EndTicks = 12 * tps;
+        check(!VoicedDialogueBlurPolicy.ShouldBlur(true, true, true, true, true, false, "エスティニアン", localizedVoice, 12 * tps + tps / 2, tps),
+            "reveal-after-voice honors observed SoundManager EndTicks");
+
+        // Voice-finished indicator timing (by SCD duration and by observed SoundManager EndTicks).
+        var playingVoice = new VoicePlaybackEvent("cut/ex1/sound/voicem/vo_playing_ja.scd", VoiceLineKind.Cutscene, 10 * tps)
+        {
+            DurationSeconds = 2.5,
+        };
+        check(VoicedDialogueBlurPolicy.SecondsSinceVoiceFinished(playingVoice, 11 * tps, tps) is null
+              && VoicedDialogueBlurPolicy.SecondsSinceVoiceFinished(playingVoice, 12 * tps + tps / 2, tps) is null
+              && VoicedDialogueBlurPolicy.SecondsSinceVoiceFinished(playingVoice, 13 * tps, tps) is > 0.3,
+            "voice-finished indicator stays hidden while speaking and reports elapsed time after SCD duration + settle margin");
+        playingVoice.EndTicks = 11 * tps + tps / 2;
+        check(VoicedDialogueBlurPolicy.SecondsSinceVoiceFinished(playingVoice, 12 * tps, tps) is > 0.3,
+            "voice-finished indicator triggers immediately after observed SoundManager EndTicks");
     }
 
     private static void CheckOstExtractionAndMixing(Action<bool, string> check)

@@ -222,6 +222,21 @@ public sealed class LineTimeline
             return span.Voice;
     }
 
+    /// <summary>The newest currently open dialogue span for <paramref name="source"/>, or null if closed.</summary>
+    public LineSpan? CurrentOpenSpan(LineSource source)
+    {
+        lock (gate)
+        {
+            for (var i = spans.Count - 1; i >= 0; i--)
+            {
+                var s = spans[i];
+                if (s.End is null && s.Line.Source == source)
+                    return s;
+            }
+        }
+        return null;
+    }
+
     public byte[]? ScreenshotOf(LineSpan span)
     {
         lock (gate)

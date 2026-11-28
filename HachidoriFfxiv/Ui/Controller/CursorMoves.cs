@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using Dalamud.Bindings.ImGui;
 
 namespace HachidoriFfxiv.Ui;
 
@@ -398,9 +399,13 @@ public sealed class ControllerBacklogState
     public BacklogSnapEdge PendingSnap { get; private set; }
     public float PendingSnapX { get; private set; }
 
-    /// <summary>True when entering controller mode should land directly in the backlog instead of HUD widgets.</summary>
-    public static bool ShouldAutoOpenOnEnter(bool autoOpenEnabled, bool hasLiveDialogue, bool hasNonHudWindow, int backlogCount) =>
-        autoOpenEnabled && !hasLiveDialogue && !hasNonHudWindow && backlogCount > 0;
+    /// <summary>
+    /// True when entering controller mode should land directly in the backlog instead of HUD widgets:
+    /// only during a cutscene/quest event when no live dialogue text or non-HUD choice window is showing,
+    /// never during freeroam.
+    /// </summary>
+    public static bool ShouldAutoOpenOnEnter(bool autoOpenEnabled, bool inCutscene, bool hasLiveDialogue, bool hasNonHudWindow, int backlogCount) =>
+        autoOpenEnabled && inCutscene && !hasLiveDialogue && !hasNonHudWindow && backlogCount > 0;
 
     /// <summary>True when FFXIV advanced or closed a live dialogue line while the user was actively scanning it.</summary>
     public static bool ShouldPinOnLiveAdvance(bool pinEnabled, long trackedLiveLineId, long? currentLiveDialogueId, bool liveDialogueVisible) =>
@@ -585,5 +590,74 @@ public sealed class ControllerBacklogState
             }
         }
         return best;
+    }
+}
+
+/// <summary>
+/// Neutralizes Dalamud's full-viewport translucent dark tint drawn onto the ImGui background draw list
+/// while <c>EnableGamepadNav</c> is active, leaving all smaller plugin overlays and banners untouched.
+/// </summary>
+public static unsafe class ControllerScreenTint
+{
+    /// <summary>Clears any full-viewport dark tint quads on the main viewport's background draw list.</summary>
+    public static int ClearBackgroundTint()
+    {
+        var vp = ImGui.GetMainViewport();
+        if (vp.Size.X <= 1f || vp.Size.Y <= 1f)
+            return 0;
+        return ClearViewportTintQuads(ImGui.GetBackgroundDrawList(), vp.Pos, vp.Pos + vp.Size);
+    }
+
+    /// <summary>Zeroes vertex alpha on full-viewport translucent dark tint quads in <paramref name="drawList"/>.</summary>
+    public static int ClearViewportTintQuads(ImDrawListPtr drawList, Vector2 vpMin, Vector2 vpMax)
+    {
+        var vtxBuf = drawList.VtxBuffer;
+        var count = vtxBuf.Size;
+        if (count < 4 || vtxBuf.Data == null)
+            return 0;
+
+        var cleared = 0;
+        const float eps = 2f;
+        for (var i = 0; i <= count - 4; i++)
+        {
+            var v0 = vtxBuf.Data[i];
+            if (!IsTintColor(v0.Col))
+                continue;
+
+            var v1 = vtxBuf.Data[i + 1];
+            var v2 = vtxBuf.Data[i + 2];
+            var v3 = vtxBuf.Data[i + 3];
+            if (v1.Col != v0.Col || v2.Col != v0.Col || v3.Col != v0.Col)
+                continue;
+
+            var minX = MathF.Min(MathF.Min(v0.Pos.X, v1.Pos.X), MathF.Min(v2.Pos.X, v3.Pos.X));
+            var minY = MathF.Min(MathF.Min(v0.Pos.Y, v1.Pos.Y), MathF.Min(v2.Pos.Y, v3.Pos.Y));
+            var maxX = MathF.Max(MathF.Max(v0.Pos.X, v1.Pos.X), MathF.Max(v2.Pos.X, v3.Pos.X));
+            var maxY = MathF.Max(MathF.Max(v0.Pos.Y, v1.Pos.Y), MathF.Max(v2.Pos.Y, v3.Pos.Y));
+
+            if (MathF.Abs(minX - vpMin.X) <= eps
+                && MathF.Abs(minY - vpMin.Y) <= eps
+                && MathF.Abs(maxX - vpMax.X) <= eps
+                && MathF.Abs(maxY - vpMax.Y) <= eps)
+            {
+                vtxBuf.Data[i].Col = 0;
+                vtxBuf.Data[i + 1].Col = 0;
+                vtxBuf.Data[i + 2].Col = 0;
+                vtxBuf.Data[i + 3].Col = 0;
+                cleared++;
+                i += 3;
+            }
+        }
+
+        return cleared;
+    }
+
+    private static bool IsTintColor(uint abgr)
+    {
+        var a = (abgr >> 24) & 0xFF;
+        var b = (abgr >> 16) & 0xFF;
+        var g = (abgr >> 8) & 0xFF;
+        var r = abgr & 0xFF;
+        return a is >= 0x10 and <= 0xB0 && r <= 0x40 && g <= 0x40 && b <= 0x40;
     }
 }

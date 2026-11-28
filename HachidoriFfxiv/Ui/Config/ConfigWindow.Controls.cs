@@ -940,6 +940,30 @@ public sealed partial class ConfigWindow
     private void DrawReaderOpacityControl() =>
         NumberFloat("Reader opacity", () => config.ReaderBackgroundAlpha, v => { config.ReaderBackgroundAlpha = v; Changed(true); }, 0f, 1f, Defaults.ReaderBackgroundAlpha, "%.2f");
 
+    private void DrawVoicedBlurExceptNonSpokenControl()
+    {
+        Checkbox("Exclude dragons & non-spoken creatures", () => config.VoicedBlurExceptNonSpoken, v => config.VoicedBlurExceptNonSpoken = v);
+        HelpMarker("Automatically skips blur when the voice track is identical across game languages (such as Dragonspeak and creature vocalizations that don't speak actual words).");
+    }
+
+    private void DrawVoicedBlurStrengthControl() =>
+        NumberFloat("Blur strength", () => config.VoicedBlurStrength, v => config.VoicedBlurStrength = v, 6f, 32f, Defaults.VoicedBlurStrength, "%.0f", "px",
+            "Radius of the frosted blur over voiced dialogue text.", deferSave: config.Save);
+
+    private void DrawVoicedBlurOpacityControl() =>
+        NumberFloat("Box blend opacity", () => config.VoicedBlurOpacity, v => config.VoicedBlurOpacity = v, 0f, 0.95f, Defaults.VoicedBlurOpacity, "%.2f",
+            help: "How strongly to blend the textbox's own background color over the blur to soften dark text outlines.", deferSave: config.Save);
+
+    private void DrawVoicedBlurExcludedSpeakersControl()
+    {
+        var excluded = config.VoicedBlurExcludedSpeakers;
+        if (ImGui.InputTextWithHint("Extra excluded speakers", "comma-separated names (optional)", ref excluded, 512))
+            config.VoicedBlurExcludedSpeakers = excluded;
+        if (ImGui.IsItemDeactivatedAfterEdit())
+            config.Save();
+        HelpMarker("Optional speaker names that will never be blurred (comma or newline separated). Dragonspeak and non-spoken creature voices are already excluded automatically.");
+    }
+
     private void DrawHistorySizeControl() =>
         NumberInt("History size", () => config.HistorySize, v => { config.HistorySize = v; Changed(true); }, 10, 500, Defaults.HistorySize);
 

@@ -19,6 +19,7 @@ public sealed class ReaderWindow : Window
     private readonly TextCapture capture;
     private readonly PopupManager popups;
     private readonly Fonts fonts;
+    private readonly Func<GameLine, bool>? shouldBlurLine;
     private GameLine? scrolledTo;
     private Vector2 windowMin;
     private Vector2 windowMax;
@@ -33,13 +34,14 @@ public sealed class ReaderWindow : Window
     private GameLine? browsing;
     private DateTime lastAttended = DateTime.UtcNow;
 
-    public ReaderWindow(Configuration config, TextCapture capture, PopupManager popups, Fonts fonts)
+    public ReaderWindow(Configuration config, TextCapture capture, PopupManager popups, Fonts fonts, Func<GameLine, bool>? shouldBlurLine = null)
         : base("Hachidori Reader##hachidori-ffxiv-reader", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoCollapse)
     {
         this.config = config;
         this.capture = capture;
         this.popups = popups;
         this.fonts = fonts;
+        this.shouldBlurLine = shouldBlurLine;
         Size = new Vector2(720, 140);
         SizeCondition = ImGuiCond.FirstUseEver;
         RespectCloseHotkey = false;
@@ -224,6 +226,19 @@ public sealed class ReaderWindow : Window
         {
             using (fonts.Popup.Push())
                 ImGui.TextColored(new Vector4(0.73f, 0.55f, 0.94f, 1f), line.Speaker);
+        }
+
+        var hoveredWindow = ImGui.IsMousePosValid() && ImGui.IsMouseHoveringRect(windowMin, windowMax, false);
+        if (shouldBlurLine?.Invoke(line) == true && !(config.VoicedBlurRevealOnHover && (hoveredWindow || popups.AnyOpen)))
+        {
+            var scale = ImGuiHelpers.GlobalScale;
+            var boxPos = ImGui.GetCursorScreenPos();
+            var boxSize = new Vector2(Math.Max(120f * scale, width), Math.Max(34f * scale, ImGui.GetTextLineHeight() * 1.6f));
+            var draw = ImGui.GetWindowDrawList();
+            draw.AddRectFilled(boxPos, boxPos + boxSize, 0xCC242220u, 6f * scale);
+            ImGui.Dummy(boxSize);
+            ImGuiHelpers.ScaledDummy(2);
+            return;
         }
 
         var hit = RichText.Draw(line.Block, width, popups.HighlightFor(line.Block, 0));

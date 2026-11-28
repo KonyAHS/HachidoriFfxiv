@@ -1,9 +1,22 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Common.Math;
 using FFXIVClientStructs.FFXIV.Component.GUI;
+using Vector2 = System.Numerics.Vector2;
 
 namespace HachidoriFfxiv.Capture;
+
+/// <summary>Viewport-relative screen bounds of a visible dialogue body box (Talk, TalkSubtitle, or _BattleTalk).</summary>
+internal readonly record struct DialogueBoxTarget(
+    string Addon,
+    LineSource Source,
+    Vector2 Min,
+    Vector2 Max,
+    bool HasBgSample = false,
+    Vector2 BgSampleMin = default,
+    Vector2 BgSampleMax = default);
 
 /// <summary>Snapshot of patch-sensitive FFXIV UI addon hooks for diagnostics.</summary>
 internal readonly record struct UiInteropHealth(
@@ -146,6 +159,224 @@ internal static unsafe class GameUiInterop
 
     internal static bool IsTooltipAddon(AtkUnitBase* unit, string name) =>
         GameUiHeuristics.IsTooltipAddon(name, unit != null ? unit->DepthLayer : null);
+
+    /// <summary>
+    /// Collects viewport-relative screen bounds of visible dialogue text boxes (excluding speaker nameplates
+    /// where separated) on <c>Framework.Update</c> so overlays never dereference game pointers on Draw.
+    /// </summary>
+    internal static void CollectVisibleDialogueBoxes(bool includeTalk, bool includeBattleTalk, List<DialogueBoxTarget> output)
+    {
+        output.Clear();
+        if (includeTalk)
+        {
+            var talk = DalamudServices.GameGui.GetAddonByName("Talk");
+            if (!talk.IsNull && talk.IsVisible
+                && TryGetTalkBodyBounds((AtkUnitBase*)talk.Address, out var tMin, out var tMax, out var hasBg, out var bgMin, out var bgMax))
+            {
+                output.Add(new DialogueBoxTarget("Talk", LineSource.Talk, tMin, tMax, hasBg, bgMin, bgMax));
+            }
+
+            var subtitle = DalamudServices.GameGui.GetAddonByName("TalkSubtitle");
+            if (!subtitle.IsNull && subtitle.IsVisible
+                && TryGetTalkSubtitleBounds((AtkUnitBase*)subtitle.Address, out var sMin, out var sMax))
+            {
+                output.Add(new DialogueBoxTarget("TalkSubtitle", LineSource.Talk, sMin, sMax));
+            }
+        }
+
+        if (includeBattleTalk)
+        {
+            var battle = DalamudServices.GameGui.GetAddonByName("_BattleTalk");
+            if (!battle.IsNull && battle.IsVisible
+                && TryGetBattleTalkBodyBounds((AtkUnitBase*)battle.Address, out var bMin, out var bMax))
+            {
+                output.Add(new DialogueBoxTarget("_BattleTalk", LineSource.BattleTalk, bMin, bMax));
+            }
+        }
+    }
+
+    private static bool TryGetTalkBodyBounds(
+        AtkUnitBase* unit,
+        out Vector2 min,
+        out Vector2 max,
+        out bool hasBgSample,
+        out Vector2 bgSampleMin,
+        out Vector2 bgSampleMax)
+    {
+        min = Vector2.Zero;
+        max = Vector2.Zero;
+        hasBgSample = false;
+        bgSampleMin = Vector2.Zero;
+        bgSampleMax = Vector2.Zero;
+        if (!TryGetTalkNodes(unit, out _, out var body) || body == null || !body->IsVisible())
+            return false;
+        if (body->NodeText.AsSpan().IsEmpty)
+            return false;
+
+        Bounds bounds;
+        body->GetBounds(&bounds);
+        min = new Vector2(bounds.Pos1.X, bounds.Pos1.Y);
+        max = new Vector2(bounds.Pos2.X, bounds.Pos2.Y);
+        if (max.X <= min.X + 4f || max.Y <= min.Y + 4f)
+            return false;
+
+        // Sample a clean vertical strip of interior Talk background just to the left of the body
+        // text (inside the box frame, below the speaker nameplate, away from the advance arrow),
+        // so the frosted blur naturally matches the active UI theme (Parchment, Dark, Classic Blue, etc.).
+        if (unit->RootNode != null)
+        {
+            Bounds rootBounds;
+            unit->RootNode->GetBounds(&rootBounds);
+            var leftMargin = min.X - rootBounds.Pos1.X;
+            var boxHeight = max.Y - min.Y;
+            if (leftMargin >= 24f && boxHeight >= 20f)
+            {
+                var sampleRight = min.X - 4f;
+                var sampleLeft = MathF.Max(rootBounds.Pos1.X + leftMargin * 0.45f, sampleRight - 8f);
+                if (sampleRight - sampleLeft >= 2f)
+                {
+                    var yPad = MathF.Min(8f, boxHeight * 0.2f);
+                    bgSampleMin = new Vector2(sampleLeft, min.Y + yPad);
+                    bgSampleMax = new Vector2(sampleRight, max.Y - yPad);
+                    hasBgSample = bgSampleMax.Y > bgSampleMin.Y + 2f;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryGetTalkSubtitleBounds(AtkUnitBase* unit, out Vector2 min, out Vector2 max)
+    {
+        min = new Vector2(float.MaxValue);
+        max = new Vector2(float.MinValue);
+        var manager = unit->UldManager;
+        if (manager.NodeList == null || manager.NodeListCount > 512)
+            return false;
+
+        var found = false;
+        for (var i = 0; i < manager.NodeListCount; i++)
+        {
+            var node = manager.NodeList[i];
+            if (node == null || node->Type != NodeType.Text || !node->IsVisible())
+                continue;
+            var textNode = (AtkTextNode*)node;
+            var raw = textNode->NodeText.AsSpan();
+            if (raw.IsEmpty)
+                continue;
+
+            Bounds bounds;
+            textNode->GetBounds(&bounds);
+            var nMin = new Vector2(bounds.Pos1.X, bounds.Pos1.Y);
+            var nMax = new Vector2(bounds.Pos2.X, bounds.Pos2.Y);
+            if (nMax.X <= nMin.X + 4f || nMax.Y <= nMin.Y + 4f)
+                continue;
+
+            // Tighten floating subtitle bounds around actual drawn text when wider than needed,
+            // so we blur only the subtitle rather than a wide transparent strip of the cutscene.
+            if (textNode->Width > 0 && textNode->Height > 0 && TryMeasureTightSubtitle(textNode, raw, nMin, nMax, out var tightMin, out var tightMax))
+            {
+                nMin = tightMin;
+                nMax = tightMax;
+            }
+
+            min = Vector2.Min(min, nMin);
+            max = Vector2.Max(max, nMax);
+            found = true;
+        }
+
+        return found && max.X > min.X + 4f && max.Y > min.Y + 4f;
+    }
+
+    private static bool TryMeasureTightSubtitle(AtkTextNode* node, ReadOnlySpan<byte> raw, Vector2 nodeMin, Vector2 nodeMax, out Vector2 min, out Vector2 max)
+    {
+        min = nodeMin;
+        max = nodeMax;
+        if (raw.Length > 4096)
+            return false;
+
+        Span<byte> nulTerm = raw.Length < 1024 ? stackalloc byte[raw.Length + 1] : new byte[raw.Length + 1];
+        raw.CopyTo(nulTerm);
+        nulTerm[^1] = 0;
+        ushort drawW = 0, drawH = 0;
+        fixed (byte* ptr = nulTerm)
+            node->GetTextDrawSize(&drawW, &drawH, ptr);
+        if (drawW == 0 || drawH == 0)
+            return false;
+
+        var scaleX = (nodeMax.X - nodeMin.X) / node->Width;
+        var scaleY = (nodeMax.Y - nodeMin.Y) / node->Height;
+        var scaledW = Math.Min(nodeMax.X - nodeMin.X, drawW * scaleX);
+        var scaledH = Math.Min(nodeMax.Y - nodeMin.Y, drawH * scaleY);
+        if (scaledW <= 4f || scaledH <= 4f)
+            return false;
+
+        var align = (int)node->AlignmentType;
+        var hAlign = align % 3; // 0 = left, 1 = center, 2 = right
+        var vAlign = align / 3; // 0 = top, 1 = middle, 2 = bottom
+
+        var x0 = hAlign switch
+        {
+            1 => (nodeMin.X + nodeMax.X - scaledW) * 0.5f,
+            2 => nodeMax.X - scaledW,
+            _ => nodeMin.X,
+        };
+        var y0 = vAlign switch
+        {
+            1 => (nodeMin.Y + nodeMax.Y - scaledH) * 0.5f,
+            2 => nodeMax.Y - scaledH,
+            _ => nodeMin.Y,
+        };
+
+        min = new Vector2(Math.Max(nodeMin.X, x0), Math.Max(nodeMin.Y, y0));
+        max = new Vector2(Math.Min(nodeMax.X, x0 + scaledW), Math.Min(nodeMax.Y, y0 + scaledH));
+        return max.X > min.X + 4f && max.Y > min.Y + 4f;
+    }
+
+    private static bool TryGetBattleTalkBodyBounds(AtkUnitBase* unit, out Vector2 min, out Vector2 max)
+    {
+        min = Vector2.Zero;
+        max = Vector2.Zero;
+        var manager = unit->UldManager;
+        if (manager.NodeList == null || manager.NodeListCount > 512)
+            return false;
+
+        AtkTextNode* best = null;
+        var bestScore = -1f;
+        var textCount = 0;
+
+        for (var i = 0; i < manager.NodeListCount; i++)
+        {
+            var node = manager.NodeList[i];
+            if (node == null || node->Type != NodeType.Text || !node->IsVisible())
+                continue;
+            var textNode = (AtkTextNode*)node;
+            var raw = textNode->NodeText.AsSpan();
+            if (raw.IsEmpty)
+                continue;
+            textCount++;
+
+            // Prefer multi-line / wider / larger-area body node over the compact speaker nameplate.
+            var area = (float)textNode->Width * textNode->Height;
+            var multiBonus = (textNode->TextFlags & TextFlags.MultiLine) != 0 ? 100_000f : 0f;
+            var score = multiBonus + area + raw.Length * 100f;
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = textNode;
+            }
+        }
+
+        // Mirrors TextCapture.ReadTexts: a lone visible node is a speaker nameplate before body text populates.
+        if (textCount < 2 || best == null)
+            return false;
+
+        Bounds bounds;
+        best->GetBounds(&bounds);
+        min = new Vector2(bounds.Pos1.X, bounds.Pos1.Y);
+        max = new Vector2(bounds.Pos2.X, bounds.Pos2.Y);
+        return max.X > min.X + 4f && max.Y > min.Y + 4f;
+    }
 
     /// <summary>Captures a one-shot health summary of live game UI hooks for <c>/hachidori diag</c>.</summary>
     internal static UiInteropHealth InspectHealth()

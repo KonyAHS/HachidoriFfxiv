@@ -129,12 +129,14 @@ static class CursorChecks
             "keybind formatter labels F13, Mouse 4, and modifier chords cleanly");
 
         // Hybrid dialogue backlog state machine (auto-fallback, auto-advance pinning, stepping, edge snapping).
-        check(ControllerBacklogState.ShouldAutoOpenOnEnter(true, hasLiveDialogue: false, hasNonHudWindow: false, backlogCount: 3),
-            "backlog auto-opens when entering controller mode with no live dialogue or non-HUD UI");
-        check(!ControllerBacklogState.ShouldAutoOpenOnEnter(true, hasLiveDialogue: true, hasNonHudWindow: false, backlogCount: 3)
-              && !ControllerBacklogState.ShouldAutoOpenOnEnter(true, hasLiveDialogue: false, hasNonHudWindow: true, backlogCount: 3)
-              && !ControllerBacklogState.ShouldAutoOpenOnEnter(true, hasLiveDialogue: false, hasNonHudWindow: false, backlogCount: 0)
-              && !ControllerBacklogState.ShouldAutoOpenOnEnter(false, hasLiveDialogue: false, hasNonHudWindow: false, backlogCount: 3),
+        check(ControllerBacklogState.ShouldAutoOpenOnEnter(true, inCutscene: true, hasLiveDialogue: false, hasNonHudWindow: false, backlogCount: 3),
+            "backlog auto-opens when entering controller mode during a cutscene with no dialogue box showing");
+        check(!ControllerBacklogState.ShouldAutoOpenOnEnter(true, inCutscene: false, hasLiveDialogue: false, hasNonHudWindow: false, backlogCount: 3),
+            "backlog does not auto-open during freeroam when not in a cutscene");
+        check(!ControllerBacklogState.ShouldAutoOpenOnEnter(true, inCutscene: true, hasLiveDialogue: true, hasNonHudWindow: false, backlogCount: 3)
+              && !ControllerBacklogState.ShouldAutoOpenOnEnter(true, inCutscene: true, hasLiveDialogue: false, hasNonHudWindow: true, backlogCount: 3)
+              && !ControllerBacklogState.ShouldAutoOpenOnEnter(true, inCutscene: true, hasLiveDialogue: false, hasNonHudWindow: false, backlogCount: 0)
+              && !ControllerBacklogState.ShouldAutoOpenOnEnter(false, inCutscene: true, hasLiveDialogue: false, hasNonHudWindow: false, backlogCount: 3),
             "backlog does not auto-open over live dialogue, non-HUD UI, empty history, or when disabled");
 
         check(ControllerBacklogState.ShouldPinOnLiveAdvance(true, trackedLiveLineId: 10, currentLiveDialogueId: 11, liveDialogueVisible: true)
