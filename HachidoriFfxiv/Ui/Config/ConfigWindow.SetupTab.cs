@@ -118,6 +118,14 @@ public sealed partial class ConfigWindow
                             if (ConfigStyle.AccentButton("Import Yomitan .zip…", ConfigStyle.Primary))
                                 StartBrowseZipImport();
                             ImGui.SameLine(0, 6 * scale);
+                            using (ImRaii.Disabled(yomitanImporting))
+                            {
+                                if (ImGui.Button("Import Yomitan settings…"))
+                                    StartBrowseYomitanSettingsImport();
+                            }
+                            if (ImGui.IsItemHovered())
+                                ImGui.SetTooltip("Import a Yomitan Settings JSON backup (Settings → Backup → Export Settings) to copy your Anki Card Mapping and dictionary priority order.");
+                            ImGui.SameLine(0, 6 * scale);
                             if (ImGui.Button("Install JMdict (EN)"))
                                 _ = off.ImportFromUrlAsync(StandaloneDictionaries.StarterJmdictUrl, "JMdict (English)")
                                     .ContinueWith(_ => { service.ClearCache(); doctor.RunNow(); });
@@ -131,6 +139,8 @@ public sealed partial class ConfigWindow
                             ImGui.TextColored(ConfigStyle.Bad, impErr);
                         else if (off.LastImportSummary is { } impOk)
                             ImGui.TextColored(ConfigStyle.Good, impOk);
+
+                        DrawYomitanImportSection(scale, off);
                     }
                 }
                 else

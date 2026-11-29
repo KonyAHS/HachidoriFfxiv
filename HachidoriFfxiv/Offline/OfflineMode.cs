@@ -244,6 +244,8 @@ public sealed class OfflineMode : IDisposable
                     msg => ImportProgress = zipPaths.Count > 1 ? $"[{i + 1}/{zipPaths.Count}] {msg}" : msg);
                 imported.Add(entry.Title);
             }
+            if (config.YomitanDictionaries.Count > 0)
+                StandaloneDictionaries.ApplyPriorityOrder(Store, config.YomitanDictionaries);
             config.OfflineMode = true;
             config.Save();
             Invalidate();
@@ -323,6 +325,14 @@ public sealed class OfflineMode : IDisposable
             return false;
         Invalidate();
         return true;
+    }
+
+    public int ApplyYomitanDictionaryOrder()
+    {
+        var (matched, changed) = StandaloneDictionaries.ApplyPriorityOrder(Store, config.YomitanDictionaries);
+        if (changed)
+            Invalidate();
+        return matched;
     }
 
     // ------------------------------------------------------- following the host

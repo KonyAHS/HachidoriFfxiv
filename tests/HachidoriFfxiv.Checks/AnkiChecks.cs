@@ -22,6 +22,7 @@ internal static class AnkiChecks
         CheckSvg(check);
         CheckFields(check);
         CheckPitchGraphsAndPresets(check);
+        CheckYomitanAndGsmImporters(check);
         await CheckBatchedPreflightAsync(check);
         await CheckApiKeyAndBatchedMediaUploadAsync(check);
         await CheckOfflineOverwriteAndPitchGraphsAsync(check);
@@ -82,6 +83,237 @@ internal static class AnkiChecks
         var lapisRes = StandaloneAnkiTemplates.ApplyPreset(sa, lapis, modelFields);
         check(lapisRes.MappedCount >= 5 && sa.Fields["MainDefinition"] == "{glossary-first}",
             "Lapis preset maps matching fields cleanly onto the user's note type");
+    }
+
+    private static void CheckYomitanAndGsmImporters(Action<bool, string> check)
+    {
+        // 1. Modern Yomitan Settings JSON export (wrapped under root.options, cardFormats, dictionaries array, custom markers).
+        const string yomitanJson = """
+        {
+          "version": 17,
+          "options": {
+            "profileCurrent": 0,
+            "profiles": [
+              {
+                "name": "Japanese Mining",
+                "options": {
+                  "general": { "maxResults": 12 },
+                  "scanning": {
+                    "length": 20,
+                    "popupNestingMaxDepth": 5,
+                    "inputs": [{ "include": "shift", "exclude": "mouse0" }]
+                  },
+                  "dictionaries": [
+                    { "name": "Jitendex.org [2025-01-01]", "alias": "Jitendex", "enabled": true },
+                    { "name": "大辞泉", "alias": "大辞泉", "enabled": true },
+                    { "name": "Old Dict", "alias": "Old Dict", "enabled": false },
+                    { "name": "JPDB", "alias": "JPDB", "enabled": true }
+                  ],
+                  "anki": {
+                    "server": "http://127.0.0.1:8765",
+                    "apiKey": "secret-key",
+                    "tags": ["yomitan", "mining"],
+                    "duplicateBehavior": "overwrite",
+                    "duplicateScope": "deck",
+                    "cardFormats": [
+                      {
+                        "name": "Term",
+                        "type": "term",
+                        "deck": "Japanese::Mining",
+                        "model": "Lapis",
+                        "fields": {
+                          "Expression": { "value": "{expression}", "overwriteMode": "coalesce" },
+                          "ExpressionReading": { "value": "{jpmn-word-reading-hiragana}", "overwriteMode": "coalesce" },
+                          "SelectionText": { "value": "{selection-text}", "overwriteMode": "coalesce" },
+                          "Sentence": { "value": "{jpmn-sentence-bolded}", "overwriteMode": "coalesce" },
+                          "SentenceFurigana": { "value": "{jpmn-sentence-bolded-furigana}", "overwriteMode": "coalesce" },
+                          "MainDefinition": { "value": "{glossary-first}", "overwriteMode": "coalesce" },
+                          "Picture": { "value": "{clipboard-image}", "overwriteMode": "coalesce" },
+                          "SentenceAudio": { "value": "", "overwriteMode": "coalesce" },
+                          "SentenceTranslation": { "value": "", "overwriteMode": "coalesce" },
+                          "Custom": { "value": "{expression}<br>{my-unsupported-handlebar}", "overwriteMode": "coalesce" }
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "name": "Reading Only",
+                "options": {
+                  "dictionaries": [{ "name": "JMdict", "alias": "JMdict", "enabled": true }],
+                  "anki": { "cardFormats": [] }
+                }
+              }
+            ]
+          }
+        }
+        """;
+
+        var parsed = YomitanSettingsImporter.Parse(yomitanJson);
+        check(parsed.ProfileName == "Japanese Mining"
+              && parsed.ProfileNames.Count == 2
+              && parsed.Deck == "Japanese::Mining"
+              && parsed.Model == "Lapis"
+              && parsed.DuplicateBehavior == "overwrite"
+              && parsed.DuplicateScope == "deck"
+              && parsed.Fields["ExpressionReading"] == "{reading}"
+              && parsed.Fields["SelectionText"] == "{popup-selection-text}"
+              && parsed.Fields["Sentence"] == "{sentence}"
+              && parsed.Fields["SentenceFurigana"] == "{sentence-furigana-plain}"
+              && parsed.Fields["Picture"] == "{screenshot}"
+              && parsed.Fields["Custom"] == "{expression}"
+              && parsed.Fields.Values.All(v => AnkiFields.TemplateErrors(v).Count == 0)
+              && parsed.SkippedMarkers.SequenceEqual(["{my-unsupported-handlebar}"])
+              && parsed.SentenceAudioField == "SentenceAudio"
+              && parsed.TranslationField == "SentenceTranslation"
+              && parsed.ScanLength == 20 && parsed.MaxResults == 12 && parsed.MaxPopupDepth == 5
+              && parsed.ScanModifierName == "Shift"
+              && parsed.Dictionaries.Select(d => $"{d.Name}:{(d.Enabled ? "1" : "0")}").SequenceEqual(
+                  ["Jitendex.org [2025-01-01]:1", "大辞泉:1", "Old Dict:0", "JPDB:1"]),
+            "YomitanSettingsImporter parses modern Yomitan Settings JSON, translates markers, strips unknown custom markers, and preserves dictionary priority order");
+
+        var standaloneFromYomitan = new HachidoriFfxiv.StandaloneAnkiConfig();
+        var complete = YomitanSettingsImporter.ApplyToStandalone(parsed, standaloneFromYomitan);
+        var summary = YomitanSettingsImporter.FormatSummary(parsed, standaloneFromYomitan, reorderedLocalCount: 2);
+        check(complete
+              && standaloneFromYomitan.Deck == "Japanese::Mining"
+              && standaloneFromYomitan.Model == "Lapis"
+              && standaloneFromYomitan.PreferStandalone
+              && parsed.AnkiConnectApiKey == "secret-key"
+              && summary.Contains("Lapis", StringComparison.Ordinal)
+              && summary.Contains("2 installed matched", StringComparison.Ordinal),
+            "YomitanSettingsImporter.ApplyToStandalone populates standalone Anki mapping and formats summary");
+
+        var secondProfile = YomitanSettingsImporter.Parse(yomitanJson, profileIndex: 1);
+        check(secondProfile.ProfileName == "Reading Only" && secondProfile.Dictionaries.Count == 1 && !secondProfile.HasAnkiMapping,
+            "YomitanSettingsImporter switches between profiles inside multi-profile exports");
+
+        // 2. Legacy Yomitan/Yomichan format (anki.terms + dictionary priority object map).
+        const string legacyYomitanJson = """
+        {
+          "profileCurrent": 0,
+          "profiles": [{
+            "name": "Legacy",
+            "options": {
+              "dictionaries": {
+                "LowDict": { "enabled": true, "priority": 1 },
+                "HighDict": { "enabled": true, "priority": 10 },
+                "DisabledDict": { "enabled": false, "priority": 5 }
+              },
+              "anki": {
+                "terms": {
+                  "deck": "LegacyDeck",
+                  "model": "LegacyModel",
+                  "fields": { "Word": "{expression}", "Meaning": "{glossary}" }
+                }
+              }
+            }
+          }]
+        }
+        """;
+        var legacy = YomitanSettingsImporter.Parse(legacyYomitanJson);
+        check(legacy.Deck == "LegacyDeck" && legacy.Model == "LegacyModel"
+              && legacy.Fields["Word"] == "{expression}"
+              && legacy.Dictionaries.Select(d => d.Name).SequenceEqual(["HighDict", "DisabledDict", "LowDict"]),
+            "YomitanSettingsImporter supports legacy anki.terms and priority-weighted dictionary maps");
+
+        // 3. Reject Dexie dictionary collection export cleanly.
+        var dexieRejected = false;
+        try { YomitanSettingsImporter.Parse("""{"formatName":"dexie","formatVersion":1,"data":{}}"""); }
+        catch (InvalidDataException ex) when (ex.Message.Contains("Dexie", StringComparison.OrdinalIgnoreCase)) { dexieRejected = true; }
+        check(dexieRejected, "YomitanSettingsImporter rejects Dexie dictionary collection dumps with a clear message");
+
+        // 4. GSM import covering full Anki Card Mapping (modern nested field objects + available_fields).
+        const string gsmJson = """
+        {
+          "current_profile": "Default",
+          "configs": {
+            "Default": {
+              "general": { "native_language": "en" },
+              "ai": {
+                "provider": "Gemini",
+                "gemini_model": "gemini-2.5-flash",
+                "gemini_api_key": "test-key",
+                "anki_field": "SentenceTranslation"
+              },
+              "anki": {
+                "url": "http://127.0.0.1:8765",
+                "note_type": "Kiku",
+                "available_fields": [
+                  "Expression", "ExpressionFurigana", "ExpressionReading", "ExpressionAudio",
+                  "MainDefinition", "DefinitionPicture", "Sentence", "SentenceFurigana",
+                  "SentenceTranslation", "SentenceAudio", "Picture", "Glossary",
+                  "IsAudioCard", "PitchPosition", "FreqSort", "MiscInfo"
+                ],
+                "word": { "name": "Expression", "enabled": true },
+                "sentence": { "name": "Sentence", "enabled": true },
+                "sentence_furigana": { "name": "SentenceFurigana", "enabled": true },
+                "sentence_audio": { "name": "SentenceAudio", "enabled": true },
+                "picture": { "name": "Picture", "enabled": true },
+                "video": { "name": "", "enabled": true },
+                "game_name": { "name": "MiscInfo", "enabled": true }
+              }
+            }
+          }
+        }
+        """;
+
+        var gsm = GsmAnkiImporter.Parse(gsmJson);
+        var gsmStandalone = new HachidoriFfxiv.StandaloneAnkiConfig();
+        var (gsmSummary, missingDeck) = GsmAnkiImporter.ApplyToStandalone(gsm, gsmStandalone, fallbackDeck: "Japanese Mining");
+
+        check(gsm.HasAiSection && gsm.HasAnkiSection
+              && gsmStandalone.Model == "Kiku"
+              && gsmStandalone.Deck == "Japanese Mining"
+              && gsmStandalone.Fields["Expression"] == "{expression}"
+              && gsmStandalone.Fields["ExpressionReading"] == "{reading}"
+              && gsmStandalone.Fields["ExpressionAudio"] == "{audio}"
+              && gsmStandalone.Fields["MainDefinition"] == "{glossary-first}"
+              && gsmStandalone.Fields["Sentence"] == "{sentence}"
+              && gsmStandalone.Fields["SentenceFurigana"] == "{sentence-furigana-plain}"
+              && gsmStandalone.Fields["Picture"] == "{screenshot}"
+              && gsmStandalone.Fields["MiscInfo"] == "{document-title}"
+              && !gsmStandalone.Fields.ContainsKey("SentenceAudio")
+              && !gsmStandalone.Fields.ContainsKey("SentenceTranslation")
+              && !gsmStandalone.Fields.ContainsKey("IsAudioCard")
+              && !gsmStandalone.Fields.ContainsKey("DefinitionPicture")
+              && gsm.SentenceAudioField == "SentenceAudio"
+              && gsm.GifField == "Picture"
+              && !gsm.SeparateGifField
+              && gsm.TranslationField == "SentenceTranslation"
+              && gsm.MappedFields >= 10 && !missingDeck
+              && gsmSummary.Contains("Kiku", StringComparison.Ordinal),
+            "GsmAnkiImporter maps GSM note type, available_fields, explicit field bindings, and media targets cleanly");
+
+        // 5. GSM legacy flat keys + separate video field without AI section.
+        var legacyGsm = GsmAnkiImporter.Parse("""
+        {
+          "current_profile": "Default",
+          "configs": {
+            "Default": {
+              "anki": {
+                "url": "127.0.0.1:8765",
+                "note_type": "Lapis",
+                "word_field": "Expression",
+                "sentence_field": "Sentence",
+                "picture_field": "Picture",
+                "animated_field": "Animation",
+                "sentence_audio_field": "SentenceAudio",
+                "sentence_translation_field": "SentenceTranslation"
+              }
+            }
+          }
+        }
+        """);
+        check(!legacyGsm.HasAiSection && legacyGsm.HasAnkiSection
+              && legacyGsm.AnkiConnectUrl == "http://127.0.0.1:8765"
+              && legacyGsm.Fields["Expression"] == "{expression}"
+              && legacyGsm.Fields["Picture"] == "{screenshot}"
+              && legacyGsm.GifField == "Animation" && legacyGsm.SeparateGifField
+              && legacyGsm.SentenceAudioField == "SentenceAudio"
+              && legacyGsm.TranslationField == "SentenceTranslation",
+            "GsmAnkiImporter supports legacy flat GSM field keys, separate video field, and Anki-only GSM configs");
     }
 
     private static async Task CheckOfflineOverwriteAndPitchGraphsAsync(Action<bool, string> check)

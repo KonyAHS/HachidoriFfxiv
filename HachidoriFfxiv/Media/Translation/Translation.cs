@@ -327,9 +327,11 @@ public sealed class Translator : IDisposable
     // ---------------------------------------------------------- GSM import
 
     /// <summary>Copies the AI settings of GSM's active profile. Returns a summary, or throws.</summary>
-    public string ImportFromGsm()
+    public string ImportFromGsm(string? configPath = null)
     {
-        var path = FindGsmConfigPath() ?? throw new FileNotFoundException("GSM's config.json was not found.");
+        var path = !string.IsNullOrWhiteSpace(configPath) ? configPath.Trim() : FindGsmConfigPath();
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            throw new FileNotFoundException("GSM's config.json was not found.");
         var root = JsonNode.Parse(File.ReadAllText(path));
         var profile = root?["current_profile"]?.ToString() ?? "Default";
         var profileNode = root?["configs"]?[profile] ?? root?["configs"]?["Default"];
@@ -384,18 +386,29 @@ public sealed class Translator : IDisposable
         if (profileNode?["anki"] is JsonObject anki)
         {
             string A(string key) => anki[key]?.ToString()?.Trim() ?? string.Empty;
+            string FieldName(string modernKey, string legacyKey)
+            {
+                if (anki[modernKey] is JsonObject obj)
+                {
+                    var enabled = obj["enabled"] is not JsonValue ev || !ev.TryGetValue<bool>(out var b) || b;
+                    if (enabled && obj["name"]?.ToString()?.Trim() is { Length: > 0 } n)
+                        return n;
+                }
+                return A(legacyKey);
+            }
+
             if (A("url") is { Length: > 0 } ankiUrl)
             {
                 config.AnkiConnectUrl = ankiUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? ankiUrl : "http://" + ankiUrl;
                 extras.Add("AnkiConnect URL");
             }
-            if (A("sentence_audio_field") is { Length: > 0 } audioField)
+            if (FieldName("sentence_audio", "sentence_audio_field") is { Length: > 0 } audioField)
             {
                 config.SentenceAudioField = audioField;
                 extras.Add($"audio→{audioField}");
             }
-            var animField = A("animated_field");
-            var picField = A("picture_field");
+            var animField = FieldName("video", "animated_field");
+            var picField = FieldName("picture", "picture_field");
             if (animField.Length > 0)
             {
                 config.GifField = animField;
@@ -406,7 +419,7 @@ public sealed class Translator : IDisposable
                 config.GifField = picField;
                 extras.Add($"pic→{picField}");
             }
-            if (A("sentence_translation_field") is { Length: > 0 } tlField && S("anki_field").Length == 0)
+            if (FieldName("sentence_translation", "sentence_translation_field") is { Length: > 0 } tlField && S("anki_field").Length == 0)
                 config.TranslationField = tlField;
         }
 
@@ -421,7 +434,7 @@ public sealed class Translator : IDisposable
         return $"Imported GSM settings ({S("provider")}, translation→“{config.TranslationField}”{extraNote}).";
     }
 
-    private static string? FindGsmConfigPath()
+    public static string? FindGsmConfigPath()
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (!string.IsNullOrWhiteSpace(appData))

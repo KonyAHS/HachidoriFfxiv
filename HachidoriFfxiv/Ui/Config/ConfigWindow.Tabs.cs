@@ -169,9 +169,19 @@ public sealed partial class ConfigWindow
         var source = ActiveSource;
         var keepGsm = config.SetupStyle == SetupStyle.KeepGsm;
 
-        // If user picked "Keep GSM", surface GSM Bridge first and collapse duplicate built-in capture by default.
+        // If user picked "Keep GSM", point to the dedicated GSM tab and collapse duplicate built-in capture by default.
         if (keepGsm)
-            DrawGsmCard(scale, defaultOpen: true);
+        {
+            using var gsmInfo = ConfigStyle.Card("mining-gsm-link", "Using GameSentenceMiner (GSM)", ConfigStyle.Secondary,
+                badge: config.PublishEnabled ? "FEED ON" : "KEEP GSM",
+                badgeColor: ConfigStyle.Primary,
+                subtitle: "Built-in capture is collapsed so GSM doesn't duplicate media. Configure GSM feed & imports in the GSM tab.");
+            if (gsmInfo.IsOpen)
+            {
+                if (ConfigStyle.AccentButton("Open GSM Tab", ConfigStyle.Primary))
+                    pendingSelectTab = "GSM";
+            }
+        }
 
         using (var card = ConfigStyle.Card("mining-media", "Card Media", ConfigStyle.Primary,
             subtitle: "What gets attached when you mine a word from a popup.",
@@ -308,9 +318,6 @@ public sealed partial class ConfigWindow
                 DrawTranslationSection();
         }
 
-        if (!keepGsm)
-            DrawGsmCard(scale, defaultOpen: config.PublishEnabled);
-
         if (mediaTest is not null)
         {
             ImGui.Spacing();
@@ -318,29 +325,59 @@ public sealed partial class ConfigWindow
         }
     }
 
-    private void DrawGsmCard(float scale, bool defaultOpen)
+    // -------------------------------------------------------------- GSM tab
+
+    private void DrawGsmTab()
     {
-        using var card = ConfigStyle.Card("mining-gsm", "GameSentenceMiner (GSM)", ConfigStyle.Secondary,
-            badge: config.PublishEnabled ? "FEED ON" : null,
-            badgeColor: ConfigStyle.Primary,
-            defaultOpen: defaultOpen);
-        if (!card.IsOpen)
-            return;
+        var scale = ImGuiHelpers.GlobalScale;
 
-        if (ConfigStyle.AccentButton("Import Settings from GSM", ConfigStyle.Primary))
+        using (var card = ConfigStyle.Card("gsm-import", "Import from GameSentenceMiner", ConfigStyle.Primary,
+            badge: gsmImportedCardMapping ? "IMPORTED" : null,
+            badgeColor: ConfigStyle.Good,
+            subtitle: "Copies your GSM Anki Card Mapping (note type, fields, audio/image/translation targets), AI translation provider & keys, AnkiConnect URL, and FFmpeg path."))
         {
-            try
+            if (card.IsOpen)
             {
-                mediaTest = media.Translator.ImportFromGsm();
-                media.RefreshFfmpegPath();
-                config.Save();
-            }
-            catch (Exception ex) { mediaTest = $"Import failed: {ex.Message}"; }
-        }
-        HelpMarker("Copies AI provider, keys, prompts, Anki media fields, AnkiConnect URL, and FFmpeg path from GameSentenceMiner.");
+                using (ImRaii.Disabled(gsmImporting))
+                {
+                    if (ConfigStyle.AccentButton("Import Settings from GSM", ConfigStyle.Primary))
+                        ImportGsmSettings();
+                    ImGui.SameLine(0, 6 * scale);
+                    if (ImGui.Button("Browse config.json…"))
+                        StartBrowseGsmConfigImport();
+                }
+                HelpMarker("Reads GameSentenceMiner's config.json automatically from %APPDATA%\\GameSentenceMiner, or browse to a portable install.");
 
-        ImGui.Spacing();
-        DrawGsmBridgeSection(scale);
+                if (gsmNotice is not null)
+                {
+                    ImGui.Spacing();
+                    using (ImRaii.PushColor(ImGuiCol.Text, gsmNoticeIsError ? ConfigStyle.Bad : ConfigStyle.Good))
+                        ImGui.TextWrapped(gsmNotice);
+                    if (!gsmNoticeIsError && gsmImportedCardMapping)
+                    {
+                        if (ImGui.SmallButton("Open Anki Card Mapping (Mining)"))
+                            pendingSelectTab = "Mining";
+                    }
+                }
+            }
+        }
+
+        using (var card = ConfigStyle.Card("gsm-bridge", "Live Text Feed (WebSocket Bridge)", ConfigStyle.Secondary,
+            badge: config.PublishEnabled ? (publisher.ClientCount > 0 ? "CONNECTED" : "LISTENING") : "OFF",
+            badgeColor: config.PublishEnabled ? (publisher.ClientCount > 0 ? ConfigStyle.Good : ConfigStyle.Primary) : ConfigStyle.Muted,
+            subtitle: "Sends live FFXIV text to GameSentenceMiner over localhost WebSocket. Nothing leaves this PC."))
+        {
+            if (card.IsOpen)
+            {
+                DrawGsmBridgeSection(scale);
+                if (config.PublishEnabled && ((config.PublishTalk && !config.CaptureTalk)
+                    || (config.PublishBattleTalk && !config.CaptureBattleTalk)
+                    || (config.PublishChat && !config.CaptureChat)))
+                {
+                    ImGui.TextColored(ConfigStyle.Emphasis, "A selected feed source is turned off in the Reader tab, so it won't be sent.");
+                }
+            }
+        }
     }
 
     private void DrawTranslationSection()
@@ -927,6 +964,14 @@ public sealed partial class ConfigWindow
                     if (ConfigStyle.AccentButton("Import .zip…", ConfigStyle.Primary))
                         StartBrowseZipImport();
                     ImGui.SameLine(0, 6 * scale);
+                    using (ImRaii.Disabled(yomitanImporting))
+                    {
+                        if (ImGui.Button("Import Yomitan settings…"))
+                            StartBrowseYomitanSettingsImport();
+                    }
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip("Import a Yomitan Settings JSON backup (Settings → Backup → Export Settings) to copy your Anki Card Mapping and dictionary priority order.");
+                    ImGui.SameLine(0, 6 * scale);
                     if (ImGui.Button("Install JMdict (EN)"))
                         _ = off.ImportFromUrlAsync(StandaloneDictionaries.StarterJmdictUrl, "JMdict (English)")
                             .ContinueWith(_ => { service.ClearCache(); doctor.RunNow(); });
@@ -958,6 +1003,8 @@ public sealed partial class ConfigWindow
                     ImGui.TextColored(ConfigStyle.Bad, impErr);
                 else if (off.LastImportSummary is { } impOk)
                     ImGui.TextColored(ConfigStyle.Good, impOk);
+
+                DrawYomitanImportSection(scale, off);
 
                 if (localDicts.Count > 0)
                 {
@@ -1122,6 +1169,105 @@ public sealed partial class ConfigWindow
             ImGui.TextColored(dictionaryNoticeIsError ? ConfigStyle.Emphasis : ConfigStyle.Muted, dictionaryNotice);
         else if (dictionaryNotice is not null)
             dictionaryNotice = null;
+    }
+
+    private void DrawYomitanImportSection(float scale, OfflineMode off)
+    {
+        if (yomitanNotice is not null)
+        {
+            ImGui.Spacing();
+            using (ImRaii.PushColor(ImGuiCol.Text, yomitanNoticeIsError ? ConfigStyle.Bad : ConfigStyle.Good))
+                ImGui.TextWrapped(yomitanNotice);
+
+            if (!yomitanNoticeIsError && lastYomitanImport is { } imported)
+            {
+                if (imported.ProfileNames.Count > 1 && lastYomitanJson is { } rawJson)
+                {
+                    var idx = imported.SelectedProfileIndex;
+                    var names = imported.ProfileNames.ToArray();
+                    ImGui.SetNextItemWidth(180 * scale);
+                    if (ImGui.Combo("Yomitan profile##yomitan-prof", ref idx, names, names.Length))
+                    {
+                        try { ApplyYomitanSettings(rawJson, idx); }
+                        catch (Exception ex) { yomitanNotice = $"Profile switch failed: {ex.Message}"; yomitanNoticeIsError = true; }
+                    }
+                    if (imported.HasAnkiMapping)
+                        ImGui.SameLine(0, 8 * scale);
+                }
+
+                if (imported.HasAnkiMapping && ImGui.SmallButton("Open Card Mapping##yomitan-map"))
+                    pendingSelectTab = "Mining";
+            }
+        }
+
+        if (config.YomitanDictionaries.Count == 0)
+            return;
+
+        var enabledHints = config.YomitanDictionaries.Where(d => d.Enabled).ToList();
+        var disabledCount = config.YomitanDictionaries.Count - enabledHints.Count;
+        if (enabledHints.Count == 0)
+            return;
+
+        var locals = off.Store.Manifest.Dictionaries
+            .Where(d => string.Equals(d.Source, "local", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var installedCount = enabledHints.Count(h => locals.Any(l => StandaloneDictionaries.MatchesHint(l, h)));
+        var allInstalled = installedCount == enabledHints.Count;
+
+        ImGui.Spacing();
+        ConfigStyle.SubHeading(
+            allInstalled
+                ? $"Yomitan dictionary order ({installedCount}/{enabledHints.Count} installed)"
+                : $"Yomitan dictionary order ({installedCount}/{enabledHints.Count} installed — import remaining .zip files)",
+            allInstalled ? ConfigStyle.Good : ConfigStyle.Emphasis);
+
+        if (locals.Count > 0)
+        {
+            if (ImGui.SmallButton("Re-apply Yomitan order##yomitan-reorder"))
+            {
+                var matched = off.ApplyYomitanDictionaryOrder();
+                service.ClearCache();
+                yomitanNotice = $"Re-applied Yomitan priority order ({matched} installed dict{(matched == 1 ? "" : "s")} matched).";
+                yomitanNoticeIsError = false;
+            }
+            ImGui.SameLine(0, 6 * scale);
+        }
+        if (ImGui.SmallButton("Clear list##yomitan-clear"))
+        {
+            config.YomitanDictionaries.Clear();
+            config.Save();
+            return;
+        }
+
+        using var tbl = ImRaii.Table("##yomitan-dict-checklist", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
+        if (tbl.Success)
+        {
+            ImGui.TableSetupColumn("#", ImGuiTableColumnFlags.WidthFixed, 26 * scale);
+            ImGui.TableSetupColumn("Dictionary (priority order)", ImGuiTableColumnFlags.WidthStretch);
+            ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 96 * scale);
+
+            for (var i = 0; i < enabledHints.Count; i++)
+            {
+                var hint = enabledHints[i];
+                var installed = locals.Any(l => StandaloneDictionaries.MatchesHint(l, hint));
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextDisabled($"{i + 1}.");
+                ImGui.TableNextColumn();
+                var label = !string.IsNullOrWhiteSpace(hint.Alias) && !string.Equals(hint.Alias, hint.Name, StringComparison.OrdinalIgnoreCase)
+                    ? $"{hint.Name} ({hint.Alias})"
+                    : hint.Name;
+                ImGui.TextUnformatted(label);
+                ImGui.TableNextColumn();
+                if (installed)
+                    ImGui.TextColored(ConfigStyle.Good, "✓ installed");
+                else
+                    ImGui.TextColored(ConfigStyle.Emphasis, "○ import .zip");
+            }
+        }
+
+        if (disabledCount > 0)
+            ImGui.TextDisabled($"+ {disabledCount} disabled dictionar{(disabledCount == 1 ? "y" : "ies")} skipped from Yomitan.");
     }
 
     private InstalledFfxivDictionary? FindInstalledFfxivDictionary()

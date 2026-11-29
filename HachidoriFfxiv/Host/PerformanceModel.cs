@@ -43,6 +43,18 @@ public sealed class StandaloneAnkiConfig
     public Dictionary<string, string> Fields { get; set; } = new(StringComparer.Ordinal);
 }
 
+/// <summary>
+/// A dictionary entry imported from a Yomitan Settings JSON export, preserving
+/// the user's priority order and enabled state so local .zip imports match it.
+/// </summary>
+[Serializable]
+public sealed class YomitanDictionaryHint
+{
+    public string Name { get; set; } = string.Empty;
+    public string Alias { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+}
+
 /// <summary>Pure parameter values for a premade performance preset.</summary>
 public readonly record struct PerformancePresetValues(
     bool UseWebViewPopup,

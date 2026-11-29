@@ -48,6 +48,8 @@ internal sealed class AnkiFieldMapper
     private readonly HachidoriService service;
     private readonly MediaMiner media;
     private readonly Action onChanged;
+    private readonly Action? onImportYomitan;
+    private readonly Action? onImportGsm;
 
     private bool loading;
     private bool loadedOnce;
@@ -59,17 +61,27 @@ internal sealed class AnkiFieldMapper
     private bool showPreview;
     private List<(string Field, string Value, bool Warning)> previewRows = [];
 
-    public AnkiFieldMapper(Configuration config, HachidoriService service, MediaMiner media, Action onChanged)
+    public AnkiFieldMapper(
+        Configuration config,
+        HachidoriService service,
+        MediaMiner media,
+        Action onChanged,
+        Action? onImportYomitan = null,
+        Action? onImportGsm = null)
     {
         this.config = config;
         this.service = service;
         this.media = media;
         this.onChanged = onChanged;
+        this.onImportYomitan = onImportYomitan;
+        this.onImportGsm = onImportGsm;
     }
 
     public bool Loading => loading;
     public bool Connected => loadedOnce && error is null;
     public string? Error => error;
+    public string? DefaultDeck => decks.Count > 0 ? decks[0] : null;
+    public void SetStatus(string? message) => statusMessage = message;
 
     public void EnsureLoaded()
     {
@@ -171,7 +183,7 @@ internal sealed class AnkiFieldMapper
         if (source == DictionarySource.BuiltIn)
         {
             useStandalone = true;
-            if (IsStandaloneEmpty())
+            if (!HasStandaloneMapping())
                 SeedStandaloneFromHostTemplate(overwrite: false);
             var changed = false;
             if (!config.StandaloneAnki.PreferStandalone)
@@ -263,13 +275,17 @@ internal sealed class AnkiFieldMapper
         || string.IsNullOrWhiteSpace(config.StandaloneAnki.Model)
         || config.StandaloneAnki.Fields.Count == 0;
 
+    public bool HasStandaloneMapping() =>
+        !string.IsNullOrWhiteSpace(config.StandaloneAnki.Model)
+        || config.StandaloneAnki.Fields.Count > 0;
+
     /// <summary>
     /// Seeds <see cref="Configuration.StandaloneAnki"/> from the first synced Hachidori template
     /// when available so switching to Built-in mode keeps the user's existing deck/note type/fields.
     /// </summary>
     public bool SeedStandaloneFromHostTemplate(bool overwrite)
     {
-        if (!overwrite && !IsStandaloneEmpty())
+        if (!overwrite && HasStandaloneMapping())
             return false;
         var tpl = FindFirstHostTemplateJson();
         if (tpl is null)
@@ -294,9 +310,17 @@ internal sealed class AnkiFieldMapper
         // Deck dropdown
         if (decks.Count > 0)
         {
-            if (string.IsNullOrWhiteSpace(sa.Deck) && !SeedStandaloneFromHostTemplate(overwrite: false))
+            if (string.IsNullOrWhiteSpace(sa.Deck))
             {
-                sa.Deck = decks[0];
+                if (!SeedStandaloneFromHostTemplate(overwrite: false))
+                {
+                    var hostDeck = AnkiFields.Str(FindFirstHostTemplateJson()?["deck"]).Trim();
+                    sa.Deck = !string.IsNullOrWhiteSpace(hostDeck) && decks.Contains(hostDeck, StringComparer.Ordinal)
+                        ? hostDeck
+                        : decks[0];
+                }
+                if (!IsStandaloneEmpty() && sa.PreferStandalone)
+                    config.AnkiTemplateId = Offline.StandaloneDictionaries.StandaloneTemplateId;
                 config.Save();
             }
             var deckIdx = Math.Max(0, decks.IndexOf(sa.Deck));
@@ -374,10 +398,26 @@ internal sealed class AnkiFieldMapper
         if (ImGui.IsItemDeactivatedAfterEdit())
             onChanged();
 
-        // One-click note-type presets
+        // One-click note-type presets & external imports
         ImGui.Spacing();
         ImGui.TextColored(ConfigStyle.Muted, "Quick presets:");
         ImGui.SameLine(0, 6 * scale);
+        if (onImportYomitan is not null)
+        {
+            if (ConfigStyle.AccentButton("Import Yomitan…", ConfigStyle.Secondary))
+                onImportYomitan();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Import deck, note type, and Anki field mapping from a Yomitan Settings JSON export.");
+            ImGui.SameLine(0, 4 * scale);
+        }
+        if (onImportGsm is not null)
+        {
+            if (ImGui.SmallButton("Import GSM"))
+                onImportGsm();
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Import note type, field mapping, media fields, and AI settings from GameSentenceMiner.");
+            ImGui.SameLine(0, 4 * scale);
+        }
         if (FindFirstHostTemplateJson() is { } hostTpl)
         {
             if (ConfigStyle.AccentButton("Copy from Hachidori", ConfigStyle.Secondary))

@@ -51,6 +51,26 @@ internal static class FilePicker
     /// <summary>Opens a file dialog to select one or more .zip files. Must be called off the game render thread.</summary>
     public static IReadOnlyList<string> PickZipFiles(string title = "Select Yomitan Dictionary (.zip)")
     {
+        return PickFiles(
+            title,
+            "Yomitan Dictionary (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
+            multiSelect: true);
+    }
+
+    /// <summary>Opens a single-select file dialog for JSON settings files. Must be called off the game render thread.</summary>
+    public static string? PickJsonFile(
+        string title = "Select Yomitan Settings (.json)",
+        string filterLabel = "JSON Files (*.json)")
+    {
+        var picked = PickFiles(
+            title,
+            $"{filterLabel}\0*.json\0All Files (*.*)\0*.*\0\0",
+            multiSelect: false);
+        return picked.Count > 0 ? picked[0] : null;
+    }
+
+    private static IReadOnlyList<string> PickFiles(string title, string filter, bool multiSelect)
+    {
         if (!OperatingSystem.IsWindows())
             return [];
 
@@ -59,15 +79,19 @@ internal static class FilePicker
         try
         {
             Marshal.WriteInt16(buffer, 0);
+            var flags = OfnExplorer | OfnFileMustExist | OfnPathMustExist | OfnNoChangeDir;
+            if (multiSelect)
+                flags |= OfnAllowMultiSelect;
+
             var ofn = new OpenFileName
             {
                 lStructSize = Marshal.SizeOf<OpenFileName>(),
-                lpstrFilter = "Yomitan Dictionary (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0",
+                lpstrFilter = filter,
                 nFilterIndex = 1,
                 lpstrFile = buffer,
                 nMaxFile = maxChars,
                 lpstrTitle = title,
-                Flags = OfnExplorer | OfnAllowMultiSelect | OfnFileMustExist | OfnPathMustExist | OfnNoChangeDir,
+                Flags = flags,
             };
 
             if (!GetOpenFileNameW(ref ofn))

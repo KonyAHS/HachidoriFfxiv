@@ -10,6 +10,7 @@ using Dalamud.Game.Text;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
+using HachidoriFfxiv.Anki;
 using HachidoriFfxiv.Capture;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Media;
@@ -148,6 +149,15 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private string? dictionaryNotice;
     private bool dictionaryNoticeIsError;
     private DateTime dictionaryNoticeUntil = DateTime.MinValue;
+    private bool yomitanImporting;
+    private string? yomitanNotice;
+    private bool yomitanNoticeIsError;
+    private string? lastYomitanJson;
+    private YomitanSettingsImport? lastYomitanImport;
+    private bool gsmImporting;
+    private string? gsmNotice;
+    private bool gsmNoticeIsError;
+    private bool gsmImportedCardMapping;
     private string zipPathInput = string.Empty;
     private bool ffmpegDownloading;
     private string? ffmpegDownloadStatus;
@@ -199,7 +209,13 @@ public sealed partial class ConfigWindow : Window, IDisposable
         this.gamepad = gamepad;
         this.clearStats = clearStats;
         doctor = new ConnectionDoctor(config, service, offline, media, webView);
-        ankiMapper = new AnkiFieldMapper(config, service, media, () => Changed(true));
+        ankiMapper = new AnkiFieldMapper(
+            config,
+            service,
+            media,
+            () => Changed(true),
+            StartBrowseYomitanSettingsImport,
+            () => ImportGsmSettings());
 
         Size = new Vector2(720, 660);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -260,6 +276,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         DrawTab(SetupTab, null, DrawSetupTab, scale);
         DrawTab("Popup", () => { config.ResetPopupDefaults(); config.ResetThemeDefaults(); Changed(true); }, DrawPopupTab, scale);
         DrawTab("Mining", () => { config.ResetMiningDefaults(); config.Save(); }, DrawMiningTab, scale);
+        DrawTab("GSM", () => { config.ResetPublishDefaults(); Changed(true); }, DrawGsmTab, scale);
         DrawTab("Performance", () => { config.ResetPerformanceDefaults(); media.ApplyPerformanceSettings(); Changed(true); }, DrawPerformanceTab, scale);
         DrawTab("Controller", () => { config.ResetControllerDefaults(); config.Save(); }, DrawControllerTab, scale);
         DrawTab(ReaderTab, () => { config.ResetReaderDefaults(); config.ResetCaptureDefaults(); Changed(true); }, DrawReaderTab, scale);
@@ -533,6 +550,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Add("Popup", "Contents & Audio", "Lookup blur", "recall blur hide definition", true,
             () => Checkbox("Honour lookup blur", () => config.HonourDefinitionBlur, v => config.HonourDefinitionBlur = v));
 
+        // Setup
+        Add(SetupTab, "Dictionaries", "Import Yomitan settings", "yomitan backup json anki fields dictionary order priority import", false,
+            () =>
+            {
+                if (ImGui.SmallButton("Import Yomitan settings…"))
+                    StartBrowseYomitanSettingsImport();
+            });
+
         // Mining
         Add("Mining", "Card Media", "Visual capture mode", "screenshot picture animation gif avif webp video", false, DrawVisualCaptureControl);
         Add("Mining", "Card Media", "Sentence audio mode", "record voice wasapi tts voicevox aivisspeech audio", false, DrawSentenceAudioControl);
@@ -549,10 +574,19 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Add("Mining", "Sentence Translation", "Enable AI translation", "ai llm translate gemini groq openai deepl claude codex", false,
             () => Toggle("Enable AI sentence translation", config.TranslationEnabled, v => config.TranslationEnabled = v));
         Add("Mining", "Sentence Translation", "Translation provider", "gemini groq openai ollama lmstudio deepl codex claude", false, DrawTranslationProviderControl);
-        Add("Mining", "GSM Bridge", "Publish text for GSM", "gamesentenceminer websocket texthooker feed 6677", false,
-            () => Checkbox("Publish text to GSM", () => config.PublishEnabled, v => config.PublishEnabled = v));
         Add("Mining", "AnkiConnect", "AnkiConnect address", "url port 8765 anki", true, DrawAnkiConnectUrlControl);
         Add("Mining", "AnkiConnect", "AnkiConnect API key", "anki key auth token", true, DrawAnkiConnectApiKeyControl);
+
+        // GSM
+        Add("GSM", "Import", "Import Settings from GSM", "gamesentenceminer import anki card mapping fields ai translation ffmpeg", false,
+            () =>
+            {
+                if (ImGui.SmallButton("Import Settings from GSM"))
+                    ImportGsmSettings();
+            });
+        Add("GSM", "Live Text Feed", "Publish text for GSM", "gamesentenceminer websocket texthooker feed 6677", false,
+            () => Checkbox("Publish text to GSM", () => config.PublishEnabled, v => config.PublishEnabled = v));
+        Add("GSM", "Live Text Feed", "GSM WebSocket port", "gamesentenceminer textractor lunatranslator agent 6677", false, DrawPublishPortControl);
 
         // Performance
         Add("Performance", "Quick Tuning", "Clip encoding mode", "lazy eager on-demand ffmpeg cpu animation", false, DrawClipEncodingModeControl);
@@ -784,6 +818,175 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 await offline.ImportZipsAsync(picked).ConfigureAwait(false);
                 service.ClearCache();
                 doctor.RunNow();
+            }
+        });
+    }
+
+    private void StartBrowseYomitanSettingsImport()
+    {
+        if (yomitanImporting)
+            return;
+        yomitanImporting = true;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var path = FilePicker.PickJsonFile(
+                    "Select Yomitan Settings Export (.json)",
+                    "Yomitan Settings (*.json)");
+                if (string.IsNullOrWhiteSpace(path))
+                    return;
+
+                var info = new System.IO.FileInfo(path);
+                if (info.Length > YomitanSettingsImporter.MaxSettingsFileBytes)
+                    throw new System.IO.InvalidDataException(
+                        "This file is too large for a Yomitan settings export (it looks like a Dictionary Collection database dump). "
+                        + "Export Settings JSON from Yomitan → Settings → Backup → Export Settings, and import dictionary .zip files with Import Yomitan .zip…");
+
+                var json = System.IO.File.ReadAllText(path);
+                ApplyYomitanSettings(json, profileIndex: null);
+            }
+            catch (Exception ex)
+            {
+                yomitanNotice = $"Yomitan import failed: {ex.Message}";
+                yomitanNoticeIsError = true;
+            }
+            finally
+            {
+                yomitanImporting = false;
+            }
+        });
+    }
+
+    private void ApplyYomitanSettings(string json, int? profileIndex)
+    {
+        var parsed = YomitanSettingsImporter.Parse(json, profileIndex);
+        lastYomitanJson = json;
+        lastYomitanImport = parsed;
+
+        if (!string.IsNullOrWhiteSpace(parsed.AnkiConnectUrl))
+            config.AnkiConnectUrl = parsed.AnkiConnectUrl;
+        if (!string.IsNullOrWhiteSpace(parsed.AnkiConnectApiKey))
+            config.AnkiConnectApiKey = parsed.AnkiConnectApiKey;
+        if (YomitanSettingsImporter.ApplyToStandalone(parsed, config.StandaloneAnki))
+            config.AnkiTemplateId = StandaloneDictionaries.StandaloneTemplateId;
+        if (!string.IsNullOrWhiteSpace(parsed.SentenceAudioField))
+            config.SentenceAudioField = parsed.SentenceAudioField;
+        if (!string.IsNullOrWhiteSpace(parsed.GifField))
+            config.GifField = parsed.GifField;
+        if (!string.IsNullOrWhiteSpace(parsed.TranslationField))
+            config.TranslationField = parsed.TranslationField;
+        if (parsed.ScanLength is { } len)
+            config.ScanLength = len;
+        if (parsed.MaxResults is { } mr)
+            config.MaxResults = mr;
+        if (parsed.MaxPopupDepth is { } depth)
+            config.MaxPopupDepth = depth;
+        if (parsed.ScanModifierName is { Length: > 0 } modName && Enum.TryParse<ScanModifier>(modName, out var mod))
+            config.ScanModifier = mod;
+        if (parsed.Dictionaries.Count > 0)
+        {
+            config.YomitanDictionaries = parsed.Dictionaries
+                .Select(d => new YomitanDictionaryHint { Name = d.Name, Alias = d.Alias, Enabled = d.Enabled })
+                .ToList();
+        }
+
+        var matched = offline?.ApplyYomitanDictionaryOrder() ?? 0;
+        var summary = YomitanSettingsImporter.FormatSummary(parsed, config.StandaloneAnki, matched);
+
+        config.Save();
+        service.ClearCache();
+        ankiMapper.SetStatus(parsed.HasAnkiMapping ? summary : null);
+        ankiMapper.Refresh();
+        doctor.RunNow();
+        yomitanNotice = summary;
+        yomitanNoticeIsError = false;
+    }
+
+    private void ImportGsmSettings(string? customPath = null)
+    {
+        try
+        {
+            var path = !string.IsNullOrWhiteSpace(customPath) ? customPath.Trim() : Translator.FindGsmConfigPath();
+            if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
+                throw new System.IO.FileNotFoundException("GSM's config.json was not found.", path ?? "config.json");
+
+            var gsm = GsmAnkiImporter.ParseFile(path);
+            var parts = new List<string>();
+            if (gsm.HasAiSection)
+                parts.Add(media.Translator.ImportFromGsm(path).TrimEnd('.'));
+            else
+            {
+                var gsmFfmpeg = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, "ffmpeg", "ffmpeg.exe");
+                if (string.IsNullOrWhiteSpace(config.FfmpegPath) && System.IO.File.Exists(gsmFfmpeg))
+                    config.FfmpegPath = gsmFfmpeg;
+            }
+
+            if (gsm.HasAnkiSection)
+            {
+                if (!string.IsNullOrWhiteSpace(gsm.AnkiConnectUrl))
+                    config.AnkiConnectUrl = gsm.AnkiConnectUrl;
+                if (!string.IsNullOrWhiteSpace(gsm.SentenceAudioField))
+                    config.SentenceAudioField = gsm.SentenceAudioField;
+                if (!string.IsNullOrWhiteSpace(gsm.GifField))
+                {
+                    config.GifField = gsm.GifField;
+                    if (gsm.SeparateGifField)
+                        config.GifReplacesScreenshot = false;
+                }
+                if (!string.IsNullOrWhiteSpace(gsm.TranslationField))
+                    config.TranslationField = gsm.TranslationField;
+
+                var (ankiSummary, missingDeck) = GsmAnkiImporter.ApplyToStandalone(gsm, config.StandaloneAnki, ankiMapper.DefaultDeck);
+                if (!missingDeck && gsm.MappedFields > 0 && !string.IsNullOrWhiteSpace(config.StandaloneAnki.Model)
+                    && (config.DictionarySource == DictionarySource.BuiltIn || config.StandaloneAnki.PreferStandalone))
+                {
+                    config.StandaloneAnki.PreferStandalone = true;
+                    config.AnkiTemplateId = StandaloneDictionaries.StandaloneTemplateId;
+                }
+                if (ankiSummary.Length > 0)
+                    parts.Add(ankiSummary);
+            }
+
+            var summary = parts.Count > 0 ? string.Join(" · ", parts) + "." : "Imported GSM settings.";
+            media.RefreshFfmpegPath();
+            config.Save();
+            service.ClearCache();
+            ankiMapper.SetStatus(gsm.MappedFields > 0 ? summary : null);
+            ankiMapper.Refresh();
+            doctor.RunNow();
+            gsmNotice = summary;
+            gsmNoticeIsError = false;
+            gsmImportedCardMapping = gsm.MappedFields > 0;
+            mediaTest = summary;
+        }
+        catch (Exception ex)
+        {
+            gsmNotice = $"Import failed: {ex.Message}";
+            gsmNoticeIsError = true;
+            gsmImportedCardMapping = false;
+            mediaTest = gsmNotice;
+        }
+    }
+
+    private void StartBrowseGsmConfigImport()
+    {
+        if (gsmImporting)
+            return;
+        gsmImporting = true;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var path = FilePicker.PickJsonFile(
+                    "Select GameSentenceMiner config.json",
+                    "GSM Config (config.json)");
+                if (!string.IsNullOrWhiteSpace(path))
+                    ImportGsmSettings(path);
+            }
+            finally
+            {
+                gsmImporting = false;
             }
         });
     }

@@ -204,6 +204,81 @@ public static class StandaloneDictionaries
         return true;
     }
 
+    public static bool MatchesHint(OfflineDictionary dict, YomitanDictionaryHint hint)
+    {
+        var title = dict.Title.Trim();
+        if (title.Length == 0)
+            return false;
+        if (!string.IsNullOrWhiteSpace(hint.Name) && string.Equals(title, hint.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.IsNullOrWhiteSpace(hint.Alias) && string.Equals(title, hint.Alias.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Reorders local dictionaries in <paramref name="store"/> to follow the priority order
+    /// and enabled flags imported from Yomitan, leaving unmatched local dictionaries at the end.
+    /// </summary>
+    public static (int Matched, bool Changed) ApplyPriorityOrder(
+        OfflineStore store,
+        IReadOnlyList<YomitanDictionaryHint> hints)
+    {
+        if (hints.Count == 0)
+            return (0, false);
+
+        var current = store.Manifest.Dictionaries.ToList();
+        var synced = new List<OfflineDictionary>();
+        var locals = new List<OfflineDictionary>();
+        foreach (var d in current)
+        {
+            if (string.Equals(d.Source, "local", StringComparison.OrdinalIgnoreCase))
+                locals.Add(d);
+            else
+                synced.Add(d);
+        }
+
+        if (locals.Count == 0)
+            return (0, false);
+
+        var remaining = new List<OfflineDictionary>(locals);
+        var orderedLocals = new List<OfflineDictionary>(locals.Count);
+        var matched = 0;
+
+        foreach (var hint in hints)
+        {
+            var idx = remaining.FindIndex(d => MatchesHint(d, hint));
+            if (idx < 0)
+                continue;
+            orderedLocals.Add(remaining[idx] with { Enabled = hint.Enabled });
+            remaining.RemoveAt(idx);
+            matched++;
+        }
+
+        orderedLocals.AddRange(remaining);
+
+        var next = new List<OfflineDictionary>(synced.Count + orderedLocals.Count);
+        next.AddRange(synced);
+        next.AddRange(orderedLocals);
+
+        var changed = next.Count != current.Count;
+        if (!changed)
+        {
+            for (var i = 0; i < next.Count; i++)
+            {
+                if (next[i].Id != current[i].Id || next[i].Enabled != current[i].Enabled)
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        if (changed)
+            store.SaveManifest(store.Manifest with { Dictionaries = next });
+        return (matched, changed);
+    }
+
     /// <summary>
     /// Builds the effective offline snapshot: starts from Hachidori's synced snapshot if present,
     /// injects any standalone local dictionaries so their images and metadata work, and injects

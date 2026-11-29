@@ -76,6 +76,27 @@ internal static class OfflineChecks
               && !OfflinePlan.For(store, null)[0].Enabled,
             "toggling a standalone dictionary disabled persists in the manifest and load plan");
 
+        // Priority ordering from Yomitan settings hints reorders local dicts and applies enabled flags.
+        var orderRoot = Path.Combine(storeRoot, "order");
+        var orderStore = new OfflineStore(orderRoot);
+        OfflineDictionary LocalDict(string id, string title, bool en = true) =>
+            new() { Id = id, Title = title, Revision = "1", Folder = id, Source = "local", Enabled = en, TermCount = 1 };
+        orderStore.SaveManifest(new OfflineManifest
+        {
+            Dictionaries = [LocalDict("d1", "Unlisted"), LocalDict("d2", "JPDB"), LocalDict("d3", "Jitendex.org")],
+        });
+        var hints = new List<HachidoriFfxiv.YomitanDictionaryHint>
+        {
+            new() { Name = "Jitendex.org", Alias = "Jitendex", Enabled = true },
+            new() { Name = "MissingDict", Alias = "MissingDict", Enabled = true },
+            new() { Name = "JPDB", Alias = "JPDB", Enabled = false },
+        };
+        var (matchedCount, orderChanged) = StandaloneDictionaries.ApplyPriorityOrder(orderStore, hints);
+        check(matchedCount == 2 && orderChanged
+              && orderStore.Manifest.Dictionaries.Select(d => $"{d.Title}:{(d.Enabled ? "1" : "0")}")
+                  .SequenceEqual(["Jitendex.org:1", "JPDB:0", "Unlisted:1"]),
+            "ApplyPriorityOrder reorders installed local dictionaries to Yomitan priority order and applies enabled flags");
+
         check(StandaloneDictionaries.RemoveLocal(store, entry.Id, out var retired)
               && retired is not null && !store.HasDictionaries,
             "removing a standalone dictionary clears it from the manifest and returns its folder for cleanup");

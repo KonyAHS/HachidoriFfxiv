@@ -201,6 +201,9 @@ public sealed class Configuration : IPluginConfiguration
     // Built-in standalone Anki template (works without Chrome / Hachidori Relay).
     public StandaloneAnkiConfig StandaloneAnki { get; set; } = new();
 
+    // Imported Yomitan dictionary priority order (from Settings → Backup → Export Settings).
+    public List<YomitanDictionaryHint> YomitanDictionaries { get; set; } = new();
+
     // Card media from the game (replaces GSM): screenshot, voice line or TTS, GIF.
     public bool NotifyOnAnkiMine { get; set; } = true;
     public bool CaptureScreenshot { get; set; } = true;
@@ -260,6 +263,7 @@ public sealed class Configuration : IPluginConfiguration
             changed = true;
         }
         StandaloneAnki ??= new StandaloneAnkiConfig();
+        YomitanDictionaries ??= new List<YomitanDictionaryHint>();
         return changed;
     }
     public string AnkiConnectUrl { get; set; } = "http://127.0.0.1:8765";
@@ -529,6 +533,7 @@ public sealed class Configuration : IPluginConfiguration
         DictionarySource = DictionarySource.Auto;
         QuickGuideDismissed = false;
         StandaloneAnki = new StandaloneAnkiConfig();
+        YomitanDictionaries = new List<YomitanDictionaryHint>();
         ResetPopupDefaults();
         ResetThemeDefaults();
         ResetMiningDefaults();
