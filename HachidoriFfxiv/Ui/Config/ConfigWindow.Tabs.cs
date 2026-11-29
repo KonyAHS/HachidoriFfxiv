@@ -748,11 +748,14 @@ public sealed partial class ConfigWindow
                         {
                             ImGui.TableNextColumn();
                             Checkbox("Start in word mode", () => config.ControllerStartInWordMode, v => config.ControllerStartInWordMode = v);
-                            Checkbox("Auto-open backlog", () => config.ControllerAutoOpenBacklog, v => config.ControllerAutoOpenBacklog = v);
+                            Checkbox("Auto-open backlog in cutscenes", () => config.ControllerAutoOpenBacklog, v => config.ControllerAutoOpenBacklog = v);
+                            HelpMarker("When opening controller mode during a cutscene with no dialogue box on screen (e.g. during animations after advancing a line), automatically open the backlog at the previous line. Never triggers in freeroam.");
                             Checkbox("Include chat in backlog", () => config.ControllerBacklogIncludeChat, v => config.ControllerBacklogIncludeChat = v);
                             ImGui.TableNextColumn();
                             Checkbox("Pin line on auto-advance", () => config.ControllerPinOnAdvance, v => config.ControllerPinOnAdvance = v);
                             Checkbox("Exit when dialogue closes", () => config.ControllerExitWhenDialogueCloses, v => config.ControllerExitWhenDialogueCloses = v);
+                            Checkbox("Hide screen tint while active", () => config.ControllerHideScreenTint, v => config.ControllerHideScreenTint = v);
+                            HelpMarker("Removes Dalamud's slight dark screen tint while controller reading mode is active.");
                         }
                     }
                     DrawControllerCursorSpeedControl();
@@ -795,6 +798,36 @@ public sealed partial class ConfigWindow
     private void DrawReaderTab()
     {
         var scale = ImGuiHelpers.GlobalScale;
+
+        using (var card = ConfigStyle.Card("reader-voiced-blur", "Voiced Dialogue & Listening", ConfigStyle.Primary,
+            badge: config.BlurVoicedDialogue ? "BLUR ON" : config.ShowVoiceFinishedIndicator ? "INDICATOR" : "OFF",
+            badgeColor: config.BlurVoicedDialogue || config.ShowVoiceFinishedIndicator ? ConfigStyle.Primary : ConfigStyle.Muted,
+            subtitle: "Visual voice-finished indicator and optional dialogue blur for listening practice (/hachidori blur)."))
+        {
+            if (card.IsOpen)
+            {
+                Checkbox("Show indicator when voice line finishes", () => config.ShowVoiceFinishedIndicator, v => config.ShowVoiceFinishedIndicator = v);
+                HelpMarker("Shows a small green check pip near the corner of the dialogue box once a voiced clip ends, so you know when it's safe to advance without auto-advance.");
+                Checkbox("Blur dialogue box when voiced", () => config.BlurVoicedDialogue, v => config.BlurVoicedDialogue = v);
+                if (config.BlurVoicedDialogue)
+                {
+                    using var indent = ImRaii.PushIndent();
+                    DrawVoicedBlurExceptNonSpokenControl();
+                    Checkbox("Reveal on mouse hover", () => config.VoicedBlurRevealOnHover, v => config.VoicedBlurRevealOnHover = v);
+                    ImGui.SameLine(0, 14 * scale);
+                    Checkbox("Reveal when voice finishes", () => config.VoicedBlurRevealAfterVoice, v => config.VoicedBlurRevealAfterVoice = v);
+                    Checkbox("Include battle talk", () => config.VoicedBlurIncludeBattleTalk, v => config.VoicedBlurIncludeBattleTalk = v);
+                    DrawVoicedBlurStrengthControl();
+                    DrawVoicedBlurOpacityControl();
+
+                    if (Advanced)
+                    {
+                        AdvancedDivider();
+                        DrawVoicedBlurExcludedSpeakersControl();
+                    }
+                }
+            }
+        }
 
         using (var card = ConfigStyle.Card("reader-overlay", "Reader Overlay", ConfigStyle.Primary,
             badge: config.ReaderEnabled ? "ON" : "OFF",

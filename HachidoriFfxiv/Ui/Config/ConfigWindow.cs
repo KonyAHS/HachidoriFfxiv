@@ -585,8 +585,26 @@ public sealed partial class ConfigWindow : Window, IDisposable
             () => Checkbox("PlayStation labels", () => config.ControllerPlayStationLabels, v => config.ControllerPlayStationLabels = v));
         Add("Controller", "Behavior", "DualSense touchpad", "touchpad virtual cursor ps5 ps4", false,
             () => Checkbox("DualSense/DS4 touchpad", () => config.ControllerUseTouchpad, v => config.ControllerUseTouchpad = v));
+        Add("Controller", "Behavior", "Hide screen tint while active", "controller tint dim darken overlay backdrop screen", true,
+            () => Checkbox("Hide screen tint while active", () => config.ControllerHideScreenTint, v => config.ControllerHideScreenTint = v));
+        Add("Controller", "Behavior", "Auto-open backlog in cutscenes", "backlog history cutscene animation previous line auto open controller", true,
+            () => Checkbox("Auto-open backlog in cutscenes", () => config.ControllerAutoOpenBacklog, v => config.ControllerAutoOpenBacklog = v));
 
         // Reader
+        Add(ReaderTab, "Voiced Dialogue & Listening", "Show indicator when voice line finishes", "voice finished ended done indicator dot check auto advance listening", false,
+            () => Checkbox("Show indicator when voice line finishes", () => config.ShowVoiceFinishedIndicator, v => config.ShowVoiceFinishedIndicator = v));
+        Add(ReaderTab, "Voiced Dialogue & Listening", "Blur dialogue box when voiced", "blur voiced listening practice hide subtitle talk", false,
+            () => Checkbox("Blur dialogue box when voiced", () => config.BlurVoicedDialogue, v => config.BlurVoicedDialogue = v));
+        Add(ReaderTab, "Voiced Dialogue Blur", "Exclude dragons & non-spoken creatures", "dragon dragonspeak creature monster exception blur voiced", false, DrawVoicedBlurExceptNonSpokenControl);
+        Add(ReaderTab, "Voiced Dialogue Blur", "Reveal blur on mouse hover", "blur hover reveal peek voiced", false,
+            () => Checkbox("Reveal on mouse hover", () => config.VoicedBlurRevealOnHover, v => config.VoicedBlurRevealOnHover = v));
+        Add(ReaderTab, "Voiced Dialogue Blur", "Reveal blur when voice finishes", "blur reveal after voice finishes listening", false,
+            () => Checkbox("Reveal when voice finishes", () => config.VoicedBlurRevealAfterVoice, v => config.VoicedBlurRevealAfterVoice = v));
+        Add(ReaderTab, "Voiced Dialogue Blur", "Blur battle talk", "blur voiced battle talk boss", false,
+            () => Checkbox("Include battle talk", () => config.VoicedBlurIncludeBattleTalk, v => config.VoicedBlurIncludeBattleTalk = v));
+        Add(ReaderTab, "Voiced Dialogue Blur", "Blur strength", "blur radius strength frost voiced", false, DrawVoicedBlurStrengthControl);
+        Add(ReaderTab, "Voiced Dialogue Blur", "Frost tint opacity", "blur opacity scrim frost voiced", false, DrawVoicedBlurOpacityControl);
+        Add(ReaderTab, "Voiced Dialogue Blur", "Extra excluded speakers", "blur excluded speaker dragon creature custom", true, DrawVoicedBlurExcludedSpeakersControl);
         Add(ReaderTab, "Reader Overlay", "Enable reader overlay", "texthooker window dialogue", false,
             () => Checkbox("Enable reader overlay", () => config.ReaderEnabled, v => config.ReaderEnabled = v));
         Add(ReaderTab, "Reader Overlay", "Reader position", "anchor above below free", false, DrawReaderAnchorControl);

@@ -39,13 +39,17 @@ public sealed class GameFrames : IDisposable
 
     public string? Error { get; private set; }
 
+    /// <summary>Live pre-ImGui game viewport texture when ready, shared by screenshots, clips, and dialogue blur.</summary>
+    public IDalamudTextureWrap? LiveViewportTexture =>
+        viewport is { IsCompletedSuccessfully: true } ? viewport.Result : null;
+
     /// <summary>Optional predicate checking whether a scheduled line is still open on screen.</summary>
     public Func<long, bool>? IsLineStillOpen { get; set; }
 
     /// <summary>Call from UiBuilder.Draw: starts the viewport copy and samples GIF frames.</summary>
     public void Draw()
     {
-        var wanted = config.CaptureScreenshot || config.CaptureGif;
+        var wanted = config.CaptureScreenshot || config.CaptureGif || config.BlurVoicedDialogue;
         if (!wanted)
         {
             Release();

@@ -85,8 +85,23 @@ public sealed unsafe class NativeTextHover : IDisposable
     /// <summary>Raised when visible Japanese chat lines change, so the plugin can pre-warm word segmentation.</summary>
     public event Action<IReadOnlyList<string>>? ChatLinesChanged;
 
+    private bool controllerScan;
+
     /// <summary>Set while controller mode is on: read all visible dialogue text, not only the text under the mouse.</summary>
-    public bool ControllerScan { get; set; }
+    public bool ControllerScan
+    {
+        get => controllerScan;
+        set
+        {
+            if (controllerScan == value)
+                return;
+            controllerScan = value;
+            HasControllerScanSnapshot = false;
+        }
+    }
+
+    /// <summary>Optional predicate returning true for addons currently concealed by dialogue blur (disables hover scans on them).</summary>
+    public Func<string, bool>? SuppressAddonHover { get; set; }
 
     /// <summary>True once <see cref="Update"/> has produced a snapshot with <see cref="ControllerScan"/> enabled.</summary>
     public bool HasControllerScanSnapshot { get; private set; }
@@ -586,6 +601,8 @@ public sealed unsafe class NativeTextHover : IDisposable
         var blocked = ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow) || popups.ContainsMouse(mouse);
         foreach (var region in regions.OrderBy(r => (r.Max.X - r.Min.X) * (r.Max.Y - r.Min.Y)))
         {
+            if (SuppressAddonHover?.Invoke(region.Addon) == true)
+                continue;
             var origin = region.Min + viewport.Pos;
             var draw = ImGui.GetBackgroundDrawList();
             if (popups.HighlightFor(region.Text.Block, 0) is { } highlight)

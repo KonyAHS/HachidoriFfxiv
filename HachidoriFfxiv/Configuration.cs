@@ -99,6 +99,18 @@ public sealed class Configuration : IPluginConfiguration
     public bool ReaderLocked { get; set; } = false;
     public bool ReaderHideUntilHovered { get; set; } = true;
 
+    // Voiced dialogue blur (optional listening practice: conceals dialogue text while voiced)
+    public bool BlurVoicedDialogue { get; set; } = false;
+    public bool ShowVoiceFinishedIndicator { get; set; } = true;
+    public bool VoicedBlurExceptNonSpoken { get; set; } = true;
+    public bool VoicedBlurRevealOnHover { get; set; } = true;
+    public bool VoicedBlurRevealAfterVoice { get; set; } = false;
+    public bool VoicedBlurIncludeBattleTalk { get; set; } = true;
+    public float VoicedBlurStrength { get; set; } = 18f;
+    public float VoicedBlurOpacity { get; set; } = 0.40f;
+    public bool VoicedBlurShowHint { get; set; } = false;
+    public string VoicedBlurExcludedSpeakers { get; set; } = string.Empty;
+
     // Text capture
     public bool KatakanaPlayerName { get; set; } = true;
     public string PlayerNameKatakana { get; set; } = string.Empty;
@@ -163,6 +175,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool ControllerAutoOpenBacklog { get; set; } = true;
     public bool ControllerPinOnAdvance { get; set; } = true;
     public bool ControllerBacklogIncludeChat { get; set; } = false;
+    public bool ControllerHideScreenTint { get; set; } = false;
 
     // Settings window: everyday options only, unless the user asks for all of them.
     public bool AdvancedSettings { get; set; } = false;
@@ -425,6 +438,7 @@ public sealed class Configuration : IPluginConfiguration
         ControllerAutoOpenBacklog = d.ControllerAutoOpenBacklog;
         ControllerPinOnAdvance = d.ControllerPinOnAdvance;
         ControllerBacklogIncludeChat = d.ControllerBacklogIncludeChat;
+        ControllerHideScreenTint = d.ControllerHideScreenTint;
     }
 
     public void ResetReaderDefaults()
@@ -439,6 +453,16 @@ public sealed class Configuration : IPluginConfiguration
         HistorySize = d.HistorySize;
         ReaderLocked = d.ReaderLocked;
         ReaderHideUntilHovered = d.ReaderHideUntilHovered;
+        BlurVoicedDialogue = d.BlurVoicedDialogue;
+        ShowVoiceFinishedIndicator = d.ShowVoiceFinishedIndicator;
+        VoicedBlurExceptNonSpoken = d.VoicedBlurExceptNonSpoken;
+        VoicedBlurRevealOnHover = d.VoicedBlurRevealOnHover;
+        VoicedBlurRevealAfterVoice = d.VoicedBlurRevealAfterVoice;
+        VoicedBlurIncludeBattleTalk = d.VoicedBlurIncludeBattleTalk;
+        VoicedBlurStrength = d.VoicedBlurStrength;
+        VoicedBlurOpacity = d.VoicedBlurOpacity;
+        VoicedBlurShowHint = d.VoicedBlurShowHint;
+        VoicedBlurExcludedSpeakers = d.VoicedBlurExcludedSpeakers;
     }
 
     public void ResetCaptureDefaults()

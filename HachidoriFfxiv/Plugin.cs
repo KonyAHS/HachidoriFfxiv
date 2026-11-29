@@ -35,6 +35,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly AnkiCardFeed ankiFeed;
     private readonly DialogueBacklog backlog;
     private readonly GamepadNavigator gamepad;
+    private readonly VoicedDialogueBlurOverlay voicedBlur;
     private readonly FreezeFrameOverlay freezeFrame;
     private readonly ReaderWindow reader;
     private readonly SearchWindow search;
@@ -111,7 +112,9 @@ public sealed class Plugin : IDalamudPlugin
         nativeHover.ChatLinesChanged += OnChatLinesChanged;
         backlog = new DialogueBacklog(config, capture, media, popups, service, audio, fonts);
         gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog);
-        reader = new ReaderWindow(config, capture, popups, fonts);
+        voicedBlur = new VoicedDialogueBlurOverlay(config, media, popups);
+        nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
+        reader = new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred);
         search = new SearchWindow(config, popups, fonts);
         freezeFrame = new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text));
         statsWindow = new StatsWindow(config, stats, ankiFeed, popups, fonts, msqResolver);
@@ -193,6 +196,7 @@ public sealed class Plugin : IDalamudPlugin
         freezeFrame.BeforeWindowsDraw();
         if (!freezeFrame.Active)
         {
+            voicedBlur.Draw(gamepad.Active, freezeFrame.Active);
             nativeHover.Draw(popups);
             gamepad.Draw();
         }
@@ -244,6 +248,11 @@ public sealed class Plugin : IDalamudPlugin
             case "tooltips":
                 freezeFrame.Toggle();
                 return;
+            case "blur":
+                config.BlurVoicedDialogue = !config.BlurVoicedDialogue;
+                config.Save();
+                DalamudServices.ChatGui.Print($"Hachidori for FFXIV: Voiced dialogue blur {(config.BlurVoicedDialogue ? "enabled" : "disabled")}.");
+                return;
             case "reconnect":
                 service.Link.Reconnect();
                 return;
@@ -252,7 +261,7 @@ public sealed class Plugin : IDalamudPlugin
                 PrintDiagnostics();
                 return;
             case "help":
-                DalamudServices.ChatGui.Print("Hachidori for FFXIV: /hachidori (settings) · /hachidori <text> · /hachidori freeze (tooltips) · /hachidori stats · /hachidori reader · /hachidori search · /hachidori pictures · /hachidori pad (controller) · /hachidori backlog (history) · /hachidori replay (repeat line voice) · /hachidori diag · /hachidori logs");
+                DalamudServices.ChatGui.Print("Hachidori for FFXIV: /hachidori (settings) · /hachidori <text> · /hachidori blur (voiced blur) · /hachidori freeze (tooltips) · /hachidori stats · /hachidori reader · /hachidori search · /hachidori pictures · /hachidori pad (controller) · /hachidori backlog (history) · /hachidori replay (repeat line voice) · /hachidori diag · /hachidori logs");
                 return;
             case "logs":
                 try
@@ -281,6 +290,7 @@ public sealed class Plugin : IDalamudPlugin
         capture.LineCaptured -= OnLineCapturedForStats;
         nativeHover.ChatLinesChanged -= OnChatLinesChanged;
         freezeFrame.Dispose();
+        voicedBlur.Dispose();
         stats.Dispose();
         publisher.Dispose();
         capture.Dispose();
@@ -360,6 +370,9 @@ public sealed class Plugin : IDalamudPlugin
             ["voicePoolAvailable"] = media.Voices.PoolAvailable,
             ["voiceDetectionMode"] = media.Voices.DetectionModeSummary,
             ["lastVoicePath"] = media.Voices.LastVoicePath,
+            ["lastVoiceLanguageIndependent"] = media.Voices.LastVoiceLanguageIndependent,
+            ["blurVoicedDialogue"] = config.BlurVoicedDialogue,
+            ["voicedBlurExceptNonSpoken"] = config.VoicedBlurExceptNonSpoken,
             ["ttsInjectOst"] = config.TtsInjectOst,
             ["ttsOstVolume"] = config.TtsOstVolume,
             ["bgmTrack"] = media.Bgm.LastSnapshot?.FilePath,

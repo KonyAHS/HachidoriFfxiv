@@ -41,6 +41,8 @@ public sealed unsafe class VoiceLineTracker : IDisposable
     // Thread-safe map of loaded voice resource data pointers -> (path, kind).
     // Kept across replays (game audio cache can replay without reloading) and pruned on address reuse.
     private readonly ConcurrentDictionary<nint, (string FilePath, VoiceLineKind Kind)> knownVoiceLines = new();
+    private readonly ConcurrentDictionary<string, bool> languageIndependentCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> languageCheckInFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly object fireGate = new();
     private readonly Dictionary<string, VoicePlaybackEvent> recentHookVoices = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, VoicePlaybackEvent> poolTrackedVoices = new(StringComparer.OrdinalIgnoreCase);
@@ -50,6 +52,7 @@ public sealed unsafe class VoiceLineTracker : IDisposable
     private long lastPlayedTicks;
     private long lastPollTicks;
     private volatile string? lastVoicePath;
+    private volatile int lastVoiceLanguageIndependentState; // 0 = unknown, 1 = false, 2 = true
     private volatile bool poolAvailable;
     private volatile bool disposed;
 
@@ -130,6 +133,14 @@ public sealed unsafe class VoiceLineTracker : IDisposable
 
     /// <summary>The most recently played voice .scd path (for diagnostics).</summary>
     public string? LastVoicePath => lastVoicePath;
+
+    /// <summary>Whether the most recently played voice .scd was classified as language-independent (dragonspeak/creatures).</summary>
+    public bool? LastVoiceLanguageIndependent => lastVoiceLanguageIndependentState switch
+    {
+        1 => false,
+        2 => true,
+        _ => null,
+    };
 
     /// <summary>
     /// Polls <see cref="SoundManager.SoundDataPool"/> on the main thread (~10 Hz) to track when
@@ -303,6 +314,7 @@ public sealed unsafe class VoiceLineTracker : IDisposable
                         && VoiceLinePath.IsValidVoiceSize(handle->FileSize))
                     {
                         knownVoiceLines[resourceDataPtr] = (normalized, kind);
+                        PrewarmLanguageCheck(normalized);
                     }
                     else
                     {
@@ -363,6 +375,15 @@ public sealed unsafe class VoiceLineTracker : IDisposable
     {
         lastVoicePath = filePath;
         var ev = new VoicePlaybackEvent(filePath, kind, startTicks);
+        if (languageIndependentCache.TryGetValue(filePath, out var cachedLangIndep))
+        {
+            ev.IsLanguageIndependent = cachedLangIndep;
+            lastVoiceLanguageIndependentState = cachedLangIndep ? 2 : 1;
+        }
+        else
+        {
+            lastVoiceLanguageIndependentState = 0;
+        }
         if (source == "hook")
         {
             lock (fireGate)
@@ -385,13 +406,22 @@ public sealed unsafe class VoiceLineTracker : IDisposable
                 }
             }
         }
-        DiagnosticLog.Write("voice", $"Detected voiced line ({source}, {kind}): {filePath}");
+        DiagnosticLog.Write("voice", $"Detected voiced line ({source}, {kind}{(ev.IsLanguageIndependent == true ? ", non-language" : "")}): {filePath}");
 
-        // Resolve exact duration off-thread from Lumina SCD headers so clipping never cuts early or pads dead air.
+        // Resolve exact duration (and cross-language identity if not yet prewarmed) off-thread from Lumina.
         _ = Task.Run(() =>
         {
             try
             {
+                if (ev.IsLanguageIndependent is null)
+                {
+                    var langIndep = ResolveLanguageIndependent(filePath);
+                    ev.IsLanguageIndependent = langIndep;
+                    if (string.Equals(lastVoicePath, filePath, StringComparison.OrdinalIgnoreCase))
+                        lastVoiceLanguageIndependentState = langIndep ? 2 : 1;
+                    if (langIndep)
+                        DiagnosticLog.Write("voice", $"Classified non-language voice (dragonspeak/creature): {filePath}");
+                }
                 var scd = DalamudServices.DataManager?.GetFile<ScdFile>(filePath);
                 if (scd is not null)
                     ev.DurationSeconds = VoiceLinePath.EstimateScdDurationSeconds(scd);
@@ -412,6 +442,54 @@ public sealed unsafe class VoiceLineTracker : IDisposable
         }
 
         return ev;
+    }
+
+    private void PrewarmLanguageCheck(string normalizedPath)
+    {
+        if (disposed || languageIndependentCache.ContainsKey(normalizedPath))
+            return;
+        if (!languageCheckInFlight.TryAdd(normalizedPath, 0))
+            return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (!disposed)
+                    _ = ResolveLanguageIndependent(normalizedPath);
+            }
+            catch
+            {
+                // Non-fatal: EmitVoice retries if needed.
+            }
+            finally
+            {
+                languageCheckInFlight.TryRemove(normalizedPath, out _);
+            }
+        });
+    }
+
+    private bool ResolveLanguageIndependent(string normalizedPath)
+    {
+        if (languageIndependentCache.TryGetValue(normalizedPath, out var cached))
+            return cached;
+
+        var result = VoiceLinePath.IsLanguageIndependentVoice(normalizedPath, ReadRawGameFileBytes);
+        if (languageIndependentCache.Count > 2048)
+            languageIndependentCache.Clear();
+        languageIndependentCache[normalizedPath] = result;
+        return result;
+    }
+
+    private static byte[]? ReadRawGameFileBytes(string path)
+    {
+        try
+        {
+            return DalamudServices.DataManager?.GetFile(path)?.Data;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private void SeedKnownVoicesFromPool(bool logCount)
@@ -460,6 +538,8 @@ public sealed unsafe class VoiceLineTracker : IDisposable
             return false;
         var added = !knownVoiceLines.ContainsKey(resourceDataPtr);
         knownVoiceLines[resourceDataPtr] = (normalizedPath, kind);
+        if (added)
+            PrewarmLanguageCheck(normalizedPath);
         return added;
     }
 
@@ -479,6 +559,8 @@ public sealed unsafe class VoiceLineTracker : IDisposable
         loadSoundFileHook?.Dispose();
         playSpecificSoundHook?.Dispose();
         knownVoiceLines.Clear();
+        languageIndependentCache.Clear();
+        languageCheckInFlight.Clear();
         lock (fireGate)
             recentHookVoices.Clear();
         poolTrackedVoices.Clear();

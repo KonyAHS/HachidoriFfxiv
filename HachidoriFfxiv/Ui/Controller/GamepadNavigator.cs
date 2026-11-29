@@ -292,6 +292,8 @@ public sealed class GamepadNavigator : IDisposable
         // Take the controller from the game while the mode is on.
         DalamudServices.Gamepad.EnableGamepadNav = true;
         BlockingRefused = !DalamudServices.Gamepad.EnableGamepadNav;
+        if (config.ControllerHideScreenTint)
+            ControllerScreenTint.ClearBackgroundTint();
         nativeHover.ControllerScan = true;
         popups.ControllerActive = true;
 
@@ -305,15 +307,21 @@ public sealed class GamepadNavigator : IDisposable
             return;
         }
 
-        // Auto-open the backlog when entering controller mode with no live dialogue or non-HUD UI window
-        // (e.g. a cutscene just finished or BattleTalk faded away moments ago).
+        // Auto-open the backlog when entering controller mode during a cutscene while no dialogue text
+        // or choice menu is showing (e.g. during character animations right after advancing a line).
+        // Check actual scannable dialogue targets (not empty Talk/TalkSubtitle addons) and never trigger in freeroam.
         if (pendingAutoBacklogCheck && !backlog.Open && nativeHover.HasControllerScanSnapshot)
         {
             pendingAutoBacklogCheck = false;
             var targets = nativeHover.Targets();
-            var hasLiveDialogue = IsLiveDialogueVisible() || targets.Any(t => IsDialogueAddon(t.Addon));
+            var hasLiveDialogue = targets.Any(t => IsDialogueAddon(t.Addon));
             var hasNonHudWindow = targets.Any(t => !string.IsNullOrEmpty(t.Addon) && !HudAddons.Contains(t.Addon) && !IsDialogueAddon(t.Addon));
-            if (ControllerBacklogState.ShouldAutoOpenOnEnter(config.ControllerAutoOpenBacklog, hasLiveDialogue, hasNonHudWindow, backlog.LineCount))
+            if (ControllerBacklogState.ShouldAutoOpenOnEnter(
+                    config.ControllerAutoOpenBacklog,
+                    inCutscene: IsInCutscene(),
+                    hasLiveDialogue: hasLiveDialogue,
+                    hasNonHudWindow: hasNonHudWindow,
+                    backlogCount: backlog.LineCount))
             {
                 if (backlog.OpenAtOffset(0, autoOpened: true))
                     ResetForBacklogSwitch();
@@ -745,7 +753,7 @@ public sealed class GamepadNavigator : IDisposable
         "_Money", "_BagWidget", "_Status", "_StatusCustom0", "_StatusCustom1", "_StatusCustom2",
         "_StatusCustom3", "ServerInfo", "MiniMap", "_LocationTitle", "_ActionBar", "_ActionCross",
         "_ActionDoubleCrossL", "_ActionDoubleCrossR", "ChatLog", "ChatLogPanel_0", "ChatLogPanel_1",
-        "ChatLogPanel_2", "ChatLogPanel_3",
+        "ChatLogPanel_2", "ChatLogPanel_3", "NowLoading", "FadeBack", "FadeMiddle", "EventFade",
     };
 
     private readonly List<RichBlock> stopBlocks = new();
@@ -777,10 +785,8 @@ public sealed class GamepadNavigator : IDisposable
     private bool IsLiveDialogueVisible() =>
         capture.TalkVisible || capture.BattleTalkVisible || nativeHover.SubtitleVisible;
 
-    private bool IsCutsceneOrDialogueActive()
+    private static bool IsInCutscene()
     {
-        if (IsLiveDialogueVisible())
-            return true;
         try
         {
             var cond = DalamudServices.Condition;
@@ -795,6 +801,9 @@ public sealed class GamepadNavigator : IDisposable
             return false;
         }
     }
+
+    private bool IsCutsceneOrDialogueActive() =>
+        IsLiveDialogueVisible() || IsInCutscene();
 
     private void PollOutsideQuickReplay(GamepadButtons raw, DateTime now)
     {

@@ -480,6 +480,17 @@ static unsafe void CheckPopupScopes(Action<bool, string> check)
             }
             ImGui.EndFrame();
         }
+
+        // Verify ControllerScreenTint clears Dalamud's full-viewport dim tint (0x661A1A1A) without touching smaller rects.
+        ImGui.NewFrame();
+        var vp = ImGui.GetMainViewport();
+        var bg = ImGui.GetBackgroundDrawList();
+        bg.AddRectFilled(vp.Pos, vp.Pos + vp.Size, 0x661A1A1Au);
+        bg.AddRectFilled(vp.Pos + new Vector2(100, 100), vp.Pos + new Vector2(400, 200), 0x661A1A1Au);
+        var cleared = ControllerScreenTint.ClearViewportTintQuads(bg, vp.Pos, vp.Pos + vp.Size);
+        check(cleared == 1 && bg.VtxBuffer.Size >= 8 && bg.VtxBuffer.Data[0].Col == 0 && bg.VtxBuffer.Data[4].Col == 0x661A1A1Au,
+            "ControllerScreenTint removes full-viewport controller dim tint while preserving smaller overlays");
+        ImGui.EndFrame();
     }
     finally { ImGui.DestroyContext(context); }
 }
