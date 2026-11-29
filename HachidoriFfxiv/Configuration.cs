@@ -56,6 +56,7 @@ public sealed class Configuration : IPluginConfiguration
     public bool UsePersonalDictionary { get; set; } = true;
     public bool NativeTextHover { get; set; } = true;
     public bool NativeChatHover { get; set; } = true;
+    public bool NativeSpeechBubbleHover { get; set; } = true;
     public bool NativeOtherTextHover { get; set; } = false;
     public bool NativeHoverDebug { get; set; } = false;
     public bool TokenizedHover { get; set; } = true;
@@ -315,6 +316,7 @@ public sealed class Configuration : IPluginConfiguration
         UsePersonalDictionary = d.UsePersonalDictionary;
         NativeTextHover = d.NativeTextHover;
         NativeChatHover = d.NativeChatHover;
+        NativeSpeechBubbleHover = d.NativeSpeechBubbleHover;
         NativeOtherTextHover = d.NativeOtherTextHover;
         NativeHoverDebug = d.NativeHoverDebug;
         TokenizedHover = d.TokenizedHover;

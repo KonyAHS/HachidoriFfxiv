@@ -318,6 +318,9 @@ public sealed class Plugin : IDalamudPlugin
         var chatSummary = ui.ChatLogVisible
             ? $"ChatLog visible (tab={ui.SelectedChatTab}, panels={ui.ChatPanelCount})"
             : $"ChatLog hidden (panels={ui.ChatPanelCount})";
+        var bubbleSummary = ui.SpeechBubbleAddonCount > 0
+            ? $"bubbles={ui.SpeechBubbleAddonCount} ({ui.SpeechBubbleAddons})"
+            : "bubbles=0";
         var relaySummary = service.Link.Connected
             ? $"connected v{service.Link.HostVersion} (proto v{service.Link.PeerProtocolVersion}, dicts={service.Link.DictionaryCount}, caps={service.Link.HostCapabilities.Length})"
             : $"disconnected ({service.Link.Error ?? "not linked"}; backend={service.Backend.Name})";
@@ -333,7 +336,7 @@ public sealed class Plugin : IDalamudPlugin
 
         var lines = new[]
         {
-            $"[Hachidori Diag] UI: {talkSummary}; {chatSummary}; hoverRegions={nativeHover.RegionCount}{(nativeHover.LastError is { } he ? $"; err={he}" : "")}",
+            $"[Hachidori Diag] UI: {talkSummary}; {chatSummary}; {bubbleSummary}; hoverRegions={nativeHover.RegionCount}{(nativeHover.LastError is { } he ? $"; err={he}" : "")}",
             $"[Hachidori Diag] Voice: {media.Voices.DetectionModeSummary} (hooks={media.Voices.LoadHookActive}/{media.Voices.PlayHookActive}, pool={media.Voices.PoolAvailable})",
             $"[Hachidori Diag] WebView2: {webViewSummary}",
             $"[Hachidori Diag] Relay: {relaySummary}",
@@ -408,6 +411,7 @@ public sealed class Plugin : IDalamudPlugin
             ["nativeHover"] = config.NativeTextHover,
             ["nativeRegionCount"] = nativeHover.RegionCount,
             ["nativeChatHover"] = config.NativeChatHover,
+            ["nativeSpeechBubbleHover"] = config.NativeSpeechBubbleHover,
             ["captureChat"] = config.CaptureChat,
             ["lastHoveredAddon"] = nativeHover.LastHoveredAddon,
             ["publishEnabled"] = config.PublishEnabled,

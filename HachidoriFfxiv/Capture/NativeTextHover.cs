@@ -220,6 +220,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                 // collision hit can be the window, which has no chat text of its own.
                 if (IsChat(name)) ReadChat(hovered, next, visited, seen, ignoreMouse: false);
                 else if (Allowed(name) && name != "TalkSubtitle") ReadAddon(hovered, name, next, visited, seen, ignoreMouse: false);
+                ReadSpeechBubbles(hovered->DepthLayer, name, next, visited, seen, ignoreMouse: false);
             }
             else
             {
@@ -230,6 +231,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                     var addon = DalamudServices.GameGui.GetAddonByName(name);
                     if (!addon.IsNull && addon.IsVisible) ReadAddon((AtkUnitBase*)addon.Address, name, next, visited, seen, ignoreMouse: false);
                 }
+                ReadSpeechBubbles(hoveredDepthLayer: null, hoveredName: null, next, visited, seen, ignoreMouse: false);
                 ReadChat(null, next, visited, seen, ignoreMouse: false);
             }
             regions = next.Count == 0 ? [] : next.ToArray();
@@ -372,13 +374,29 @@ public sealed unsafe class NativeTextHover : IDisposable
         return false;
     }
 
+    private void ReadSpeechBubbles(uint? hoveredDepthLayer, string? hoveredName, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
+    {
+        if (!config.NativeSpeechBubbleHover) return;
+        var bubbles = GameUiInterop.GetVisibleSpeechBubbleAddons();
+        for (var i = 0; i < bubbles.Count; i++)
+        {
+            var (name, addr, depthLayer) = bubbles[i];
+            if (!GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(depthLayer, hoveredDepthLayer, hoveredName))
+                continue;
+            ReadAddon((AtkUnitBase*)addr, name, next, visited, seen, ignoreMouse);
+        }
+    }
+
     private void ReadAddon(AtkUnitBase* addon, string name, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
     {
+        if (addon == null || addon->Alpha == 0) return;
         // Talk has a dedicated dialogue node; the speaker's name node sits above it.
         bodyNode = name == "Talk" && GameUiInterop.TryGetTalkNodes(addon, out _, out var talkBody) ? talkBody : null;
         try
         {
-            ReadNodes(&addon->UldManager, name, 0, next, visited, seen, ignoreMouse);
+            if (addon->RootNode != null)
+                VisitNode(addon->RootNode, name, componentDepth: 0, treeDepth: 0, next, visited, seen, ignoreMouse);
+            ReadNodes(&addon->UldManager, name, componentDepth: 0, next, visited, seen, ignoreMouse);
         }
         finally
         {
@@ -436,19 +454,41 @@ public sealed unsafe class NativeTextHover : IDisposable
         }
     }
 
-    private void ReadNodes(AtkUldManager* manager, string name, int depth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
+    private void ReadNodes(AtkUldManager* manager, string name, int componentDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
     {
-        if (depth > 8 || manager->NodeList == null || manager->NodeListCount > 4096) return;
+        if (componentDepth > 8 || visited.Count >= 4096) return;
+        if (manager->RootNode != null)
+            VisitNode(manager->RootNode, name, componentDepth, treeDepth: 0, next, visited, seen, ignoreMouse);
+        if (manager->NodeList == null || manager->NodeListCount > 4096) return;
         for (var i = 0; i < manager->NodeListCount && visited.Count < 4096; i++)
+            VisitNode(manager->NodeList[i], name, componentDepth, treeDepth: 0, next, visited, seen, ignoreMouse);
+    }
+
+    private void VisitNode(AtkResNode* node, string name, int componentDepth, int treeDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
+    {
+        if (node == null || treeDepth > 32 || visited.Count >= 4096 || !visited.Add((nint)node) || !Visible(node)) return;
+        if (node->Type == NodeType.Text)
         {
-            var node = manager->NodeList[i];
-            if (node == null || !visited.Add((nint)node) || !Visible(node)) continue;
-            if (node->Type == NodeType.Text) ReadText((AtkTextNode*)node, name, next, seen, ignoreMouse);
-            else if ((int)node->Type >= 1000)
-            {
-                var component = ((AtkComponentNode*)node)->Component;
-                if (component != null) ReadNodes(&component->UldManager, name, depth + 1, next, visited, seen, ignoreMouse);
-            }
+            ReadText((AtkTextNode*)node, name, next, seen, ignoreMouse);
+        }
+        else if ((int)node->Type >= 1000)
+        {
+            var component = ((AtkComponentNode*)node)->Component;
+            if (component != null)
+                ReadNodes(&component->UldManager, name, componentDepth + 1, next, visited, seen, ignoreMouse);
+        }
+
+        // Also walk the live child/sibling tree so dynamically cloned nodes (e.g. speech bubbles in _MiniTalk)
+        // are discovered even if they are not registered in UldManager.NodeList.
+        var firstChild = node->ChildNode;
+        if (firstChild != null)
+        {
+            var steps = 0;
+            for (var child = firstChild; child != null && visited.Count < 4096 && ++steps <= 1024; child = child->NextSiblingNode)
+                VisitNode(child, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse);
+            steps = 0;
+            for (var child = firstChild->PrevSiblingNode; child != null && visited.Count < 4096 && ++steps <= 1024; child = child->PrevSiblingNode)
+                VisitNode(child, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse);
         }
     }
 
@@ -532,6 +572,7 @@ public sealed unsafe class NativeTextHover : IDisposable
     {
         "Talk" or "TalkSubtitle" => config.CaptureTalk,
         "_BattleTalk" => config.CaptureBattleTalk,
+        _ when GameUiHeuristics.IsSpeechBubbleAddon(name) => config.NativeSpeechBubbleHover,
         _ when IsChat(name) => config.NativeChatHover && config.CaptureChat,
         _ => config.NativeOtherTextHover,
     };
@@ -541,8 +582,8 @@ public sealed unsafe class NativeTextHover : IDisposable
         var depth = 0;
         for (var current = node; current != null; current = current->ParentNode)
         {
-            // Axis-aligned targets cannot faithfully cover rotated native text.
-            if (++depth > 64 || !current->IsVisible() || current->IsDrawDisabled || Math.Abs(current->Rotation) > 0.001f) return false;
+            // Axis-aligned targets cannot faithfully cover rotated native text, and zero-alpha nodes are faded out.
+            if (++depth > 64 || !current->IsVisible() || current->IsDrawDisabled || current->Color.A == 0 || Math.Abs(current->Rotation) > 0.001f) return false;
         }
         return true;
     }

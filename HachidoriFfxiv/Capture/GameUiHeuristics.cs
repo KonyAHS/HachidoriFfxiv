@@ -141,4 +141,29 @@ internal static class GameUiHeuristics
                || name.EndsWith("Detail", StringComparison.Ordinal)
                || name.EndsWith("Tooltip", StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// Classifies overhead NPC/player speech-bubble addons (such as <c>_MiniTalk</c> and <c>Balloon</c>).
+    /// These addons are click-through and therefore bypassed by native window collision hit-testing.
+    /// </summary>
+    internal static bool IsSpeechBubbleAddon(string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return false;
+        return name is "_MiniTalk" or "MiniTalk" or "_Balloon" or "Balloon"
+               || name.StartsWith("_MiniTalk_", StringComparison.Ordinal)
+               || name.StartsWith("MiniTalk_", StringComparison.Ordinal)
+               || name.StartsWith("_Balloon_", StringComparison.Ordinal)
+               || name.StartsWith("Balloon_", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Determines whether an overhead speech-bubble addon at <paramref name="bubbleDepthLayer"/>
+    /// should be scanned alongside the currently collision-hovered addon, preventing bubbles hidden
+    /// behind higher-depth windows (such as ChatLog, Journal, or tooltips) from hijacking hover.
+    /// </summary>
+    internal static bool ShouldScanSpeechBubbleOverHovered(uint bubbleDepthLayer, uint? hoveredDepthLayer, string? hoveredName = null) =>
+        hoveredDepthLayer is null
+        || bubbleDepthLayer >= hoveredDepthLayer.Value
+        || string.Equals(hoveredName, "NamePlate", StringComparison.Ordinal);
 }

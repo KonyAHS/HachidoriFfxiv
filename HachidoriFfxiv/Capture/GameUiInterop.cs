@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Common.Math;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Vector2 = System.Numerics.Vector2;
@@ -25,7 +26,9 @@ internal readonly record struct UiInteropHealth(
     bool TalkSpeakerResolved,
     bool ChatLogVisible,
     int ChatPanelCount,
-    int SelectedChatTab);
+    int SelectedChatTab,
+    int SpeechBubbleAddonCount,
+    string SpeechBubbleAddons);
 
 /// <summary>
 /// Centralizes all addon-specific <c>FFXIVClientStructs</c> reads and structural fallbacks
@@ -155,6 +158,75 @@ internal static unsafe class GameUiInterop
         }
 
         return panels;
+    }
+
+    /// <summary>
+    /// Discovers visible overhead speech-bubble addons (such as <c>_MiniTalk</c> / <c>Balloon</c>)
+    /// from <see cref="RaptureAtkUnitManager.AllLoadedUnitsList"/>. Also checks <see cref="AgentScreenLog"/>
+    /// when a balloon slot is active so patch-renamed balloon addons remain discoverable.
+    /// </summary>
+    internal static List<(string Name, nint Address, uint DepthLayer)> GetVisibleSpeechBubbleAddons()
+    {
+        var addons = new List<(string Name, nint Address, uint DepthLayer)>();
+        uint activeScreenLogAddonId = 0;
+        try
+        {
+            var screenLog = AgentScreenLog.Instance();
+            if (screenLog != null && screenLog->AddonId != 0 && HasActiveBalloonSlot(screenLog))
+                activeScreenLogAddonId = screenLog->AddonId;
+        }
+        catch
+        {
+            // Ignore if AgentScreenLog is unavailable during loading/transitions.
+        }
+
+        var stage = AtkStage.Instance();
+        if (stage != null && stage->RaptureAtkUnitManager != null)
+        {
+            ref var all = ref stage->RaptureAtkUnitManager->AllLoadedUnitsList;
+            for (var i = 0; i < all.Count; i++)
+            {
+                var unit = all.Entries[i].Value;
+                if (unit == null || !unit->IsVisible || unit->Alpha == 0)
+                    continue;
+                var name = unit->NameString;
+                if (string.IsNullOrEmpty(name))
+                    continue;
+                if (GameUiHeuristics.IsSpeechBubbleAddon(name)
+                    || (activeScreenLogAddonId != 0 && unit->Id == activeScreenLogAddonId))
+                {
+                    addons.Add((name, (nint)unit, unit->DepthLayer));
+                }
+            }
+
+            return addons;
+        }
+
+        // Fallback if RaptureAtkUnitManager is unavailable.
+        foreach (var candidate in new[] { "_MiniTalk", "MiniTalk", "_Balloon", "Balloon" })
+        {
+            var addon = DalamudServices.GameGui.GetAddonByName(candidate);
+            if (!addon.IsNull && addon.IsVisible)
+            {
+                var unit = (AtkUnitBase*)addon.Address;
+                if (unit->Alpha > 0)
+                    addons.Add((candidate, addon.Address, unit->DepthLayer));
+            }
+        }
+
+        return addons;
+    }
+
+    private static bool HasActiveBalloonSlot(AgentScreenLog* screenLog)
+    {
+        var slots = screenLog->BalloonSlots;
+        for (var i = 0; i < slots.Length; i++)
+        {
+            if (slots[i].Id != 0 && slots[i].Available == 0)
+                return true;
+        }
+
+        return false;
     }
 
     internal static bool IsTooltipAddon(AtkUnitBase* unit, string name) =>
@@ -399,6 +471,10 @@ internal static unsafe class GameUiInterop
         var chatLogVisible = !chatLog.IsNull && chatLog.IsVisible;
         var selectedTab = chatLogVisible ? ((AddonChatLog*)chatLog.Address)->TabIndex : -1;
         var panelCount = GetVisibleChatPanels().Count;
+        var bubbles = GetVisibleSpeechBubbleAddons();
+        var bubbleNames = bubbles.Count == 0
+            ? string.Empty
+            : string.Join(", ", bubbles.ConvertAll(b => b.Name));
 
         return new UiInteropHealth(
             TalkVisible: talkVisible,
@@ -406,6 +482,8 @@ internal static unsafe class GameUiInterop
             TalkSpeakerResolved: talkSpeakerResolved,
             ChatLogVisible: chatLogVisible,
             ChatPanelCount: panelCount,
-            SelectedChatTab: selectedTab);
+            SelectedChatTab: selectedTab,
+            SpeechBubbleAddonCount: bubbles.Count,
+            SpeechBubbleAddons: bubbleNames);
     }
 }

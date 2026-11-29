@@ -485,6 +485,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
             () => Checkbox("Hover game text", () => config.NativeTextHover, v => config.NativeTextHover = v));
         Add("Popup", "Hover & Scanning", "Include chat", "native chat hover logbox", false,
             () => Checkbox("Include chat", () => config.NativeChatHover, v => config.NativeChatHover = v));
+        Add("Popup", "Hover & Scanning", "Speech bubbles", "npc speech bubbles balloon minitalk overhead hover", false,
+            () => Checkbox("Speech bubbles", () => config.NativeSpeechBubbleHover, v => config.NativeSpeechBubbleHover = v));
         Add("Popup", "Hover & Scanning", "Scan key", "modifier shift ctrl alt trigger hotkey", false, DrawScanModifierControl);
         Add("Popup", "Hover & Scanning", "Freeze tooltips hotkey", "freeze frame tooltip item action skill snapshot", false, DrawFreezeHotkeyControl);
         Add("Popup", "Hover & Scanning", "Whole-word hover (tokenizer)", "tokenized hover word segment", true,

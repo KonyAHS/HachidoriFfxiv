@@ -28,6 +28,8 @@ public sealed partial class ConfigWindow
                 Checkbox("Hover game text", () => config.NativeTextHover, v => config.NativeTextHover = v);
                 ImGui.SameLine(0, 18 * scale);
                 Checkbox("Include chat", () => config.NativeChatHover, v => config.NativeChatHover = v);
+                ImGui.SameLine(0, 18 * scale);
+                Checkbox("Speech bubbles", () => config.NativeSpeechBubbleHover, v => config.NativeSpeechBubbleHover = v);
                 DrawScanModifierControl();
                 DrawFreezeHotkeyControl();
 

@@ -647,4 +647,24 @@ static void CheckGameUiInterop(Action<bool, string> check)
           && HachidoriFfxiv.Capture.GameUiHeuristics.IsTooltipAddon("FutureHoverCard", HachidoriFfxiv.Capture.GameUiHeuristics.TooltipDepthLayer)
           && !HachidoriFfxiv.Capture.GameUiHeuristics.IsTooltipAddon("Talk", 4),
         "GameUiHeuristics classifies tooltips by name heuristics and UI depth layer");
+
+    // Overhead speech-bubble classification and depth-layer occlusion rules.
+    check(HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("_MiniTalk")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("MiniTalk")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("_Balloon")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("Balloon")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("_MiniTalk_1")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("Talk")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("_BattleTalk")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon("NamePlate")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsSpeechBubbleAddon(null),
+        "GameUiHeuristics classifies overhead NPC/player speech-bubble addons");
+
+    check(HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(1, null)
+          && HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(1, 0, "ScreenFrame")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(1, 1, "NamePlate")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(0, 1, "NamePlate")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(1, 4, "ChatLog")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(1, 9, "ItemDetail"),
+        "GameUiHeuristics scans speech bubbles over the 3D world and nameplates but yields to foreground windows");
 }
