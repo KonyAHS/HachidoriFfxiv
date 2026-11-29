@@ -494,20 +494,50 @@ public sealed class StatsTracker : IDisposable
             // All-time totals (for rank, achievements, streak, expansion journey)
             long allTimeChars = 0;
             var allTimeLines = 0;
+            var allTimeBattleTalkLines = 0;
+            var allTimeChatLines = 0;
+            var allTimeLookups = 0;
             var allTimeCards = 0;
+            var allTimeActiveDays = 0;
+            var bestDayCards = 0;
+            long nightOwlChars = 0;
             var allTimeActiveSec = 0.0;
             var allTimeKanji = new HashSet<int>();
+            var allTimeWords = new HashSet<string>(StringComparer.Ordinal);
+            var allTimeNpcChars = new Dictionary<string, long>(StringComparer.Ordinal);
             DayPoint? mostActiveDay = null;
             foreach (var (dateKey, b) in data.Days)
             {
                 allTimeChars += b.JapaneseChars;
                 allTimeLines += b.Lines;
+                allTimeBattleTalkLines += b.BattleTalkLines;
+                allTimeChatLines += b.ChatLines;
+                allTimeLookups += b.Lookups;
                 allTimeCards += b.CardsMined;
                 allTimeActiveSec += b.ActiveSeconds;
+                if (b.JapaneseChars > 0)
+                    allTimeActiveDays++;
+                if (b.CardsMined > bestDayCards)
+                    bestDayCards = b.CardsMined;
+                if (b.HourlyChars is { Length: 24 })
+                {
+                    for (var h = 0; h < 5; h++)
+                        nightOwlChars += b.HourlyChars[h];
+                }
                 if (!string.IsNullOrEmpty(b.UniqueKanji))
                 {
                     foreach (var r in b.UniqueKanji.EnumerateRunes())
                         allTimeKanji.Add(r.Value);
+                }
+                foreach (var word in b.ParsedWords.Keys)
+                {
+                    if (!allTimeWords.Contains(word) && NonTrivialWords.IsNonTrivial(word))
+                        allTimeWords.Add(word);
+                }
+                foreach (var (speaker, npc) in b.Npcs)
+                {
+                    allTimeNpcChars.TryGetValue(speaker, out var prev);
+                    allTimeNpcChars[speaker] = prev + npc.JapaneseChars;
                 }
 
                 if (b.JapaneseChars > 0 && (mostActiveDay is null || b.JapaneseChars > mostActiveDay.JapaneseChars))
@@ -589,7 +619,27 @@ public sealed class StatsTracker : IDisposable
             var sampleKanji = uniqueKanji.Take(120).Select(cp => char.ConvertFromUtf32(cp)).ToList();
 
             var allTimeNpcs = data.NpcProfiles.Count;
-            var achievements = BuildAchievements(allTimeChars, allTimeLines, allTimeKanji.Count, allTimeCards, bestStreak, allTimeNpcs);
+            var maxSingleNpcChars = allTimeNpcChars.Count > 0 ? allTimeNpcChars.Values.Max() : 0L;
+            var audioCards = data.MinedCards.Count(c => c.HasAudio);
+            var achievements = Achievements.Build(new AchievementMetrics(
+                Chars: allTimeChars,
+                Lines: allTimeLines,
+                BattleTalkLines: allTimeBattleTalkLines,
+                ChatLines: allTimeChatLines,
+                UniqueKanji: allTimeKanji.Count,
+                UniqueWords: allTimeWords.Count,
+                Lookups: allTimeLookups,
+                CardsMined: allTimeCards,
+                AudioCardsMined: audioCards,
+                BestDayCardsMined: bestDayCards,
+                BestStreakDays: bestStreak,
+                ActiveDays: allTimeActiveDays,
+                BestDayChars: mostActiveDay?.JapaneseChars ?? 0,
+                ActiveHours: (long)(allTimeActiveSec / 3600.0),
+                NightOwlChars: nightOwlChars,
+                NpcCount: allTimeNpcs,
+                MaxSingleNpcChars: maxSingleNpcChars,
+                LongestLineChars: data.LongestLine?.JapaneseChars ?? 0));
 
             return new StatsSnapshot
             {
@@ -1554,25 +1604,6 @@ public sealed class StatsTracker : IDisposable
         }
         data.BestStreakDays = best;
     }
-
-    private static List<AchievementItem> BuildAchievements(long chars, int lines, int uniqueKanji, int cards, int bestStreak, int npcCount) =>
-    [
-        Make("First Steps in Eorzea", "Read 1,000 Japanese characters", chars, 1_000),
-        Make("Cutscene Enthusiast", "Read 500 dialogue lines", lines, 500),
-        Make("Social Butterfly", "Read dialogue from 25 different NPCs", npcCount, 25),
-        Make("Card Smith", "Mine 50 Anki cards in FFXIV", cards, 50),
-        Make("Dedicated Scion", "Maintain a 7-day reading streak", bestStreak, 7),
-        Make("Kanji Collector", "Encounter 500 unique kanji", uniqueKanji, 500),
-        Make("Novella Reader", "Read 25,000 Japanese characters", chars, 25_000),
-        Make("Light Novel Clear", "Read 100,000 Japanese characters", chars, 100_000),
-        Make("Heavensward Scale", "Read 186,000 Japanese chars (Heavensward MSQ length)", chars, 186_000),
-        Make("Realm Reborn Scale", "Read 447,000 Japanese chars (A Realm Reborn MSQ length)", chars, 447_000),
-        Make("Joyo Explorer", "Encounter 1,500 unique kanji", uniqueKanji, 1_500),
-        Make("Warrior of Kanji", "Read 1,000,000 Japanese characters", chars, 1_000_000),
-    ];
-
-    private static AchievementItem Make(string title, string desc, long current, long target) =>
-        new(title, desc, current, target, current >= target);
 
     private static string ExtractShortMeaning(TermInfo term)
     {

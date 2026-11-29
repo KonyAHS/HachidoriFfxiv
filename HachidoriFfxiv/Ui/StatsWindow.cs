@@ -77,6 +77,7 @@ public sealed class StatsWindow : Window
     private string wordFilter = string.Empty;
     private int wordMode; // 0 = Parsed in Dialogue, 1 = Most Looked Up ("Nemesis")
     private int ankiViewMode; // 0 = Mined in FFXIV, 1 = Latest from AnkiConnect
+    private int achievementFilter; // 0 = All, 1 = Unlocked, 2 = Locked
     private bool confirmClear;
     private string? statusBanner;
     private bool statusIsError;
@@ -1769,60 +1770,98 @@ public sealed class StatsWindow : Window
 
     // -------------------------------------------------------------- achievements
 
-    private static void DrawAchievementsTab(StatsSnapshot snap, float scale)
+    private void DrawAchievementsTab(StatsSnapshot snap, float scale)
     {
+        var total = snap.Achievements.Count;
         var unlocked = snap.Achievements.Count(a => a.Unlocked);
-        SectionTitle($"Achievements · {unlocked} of {snap.Achievements.Count}");
+        var locked = total - unlocked;
+
+        if (ToggleButton($"All ({total})", achievementFilter == 0, "Show all achievements."))
+            achievementFilter = 0;
+        ImGui.SameLine(0, 4 * scale);
+        if (ToggleButton($"Unlocked ({unlocked})", achievementFilter == 1, "Show completed achievements."))
+            achievementFilter = 1;
+        ImGui.SameLine(0, 4 * scale);
+        if (ToggleButton($"In progress ({locked})", achievementFilter == 2, "Show achievements not yet unlocked."))
+            achievementFilter = 2;
 
         var cols = ImGui.GetContentRegionAvail().X >= 660 * scale ? 3 : 2;
-        using var table = ImRaii.Table("##achievements-grid", cols, ImGuiTableFlags.SizingStretchSame);
-        if (!table.Success)
-            return;
-
         var draw = ImGui.GetWindowDrawList();
         var cardBg = ImGui.GetColorU32(ImGuiCol.FrameBg);
         var trackBg = ImGui.GetColorU32(ImGuiCol.WindowBg);
         var pad = 10 * scale;
         var rounding = 4 * scale;
+        var shownAny = false;
 
-        foreach (var ach in snap.Achievements)
+        foreach (var group in snap.Achievements.GroupBy(a => a.Category))
         {
-            ImGui.TableNextColumn();
-            var cardW = ImGui.GetContentRegionAvail().X;
-            var cardH = 66 * scale;
-            var pos = ImGui.GetCursorScreenPos();
-            var color = ach.Unlocked ? Gold : Accent;
+            var items = achievementFilter switch
+            {
+                1 => group.Where(a => a.Unlocked).ToList(),
+                2 => group.Where(a => !a.Unlocked).ToList(),
+                _ => group.ToList(),
+            };
+            if (items.Count == 0)
+                continue;
+            shownAny = true;
 
-            draw.AddRectFilled(pos, pos + new Vector2(cardW, cardH), cardBg, rounding);
-            if (ach.Unlocked)
-                draw.AddRect(pos, pos + new Vector2(cardW, cardH), ImGui.ColorConvertFloat4ToU32(Gold with { W = 0.6f }), rounding);
+            var catUnlocked = group.Count(a => a.Unlocked);
+            SectionTitle($"{group.Key} · {catUnlocked} of {group.Count()}");
 
-            ImGui.SetCursorScreenPos(pos + new Vector2(pad, 8 * scale));
-            Icon(ach.Unlocked ? FontAwesomeIcon.Trophy : FontAwesomeIcon.Lock, ach.Unlocked ? Gold : MutedText);
-            ImGui.SameLine(0, 6 * scale);
-            if (ach.Unlocked)
-                ImGui.TextColored(Gold, ach.Title);
-            else
-                ImGui.TextUnformatted(ach.Title);
+            using var table = ImRaii.Table($"##achievements-grid-{group.Key}", cols, ImGuiTableFlags.SizingStretchSame);
+            if (!table.Success)
+                continue;
 
-            var count = ach.Unlocked ? "Done" : $"{ach.Current:N0} / {ach.Target:N0}";
-            var countW = ImGui.CalcTextSize(count).X;
-            ImGui.SetCursorScreenPos(new Vector2(pos.X + cardW - pad - countW, pos.Y + 8 * scale));
-            ImGui.TextColored(ach.Unlocked ? Gold : MutedText, count);
+            foreach (var ach in items)
+            {
+                ImGui.TableNextColumn();
+                var cardW = ImGui.GetContentRegionAvail().X;
+                var cardH = 66 * scale;
+                var pos = ImGui.GetCursorScreenPos();
+                var color = ach.Unlocked ? Gold : Accent;
 
-            ImGui.SetCursorScreenPos(pos + new Vector2(pad, 28 * scale));
-            ImGui.TextDisabled(TruncateToWidth(ach.Description, cardW - pad * 2));
+                draw.AddRectFilled(pos, pos + new Vector2(cardW, cardH), cardBg, rounding);
+                if (ach.Unlocked)
+                    draw.AddRect(pos, pos + new Vector2(cardW, cardH), ImGui.ColorConvertFloat4ToU32(Gold with { W = 0.6f }), rounding);
 
-            var barPos = pos + new Vector2(pad, cardH - 13 * scale);
-            var barW = cardW - pad * 2;
-            var barH = 4 * scale;
-            var pct = Math.Clamp((float)ach.Current / Math.Max(1, ach.Target), 0f, 1f);
-            draw.AddRectFilled(barPos, barPos + new Vector2(barW, barH), trackBg, barH);
-            if (pct > 0.005f)
-                draw.AddRectFilled(barPos, barPos + new Vector2(Math.Max(barH, barW * pct), barH), ImGui.ColorConvertFloat4ToU32(color), barH);
+                var count = ach.Unlocked ? "Done" : $"{ach.Current:N0} / {ach.Target:N0}";
+                var countW = ImGui.CalcTextSize(count).X;
+                var titleMaxW = Math.Max(40 * scale, cardW - pad * 2 - 22 * scale - countW - 8 * scale);
 
-            ImGui.SetCursorScreenPos(pos);
-            ImGui.Dummy(new Vector2(cardW, cardH + 6 * scale));
+                ImGui.SetCursorScreenPos(pos + new Vector2(pad, 8 * scale));
+                Icon(ach.Unlocked ? FontAwesomeIcon.Trophy : FontAwesomeIcon.Lock, ach.Unlocked ? Gold : MutedText);
+                ImGui.SameLine(0, 6 * scale);
+                var titleText = TruncateToWidth(ach.Title, titleMaxW);
+                if (ach.Unlocked)
+                    ImGui.TextColored(Gold, titleText);
+                else
+                    ImGui.TextUnformatted(titleText);
+
+                ImGui.SetCursorScreenPos(new Vector2(pos.X + cardW - pad - countW, pos.Y + 8 * scale));
+                ImGui.TextColored(ach.Unlocked ? Gold : MutedText, count);
+
+                ImGui.SetCursorScreenPos(pos + new Vector2(pad, 28 * scale));
+                ImGui.TextDisabled(TruncateToWidth(ach.Description, cardW - pad * 2));
+
+                var barPos = pos + new Vector2(pad, cardH - 13 * scale);
+                var barW = cardW - pad * 2;
+                var barH = 4 * scale;
+                var pct = Math.Clamp((float)ach.Current / Math.Max(1, ach.Target), 0f, 1f);
+                draw.AddRectFilled(barPos, barPos + new Vector2(barW, barH), trackBg, barH);
+                if (pct > 0.005f)
+                    draw.AddRectFilled(barPos, barPos + new Vector2(Math.Max(barH, barW * pct), barH), ImGui.ColorConvertFloat4ToU32(color), barH);
+
+                ImGui.SetCursorScreenPos(pos);
+                ImGui.Dummy(new Vector2(cardW, cardH + 6 * scale));
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip($"{ach.Title}\n{ach.Description}\n{ach.Current:N0} / {ach.Target:N0} ({pct * 100f:0}%)");
+            }
+        }
+
+        if (!shownAny)
+        {
+            ImGui.Spacing();
+            ImGui.TextDisabled(achievementFilter == 1 ? "No achievements unlocked yet." : "Every achievement is unlocked!");
         }
     }
 

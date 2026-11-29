@@ -216,4 +216,5 @@ public sealed record AchievementItem(
     string Description,
     long Current,
     long Target,
-    bool Unlocked);
+    bool Unlocked,
+    string Category = "General");

@@ -11,13 +11,13 @@ Hover dialogue, subtitles, battle talk, chat, and frozen tooltips for Hachidori 
 
 [First Setup](#first-setup) · [Features](#features) · [Modes](#built-in-extension--gsm) · [Commands](#commands) · [Docs](#documentation) · [Credits](#credits)
 
-Dalamud plugin for FFXIV on **Windows**.
+Dalamud plugin for FFXIV aimed at Japanese Learners.
 
 </div>
 
 <p align="center">
-  <a href="docs/screenshots/webview-popup.png">
-    <img src="docs/screenshots/webview-popup.png" alt="Hachidori Web popup rendering in game over Japanese dialogue" width="680">
+  <a href="docs/screenshots/webview-popup.webp">
+    <img src="docs/screenshots/webview-popup.webp" alt="Hachidori Web popup rendering in game over Japanese dialogue" width="680">
   </a>
 </p>
 
@@ -36,6 +36,8 @@ Dalamud plugin for FFXIV on **Windows**.
 2. Save, open `/xlplugins`, and install **Hachidori for FFXIV**.
 3. The **Setup** tab opens automatically on first install (or run `/hachidori`) to pick your **Dictionary Source**, **Mining Style** (**Keep GSM**, **Lightweight**, or **Full Media**), dictionaries, and live **Connection Doctor**.
 
+<a href="docs/screenshots/setup-tab.webp"><img src="docs/screenshots/setup-tab.webp" alt="Hachidori Settings Setup tab showing Dictionary Source, Mining Style, FFXIV pack status, and Connection Doctor" width="460"></a>
+
 ### 2. Choose Your Dictionary Source
 
 - **Option A — Built-in Dictionaries:**
@@ -52,7 +54,9 @@ Dalamud plugin for FFXIV on **Windows**.
 
 ## Features
 
-**Native Hover Lookups & Real Hachidori Popups** — Hover directly over dialogue, subtitles, battle talk, and chat with no text overlay. Renders Hachidori's real browser popup inside FFXIV (with automatic ImGui fallback on Linux/macOS), complete with nested lookups, pitch accent, frequencies, kanji info, and audio. *(Shown above.)*
+**Native Hover Lookups & Real Hachidori Popups** — Hover directly over dialogue, subtitles, battle talk, quest tracker, and chat with no text overlay. Renders Hachidori's real browser popup inside FFXIV (with automatic ImGui fallback on Linux/macOS), complete with nested lookups, pitch accent, frequencies, kanji info, NPC portraits, and audio.
+
+<a href="docs/screenshots/chat-hover.webp"><img src="docs/screenshots/chat-hover.webp" alt="Native hover dictionary popup directly over the FFXIV chat log" width="400"></a> <a href="docs/screenshots/quest-dictionary.webp"><img src="docs/screenshots/quest-dictionary.webp" alt="Hovering the FFXIV quest tracker showing FFXIV dictionary entries and character portrait" width="360"></a>
 
 **Freeze Frame for Tooltips (`Ctrl + Shift + F`)** — Freezes the screen and visible item, skill, and status tooltips so you can hover and mine them without them vanishing.
 
@@ -64,11 +68,11 @@ Dalamud plugin for FFXIV on **Windows**.
 
 **Controller & Touchpad Mode (`/hachidori pad`)** — Read and mine from the couch using D-pad word stepping, a left-stick or DualSense/DS4 touchpad virtual cursor, nested popup diving, dialogue backlog (`/hachidori backlog`), cutscene voice repeat (`/hachidori replay`), and remappable bindings.
 
-<a href="docs/screenshots/controller-mode.webp"><img src="docs/screenshots/controller-mode.webp" alt="Controller reading mode navigating FFXIV dialogue with the Hachidori Web popup and bottom button hints" width="560"></a>
+<a href="docs/screenshots/controller-mode.webp"><img src="docs/screenshots/controller-mode.webp" alt="Controller reading mode navigating FFXIV dialogue with the Hachidori Web popup and bottom button hints" width="400"></a> <a href="docs/screenshots/dialogue-backlog.webp"><img src="docs/screenshots/dialogue-backlog.webp" alt="Dialogue backlog scrolling past lines with cached screenshots and animation clips for Anki mining" width="400"></a>
 
-**Immersion Stats & Anki Card Feed (`/hachidori stats`)** — Track reading pace, streaks, rank, heatmaps, chattiest NPCs, frequent & most-looked-up words, kanji encountered, and recent Anki cards.
+**Immersion Stats & Anki Card Feed (`/hachidori stats`)** — Track reading pace, streaks, rank, heatmaps, MSQ progress goals, chattiest NPCs, frequent & most-looked-up words, achievements, and recent Anki cards.
 
-<a href="docs/screenshots/immersion-stats.png"><img src="docs/screenshots/immersion-stats.png" alt="Hachidori Immersion Stats dashboard showing reading rank, KPI cards, daily chart, 30-day heatmap, and Immersion Clock" width="560"></a>
+<a href="docs/screenshots/immersion-stats.webp"><img src="docs/screenshots/immersion-stats.webp" alt="Hachidori Immersion Stats dashboard cycling through Overview, Goals, Chattiest NPCs, Words, Anki cards, and Achievements" width="560"></a>
 
 **Also included:**
 - **Built-in & offline dictionaries** — Import Yomitan `.zip` archives directly into the plugin or auto-sync from Hachidori, with full offline Anki mining.

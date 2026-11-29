@@ -129,6 +129,83 @@ internal static class StatsChecks
 
         // 6. Live history.csv / SQLite stores: clear, consistent export and write retry
         CheckPersistenceStores(check);
+
+        // 7. Expanded achievements catalog & metric wiring
+        CheckAchievements(check);
+    }
+
+    private static void CheckAchievements(Action<bool, string> check)
+    {
+        var empty = Achievements.Build(default);
+        var distinctTitles = empty.Select(a => a.Title).Distinct(StringComparer.Ordinal).Count();
+        var original12 = new[]
+        {
+            "First Steps in Eorzea", "Cutscene Enthusiast", "Social Butterfly", "Card Smith",
+            "Dedicated Scion", "Kanji Collector", "Novella Reader", "Light Novel Clear",
+            "Heavensward Scale", "Realm Reborn Scale", "Joyo Explorer", "Warrior of Kanji",
+        };
+        check(empty.Count == 36
+              && distinctTitles == 36
+              && original12.All(t => empty.Any(a => a.Title == t))
+              && empty.All(a => !a.Unlocked && a.Target > 0 && !string.IsNullOrWhiteSpace(a.Category)),
+            "achievement catalog exposes 36 distinct categorized achievements preserving all 12 originals");
+
+        var maxed = Achievements.Build(new AchievementMetrics(
+            Chars: 3_000_000,
+            Lines: 25_000,
+            BattleTalkLines: 100,
+            ChatLines: 250,
+            UniqueKanji: 2_136,
+            UniqueWords: 1_000,
+            Lookups: 1_000,
+            CardsMined: 1_000,
+            AudioCardsMined: 25,
+            BestDayCardsMined: 15,
+            BestStreakDays: 30,
+            ActiveDays: 30,
+            BestDayChars: 10_000,
+            ActiveHours: 100,
+            NightOwlChars: 5_000,
+            NpcCount: 100,
+            MaxSingleNpcChars: 10_000,
+            LongestLineChars: 100));
+        check(maxed.All(a => a.Unlocked),
+            "every achievement unlocks cleanly when its threshold is met");
+
+        // End-to-end check through StatsTracker snapshot for newly wired metrics
+        var nowLocal = new DateTime(2026, 11, 22, 2, 0, 0, DateTimeKind.Local);
+        var nowUtc = nowLocal.ToUniversalTime();
+        using var tracker = new StatsTracker(storageDirectory: null, segmenter: null, utcNow: () => nowUtc);
+        var longMonologue = string.Concat(Enumerable.Repeat("エオルゼアの運命は今ここに決する。", 7)); // 112 jp chars
+        tracker.RecordLine("Talk", "ウリエンジェ", longMonologue, nowUtc);
+        tracker.RecordLine("BattleTalk", "アシエン", "光の戦士よ、滅びの時だ！", nowUtc.AddSeconds(10));
+        tracker.RecordLine("Chat", "", "よろしくお願いします！", nowUtc.AddSeconds(20));
+        tracker.RecordParsedWords(["運命", "光の戦士", "滅び"], nowLocal, includeSession: true);
+
+        var lookup = LookupResult.Parse(JsonNode.Parse("""
+        {"matched":"運命","deinflected":"運命","term":{"expression":"運命","reading":"うんめい",
+         "glossaries":[{"dictionary":"FFXIV","glossary":"[\"Fate\"]"}],
+         "frequencies":[],"pitches":[]}}
+        """)!.AsObject());
+        tracker.RecordLookup(lookup);
+        tracker.RecordMinedCard(1730000000999L, lookup, "運命は決する。", "ウリエンジェ",
+            hasScreenshot: true, hasAudio: true, hasAnimation: false, hasTranslation: false);
+
+        var snap = tracker.GetSnapshot(StatsRange.AllTime);
+        AchievementItem Find(string title) => snap.Achievements.First(a => a.Title == title);
+        check(snap.Achievements.Count == 36
+              && Find("First Spark").Unlocked
+              && Find("Wall of Text").Unlocked
+              && Find("Mid-Pull Reader").Current == 1
+              && Find("Linkshell Regular").Current == 1
+              && Find("Curious Sprout").Current == 1
+              && Find("Word Hoarder").Current >= 3
+              && Find("Voice Archivist").Current == 1
+              && Find("Mining Spree").Current == 1
+              && Find("Urianger's Confidant").Current >= 100
+              && Find("Midnight Moogle").Current >= 100
+              && Find("Seasoned Adventurer").Current == 1,
+            "StatsTracker snapshot wires battle talk, chat, lookups, unique words, NPC chars, longest line, audio cards, and night-owl hours into achievements");
     }
 
     private static void CheckPersistenceStores(Action<bool, string> check)
