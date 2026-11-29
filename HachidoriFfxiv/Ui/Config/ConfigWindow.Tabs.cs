@@ -569,8 +569,9 @@ public sealed partial class ConfigWindow
     private void DrawPerformanceTab()
     {
         var scale = ImGuiHelpers.GlobalScale;
+        var supportsWebView2 = webView?.PlatformSupported ?? false;
         var detected = PerformancePresets.Detect(config);
-        var est = PerformancePresets.Estimate(config, webView?.PlatformSupported ?? false);
+        var est = PerformancePresets.Estimate(config, supportsWebView2);
 
         // 1. Premade Presets (auto-sized height so zero lines clip)
         using (var card = ConfigStyle.Card("perf-presets", "Performance Presets", ConfigStyle.Primary,
@@ -583,9 +584,12 @@ public sealed partial class ConfigWindow
                 var avail = Math.Max(300f * scale, ImGui.GetContentRegionAvail().X - 12f * scale);
                 var gap = 8f * scale;
                 var tileW = (avail - gap * 2f) / 3f;
-                const string lowSub = "Built-in UI · No anim.\nSmall caches (~25 MB).";
-                const string balSub = "On-demand clips.\nBalanced caches.";
-                const string highSub = "Pre-encoded clips.\nLarge caches · Fast mine.";
+                var lowEst = PerformancePresets.EstimateForPreset(config, PerformancePreset.Low, supportsWebView2);
+                var balEst = PerformancePresets.EstimateForPreset(config, PerformancePreset.Balanced, supportsWebView2);
+                var highEst = PerformancePresets.EstimateForPreset(config, PerformancePreset.High, supportsWebView2);
+                var lowSub = $"Built-in UI · No anim.\nSmall caches (~{lowEst.TotalMb} MB).";
+                var balSub = $"On-demand clips.\nBalanced (~{balEst.TotalMb} MB).";
+                var highSub = $"Pre-encoded clips.\nFast mine (~{highEst.TotalMb} MB).";
                 var rowH = ConfigStyle.MeasurePresetRowHeight(tileW, lowSub, balSub, highSub);
 
                 if (ConfigStyle.PresetTile("##perf-low", "Low / Steam Deck", lowSub,

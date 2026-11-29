@@ -205,7 +205,7 @@ public sealed partial class ConfigWindow
     private void DrawMaxConcurrentEncodesControl() =>
         NumberInt("Parallel FFmpeg encodes", () => config.MaxConcurrentEncodes, v => config.MaxConcurrentEncodes = v, 1, 4, Defaults.MaxConcurrentEncodes,
             "Maximum FFmpeg processes allowed to encode clips simultaneously.",
-            deferSave: () => { config.PerformancePreset = PerformancePresets.Detect(config); config.Save(); });
+            deferSave: ApplyPerformanceChange);
 
     // -------------------------------------------------------------- individual controls (shared by tabs & search!)
 
@@ -494,13 +494,13 @@ public sealed partial class ConfigWindow
     }
 
     private void DrawGifWidthControl() =>
-        NumberInt("Animation width", () => config.GifWidth, v => config.GifWidth = v, 320, 1280, Defaults.GifWidth, deferSave: config.Save);
+        NumberInt("Animation width", () => config.GifWidth, v => config.GifWidth = v, 320, 1280, Defaults.GifWidth, deferSave: ApplyPerformanceChange);
 
     private void DrawGifFpsControl() =>
-        NumberInt("Animation FPS", () => config.GifFps, v => config.GifFps = v, 4, 24, Defaults.GifFps, deferSave: config.Save);
+        NumberInt("Animation FPS", () => config.GifFps, v => config.GifFps = v, 4, 24, Defaults.GifFps, deferSave: ApplyPerformanceChange);
 
     private void DrawGifSecondsControl() =>
-        NumberInt("Animation length (s)", () => config.GifSeconds, v => config.GifSeconds = v, 1, 8, Defaults.GifSeconds, deferSave: config.Save);
+        NumberInt("Animation length (s)", () => config.GifSeconds, v => config.GifSeconds = v, 1, 8, Defaults.GifSeconds, deferSave: ApplyPerformanceChange);
 
     private void DrawAvifCrfControl() =>
         NumberInt("AVIF quality (CRF, lower is better)", () => config.AvifCrf, v => config.AvifCrf = v, 18, 50, Defaults.AvifCrf, deferSave: config.Save);
@@ -577,7 +577,7 @@ public sealed partial class ConfigWindow
         NumberInt("Longest voice line (s)", () => config.MaxLineSeconds, v => config.MaxLineSeconds = v, 5, 60, Defaults.MaxLineSeconds, deferSave: config.Save);
 
     private void DrawVoiceBufferSecondsControl() =>
-        NumberInt("Voice ring buffer (s)", () => config.VoiceBufferSeconds, v => config.VoiceBufferSeconds = v, 30, 300, Defaults.VoiceBufferSeconds, "How many seconds of game audio are kept in memory.", deferSave: config.Save);
+        NumberInt("Voice ring buffer (s)", () => config.VoiceBufferSeconds, v => config.VoiceBufferSeconds = v, 30, 300, Defaults.VoiceBufferSeconds, "How many seconds of game audio are kept in memory.", deferSave: ApplyPerformanceChange);
 
     private void DrawTtsModeControl()
     {

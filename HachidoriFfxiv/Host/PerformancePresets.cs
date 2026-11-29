@@ -11,7 +11,11 @@ public static class PerformancePresets
 
         var v = PerformanceModel.ValuesFor(preset, PlatformInfo.Current.SupportsWebView2Overlay);
         config.UseWebViewPopup = v.UseWebViewPopup;
+        if (v.UseWebViewPopup)
+            config.FollowHachidoriTheme = true;
         if (preset == PerformancePreset.Low)
+            config.CaptureGif = v.CaptureGif;
+        else if (config.SetupStyle is not (SetupStyle.KeepGsm or SetupStyle.Lightweight))
             config.CaptureGif = v.CaptureGif;
         config.EagerEncodeClips = v.EagerEncodeClips;
         config.VoiceBufferSeconds = v.VoiceBufferSeconds;
@@ -39,7 +43,12 @@ public static class PerformancePresets
         config.AudioCacheSize,
         config.MaxCachedScreenshots,
         config.MaxCachedReplayAudio,
-        config.MaxCachedClips);
+        config.MaxCachedClips,
+        config.CaptureGif,
+        config.MaxConcurrentEncodes,
+        config.GifWidth,
+        config.GifFps,
+        config.GifSeconds);
 
     public static void ApplySetupStyle(Configuration config, SetupStyle style)
     {
@@ -72,6 +81,8 @@ public static class PerformancePresets
                 config.CaptureGif = true;
                 config.EagerEncodeClips = false;
                 config.UseWebViewPopup = PlatformInfo.Current.SupportsWebView2Overlay;
+                if (config.UseWebViewPopup)
+                    config.FollowHachidoriTheme = true;
                 break;
         }
     }
@@ -95,5 +106,56 @@ public static class PerformancePresets
         config.MaxCachedReplayAudio,
         config.LookupCacheSize,
         config.SegmentCacheSize,
-        config.AudioCacheSize);
+        config.AudioCacheSize,
+        config.MaxConcurrentEncodes,
+        EncodedClipBaselineMb(config.AnimationFormat),
+        config.ScreenshotMaxWidth,
+        config.ScreenshotQuality);
+
+    /// <summary>Estimates memory usage if <paramref name="preset"/> were applied on top of <paramref name="config"/>.</summary>
+    public static MemoryEstimate EstimateForPreset(Configuration config, PerformancePreset preset, bool platformSupportsWebView2)
+    {
+        if (preset == PerformancePreset.Custom)
+            return Estimate(config, platformSupportsWebView2);
+
+        var v = PerformanceModel.ValuesFor(preset, platformSupportsWebView2);
+        var captureGif = preset == PerformancePreset.Low
+            ? v.CaptureGif
+            : config.SetupStyle is not (SetupStyle.KeepGsm or SetupStyle.Lightweight)
+                ? v.CaptureGif
+                : config.CaptureGif;
+        var followTheme = v.UseWebViewPopup || config.FollowHachidoriTheme;
+
+        return PerformanceModel.Estimate(
+            platformSupportsWebView2,
+            v.UseWebViewPopup,
+            followTheme,
+            config.RecordVoiceLines,
+            v.VoiceBufferSeconds,
+            captureGif,
+            v.EagerEncodeClips,
+            v.GifWidth,
+            v.GifFps,
+            v.GifSeconds,
+            v.MaxCachedClips,
+            config.CaptureScreenshot,
+            v.CacheLineScreenshots,
+            v.MaxCachedScreenshots,
+            v.CacheReplayAudio,
+            v.MaxCachedReplayAudio,
+            v.LookupCacheSize,
+            v.SegmentCacheSize,
+            v.AudioCacheSize,
+            v.MaxConcurrentEncodes,
+            EncodedClipBaselineMb(config.AnimationFormat),
+            config.ScreenshotMaxWidth,
+            config.ScreenshotQuality);
+    }
+
+    private static double EncodedClipBaselineMb(Media.AnimationFormat format) => format switch
+    {
+        Media.AnimationFormat.Avif => 0.35,
+        Media.AnimationFormat.Webp => 0.85,
+        _ => 2.50,
+    };
 }

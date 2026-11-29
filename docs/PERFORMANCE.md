@@ -13,12 +13,12 @@ Figures come from the plugin's default settings and one Windows 11 session with 
 | Text capture & hover lookups | A few MB | Tiny per frame; text is re-read only when it changes | Always | — |
 | Popup window (WebView2, Windows) | ~300 MB private, in separate processes (*measured*) | 0% when idle (*measured*) | From plugin load | Switch **Popup renderer** to **Built-in** |
 | Voice line recording | ~23 MB (2-minute buffer) | One light background thread | **Sentence audio** includes game voice | Shorter buffer in **Performance**, or turn off |
-| Screenshots & voiced blur | One full-resolution copy of the game image in VRAM | One GPU copy per frame | **Screenshot**, **Animation**, or **Voiced blur** on | Turn them off |
-| Animated clips | ~56 MB live ring + cached raw frames (on-demand) | Screen sampling 12×/s; FFmpeg runs only when mining (default) | **Visual capture** set to an animation format | Smaller, shorter, lower FPS, or **Screenshot only** |
+| Screenshots & voiced blur | One full-resolution copy of the game image in VRAM (continuous only when **Animation** or **Voiced blur** is on; screenshot-only uses one-shot captures) | One GPU copy per frame only while **Animation** or **Voiced blur** is on | **Screenshot**, **Animation**, or **Voiced blur** on | Turn them off or use **Screenshot only** |
+| Animated clips | ~54 MB live ring + cached raw frames (on-demand, ~214 MB full at default 4 clips) | Screen sampling 12×/s; FFmpeg runs only when mining (default) | **Visual capture** set to an animation format | Smaller, shorter, lower FPS, or **Screenshot only** |
 | Offline / Built-in dictionaries | Dictionary files mapped from disk, not copied into RAM | Only on lookups | Built-in mode or Chrome not linked | — |
 | Immersion stats | Small | Saves every 15 s, off the game thread | Always | — |
 
-With everything on at default settings, expect an estimated **100–150 MB more in the game process** plus **~300 MB in WebView2's own processes** (open `/hachidori` → **Performance** to see your live estimated footprint and cache usage). On Linux, Steam Deck and macOS the WebView2 part does not exist.
+With everything on at default (**Balanced**) settings, expect **~80–110 MB idle** up to **~257 MB at full caches** in the game process plus **~300 MB in WebView2's own processes** (open `/hachidori` → **Performance** to see your live estimated ceiling and current cache usage). On Linux, Steam Deck and macOS the WebView2 part does not exist.
 
 ---
 
@@ -31,12 +31,13 @@ Open `/hachidori` → **Performance → Performance Presets** to switch hardware
 | **Popup renderer** | Built-in | WebView2 *(if supported)* | WebView2 *(if supported)* |
 | **Animated clips** | Off | On (720 px, 12 FPS, 3 s) | On (960 px, 15 FPS, 4 s) |
 | **Clip encoding** | On-demand | On-demand (Low CPU) | Pre-encode every line |
-| **Voice ring buffer** | 45 s (~9 MB) | 120 s (~23 MB) | 240 s (~46 MB) |
+| **Voice ring buffer** | 45 s (~9 MB) | 120 s (~22 MB) | 240 s (~44 MB) |
 | **Lookup / Segment / Audio caches** | 128 / 64 / 16 | 512 / 128 / 64 | 1024 / 256 / 128 |
 | **Line screenshot / Voice replay caches** | 8 / 8 | 24 / 24 | 60 / 60 |
 | **Cached animated clips** | 2 | 4 | 20 |
 | **Parallel FFmpeg encodes** | 1 | 1 | 2 |
 | **History size** | 50 | 100 | 250 |
+| **Est. ceiling (In-Game / Total w/ WebView2)** | **~16 MB / ~16 MB** | **~257 MB / ~557 MB** | **~489 MB / ~789 MB** |
 
 Turn on **Show advanced** in **Performance** to tune any cache or buffer limit individually (setting a cache to `0` disables it), or click **Clear All Caches Now** to flush memory immediately.
 
@@ -60,9 +61,9 @@ On Windows, popups are drawn by a real Microsoft Edge WebView2 instance (the sam
 
 - Runs as about six `msedgewebview2.exe` child processes of FFXIV, not inside the game's own memory.
 - *Measured:* ~300 MB private memory (~470 MB working set, which double-counts shared pages). Used 0 ms of CPU over 10 idle seconds. The overlay is hidden when no popup is open.
-- Starts with the plugin and stays running. Turning it off hides it straight away, but the processes only exit when the plugin reloads or the game closes.
+- Starts when WebView2 popups are enabled and shuts down immediately off-thread when switching to **Built-in** or the **Low / Steam Deck** preset, reclaiming the `msedgewebview2.exe` processes without needing a plugin reload.
 
-**Built-in renderer instead:** In **Popup → Look, Renderer & Size** or **Performance → Quick Performance Controls**, switch **Popup renderer** to **Built-in (Themed)** or **Built-in (Minimal)**, then reload the plugin. Popups are then drawn with Dalamud's own UI, with no extra processes. You lose exact theme layout, custom CSS and theme scripts (see the [Feature Guide](FEATURES.md#popups--themes-webview2--imgui-fallback)). This renderer is always used on Linux, Steam Deck and macOS.
+**Built-in renderer instead:** In **Popup → Look, Renderer & Size** or **Performance → Quick Performance Controls**, switch **Popup renderer** to **Built-in (Themed)** or **Built-in (Minimal)**. Popups are then drawn with Dalamud's own UI, with no extra processes. You lose exact theme layout, custom CSS and theme scripts (see the [Feature Guide](FEATURES.md#popups--themes-webview2--imgui-fallback)). This renderer is always used on Linux, Steam Deck and macOS.
 
 ### Voice line recording
 

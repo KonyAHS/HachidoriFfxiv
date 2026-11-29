@@ -108,7 +108,7 @@ public sealed class WebViewPopupController : IDisposable
             offline.Changed += OnOfflineChanged;
         Bundles.BundleChanged += OnBundleChanged;
 
-        if (config.UseWebViewPopup && PlatformSupported)
+        if (config.UseWebViewPopup && config.FollowHachidoriTheme && PlatformSupported)
             StartInitialSync();
         else if (config.UseWebViewPopup && !PlatformSupported)
             DiagnosticLog.Milestone("webview", $"Skipping WebView2 on {PlatformInfo.Current.DisplayName}; using built-in ImGui popup renderer.");
@@ -696,7 +696,7 @@ public sealed class WebViewPopupController : IDisposable
     {
         snapshotDirty = true;
         HandleBackendModeChange();
-        if (!PlatformSupported || !service.Link.Connected || !config.UseWebViewPopup || !config.AutoSyncWebViewBundle)
+        if (!PlatformSupported || !service.Link.Connected || !config.UseWebViewPopup || !config.FollowHachidoriTheme || !config.AutoSyncWebViewBundle)
             return;
 
         var hostVer = service.Link.HostVersion;
@@ -729,7 +729,7 @@ public sealed class WebViewPopupController : IDisposable
     private void OnBundleChanged()
     {
         snapshotDirty = true;
-        if (!disposed && config.UseWebViewPopup && host is null && Bundles.Ready)
+        if (!disposed && config.UseWebViewPopup && config.FollowHachidoriTheme && host is null && Bundles.Ready)
             EnsureHostStarted();
     }
 

@@ -214,27 +214,70 @@ static class MediaChecks
         check(!low.UseWebViewPopup && !low.EagerEncodeClips && !low.CaptureGif
               && PerformanceModel.Detect(low.UseWebViewPopup, low.EagerEncodeClips, low.VoiceBufferSeconds,
                   low.LookupCacheSize, low.SegmentCacheSize, low.AudioCacheSize,
-                  low.MaxCachedScreenshots, low.MaxCachedReplayAudio, low.MaxCachedClips) == PerformancePreset.Low,
+                  low.MaxCachedScreenshots, low.MaxCachedReplayAudio, low.MaxCachedClips,
+                  low.CaptureGif, low.MaxConcurrentEncodes, low.GifWidth, low.GifFps, low.GifSeconds) == PerformancePreset.Low,
             "Low / Steam Deck performance preset disables WebView2 and eager clip encoding and round-trips detection");
 
         var bal = PerformanceModel.ValuesFor(PerformancePreset.Balanced, supportsWebView2: true);
         check(bal.UseWebViewPopup && !bal.EagerEncodeClips
               && PerformanceModel.Detect(bal.UseWebViewPopup, bal.EagerEncodeClips, bal.VoiceBufferSeconds,
                   bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize,
-                  bal.MaxCachedScreenshots, bal.MaxCachedReplayAudio, bal.MaxCachedClips) == PerformancePreset.Balanced,
+                  bal.MaxCachedScreenshots, bal.MaxCachedReplayAudio, bal.MaxCachedClips,
+                  bal.CaptureGif, bal.MaxConcurrentEncodes, bal.GifWidth, bal.GifFps, bal.GifSeconds) == PerformancePreset.Balanced,
             "Balanced performance preset defaults to on-demand clip encoding and round-trips detection");
 
         var high = PerformanceModel.ValuesFor(PerformancePreset.High, supportsWebView2: true);
         check(high.EagerEncodeClips && high.LookupCacheSize >= 1024
               && PerformanceModel.Detect(high.UseWebViewPopup, high.EagerEncodeClips, high.VoiceBufferSeconds,
                   high.LookupCacheSize, high.SegmentCacheSize, high.AudioCacheSize,
-                  high.MaxCachedScreenshots, high.MaxCachedReplayAudio, high.MaxCachedClips) == PerformancePreset.High,
+                  high.MaxCachedScreenshots, high.MaxCachedReplayAudio, high.MaxCachedClips,
+                  high.CaptureGif, high.MaxConcurrentEncodes, high.GifWidth, high.GifFps, high.GifSeconds) == PerformancePreset.High,
             "High / Instant performance preset enables eager clip encoding and large caches");
 
-        var estLow = PerformanceModel.Estimate(true, false, true, false, 45, false, false, 480, 8, 2, 2, true, true, 8, true, 8, 128, 64, 16);
-        var estHigh = PerformanceModel.Estimate(true, true, true, true, 240, true, true, 960, 15, 4, 20, true, true, 60, true, 60, 1024, 256, 128);
-        check(estHigh.TotalMb > estLow.TotalMb && estLow.WebViewMb == 0 && estHigh.WebViewMb == 300,
-            "memory footprint estimator reflects WebView2, voice buffer, and animation cache settings");
+        check(PerformanceModel.Detect(bal.UseWebViewPopup, bal.EagerEncodeClips, bal.VoiceBufferSeconds,
+                  bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize,
+                  bal.MaxCachedScreenshots, bal.MaxCachedReplayAudio, bal.MaxCachedClips,
+                  bal.CaptureGif, maxConcurrentEncodes: 3, bal.GifWidth, bal.GifFps, bal.GifSeconds) == PerformancePreset.Custom
+              && PerformanceModel.Detect(low.UseWebViewPopup, low.EagerEncodeClips, low.VoiceBufferSeconds,
+                  low.LookupCacheSize, low.SegmentCacheSize, low.AudioCacheSize,
+                  low.MaxCachedScreenshots, low.MaxCachedReplayAudio, low.MaxCachedClips,
+                  captureGif: true, low.MaxConcurrentEncodes, low.GifWidth, low.GifFps, low.GifSeconds) == PerformancePreset.Custom,
+            "modifying parallel encodes or enabling animations on Low detects as Custom");
+
+        static MemoryEstimate EstimatePreset(PerformancePresetValues v, bool webView2 = true, double encodedBaseMb = 0.35, int shotW = 1600, float shotQ = 0.85f) =>
+            PerformanceModel.Estimate(webView2, v.UseWebViewPopup, followTheme: true, recordVoiceLines: true, v.VoiceBufferSeconds,
+                v.CaptureGif, v.EagerEncodeClips, v.GifWidth, v.GifFps, v.GifSeconds, v.MaxCachedClips,
+                captureScreenshot: true, v.CacheLineScreenshots, v.MaxCachedScreenshots, v.CacheReplayAudio, v.MaxCachedReplayAudio,
+                v.LookupCacheSize, v.SegmentCacheSize, v.AudioCacheSize, v.MaxConcurrentEncodes, encodedBaseMb, shotW, shotQ);
+
+        var estLow = EstimatePreset(low);
+        var estBal = EstimatePreset(bal);
+        var estHigh = EstimatePreset(high);
+        check(estLow.WebViewMb == 0 && estLow.AnimationBufferMb == 0 && estLow.VoiceBufferMb == 9 && estLow.TotalMb == 16
+              && estBal.WebViewMb == 300 && estBal.VoiceBufferMb == 22 && estBal.AnimationBufferMb == 214
+              && estHigh.WebViewMb == 300 && estHigh.VoiceBufferMb == 44 && estHigh.AnimationBufferMb > estBal.AnimationBufferMb
+              && estLow.PluginProcessMb < estBal.PluginProcessMb && estBal.PluginProcessMb < estHigh.PluginProcessMb
+              && estLow.TotalMb < estBal.TotalMb && estBal.TotalMb < estHigh.TotalMb,
+            "memory footprint estimates scale monotonically across Low < Balanced < High and account for in-flight eager encodes");
+
+        var estBalEager = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
+            true, eagerEncodeClips: true, bal.GifWidth, bal.GifFps, bal.GifSeconds, bal.MaxCachedClips,
+            true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
+            bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, maxConcurrentEncodes: 1);
+        var estHigh4Encodes = EstimatePreset(high with { MaxConcurrentEncodes = 4 });
+        var estHighGif = EstimatePreset(high, encodedBaseMb: 2.50);
+        var estHigh4kShots = EstimatePreset(high, shotW: 3840, shotQ: 0.95f);
+        check(estBalEager.AnimationBufferMb < estBal.AnimationBufferMb
+              && estHigh4Encodes.AnimationBufferMb > estHigh.AnimationBufferMb
+              && estHighGif.AnimationBufferMb > estHigh.AnimationBufferMb
+              && estHigh4kShots.LineCachesMb > estHigh.LineCachesMb,
+            "memory estimator reflects eager-vs-on-demand tradeoff, parallel encodes, animation format, and screenshot size/quality");
+
+        var estZeroClips = PerformanceModel.Estimate(true, false, true, false, 45,
+            captureGif: true, eagerEncodeClips: true, 720, 12, 3, maxCachedClips: 0,
+            captureScreenshot: false, false, 0, false, 0, 0, 0, 0, maxConcurrentEncodes: 4);
+        check(estZeroClips.AnimationBufferMb == 54 && estZeroClips.LineCachesMb == 0 && estZeroClips.LookupCachesMb == 0,
+            "zero cached clips counts only the live rolling frame ring (no phantom in-flight or encoded clips)");
 
         check(Ffmpeg.ManagedPath(@"C:\cfg").EndsWith(@"bin\ffmpeg.exe", StringComparison.OrdinalIgnoreCase),
             "managed FFmpeg installs under the plugin config bin directory");
