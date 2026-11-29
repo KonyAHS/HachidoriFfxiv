@@ -252,10 +252,15 @@ public sealed partial class ConfigWindow
                     DrawTtsInjectOstControl();
                     if (config.TtsInjectOst)
                     {
-                        DrawTtsOstVolumeControl();
+                        if (!config.TtsOstMatchInGameMix)
+                            DrawTtsOstVolumeControl();
+                        else
+                            DrawTtsOstInGameSummary();
                         if (Advanced)
                         {
-                            DrawTtsOstRespectMuteControl();
+                            DrawTtsOstMatchInGameControl();
+                            if (!config.TtsOstMatchInGameMix)
+                                DrawTtsOstRespectMuteControl();
                             DrawCurrentOstStatus();
                         }
                     }
@@ -285,6 +290,14 @@ public sealed partial class ConfigWindow
                     }
                     if (config.RecordVoiceLines)
                     {
+                        DrawVoiceBgmMixModeControl();
+                        if (config.VoiceBgmMixMode == VoiceBgmMixMode.CustomOstMix)
+                        {
+                            using var indent = ImRaii.PushIndent();
+                            DrawVoiceOstVolumeControl();
+                            DrawVoiceOstRespectMuteControl();
+                        }
+                        DrawInGameMixStatus();
                         DrawVoiceRatioControl();
                         DrawMaxLineSecondsControl();
                     }

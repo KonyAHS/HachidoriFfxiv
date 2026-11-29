@@ -520,7 +520,52 @@ public sealed partial class ConfigWindow
     private void DrawVoiceRecordToggleControl()
     {
         Toggle("Voice line from the game", config.RecordVoiceLines, v => config.RecordVoiceLines = v);
-        HelpMarker("Records only FFXIV's own sound and cuts out the line you mined. Lower the BGM volume in game for cleaner clips.");
+        HelpMarker("Records only FFXIV's own sound and cuts out the line you mined. Lower the BGM volume in game for cleaner clips, or customize the Voice / BGM mix under Show advanced.");
+    }
+
+    private void DrawVoiceBgmMixModeControl()
+    {
+        var choices = new[]
+        {
+            "Same as in-game (live mix)",
+            "Clean voice + custom BGM level",
+            "Clean voice only (no BGM)",
+        };
+        var idx = (int)config.VoiceBgmMixMode;
+        if (idx < 0 || idx >= choices.Length)
+            idx = 0;
+        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+        if (ImGui.Combo("Voice / BGM mix", ref idx, choices, choices.Length))
+        {
+            config.VoiceBgmMixMode = (VoiceBgmMixMode)idx;
+            config.Save();
+        }
+        HelpMarker(
+            "Same as in-game: records FFXIV's live mixed output (voice, BGM, and SFX at your in-game sliders), and matches your in-game BGM/Voice sliders if pronunciation overlap forces clean SCD extraction.\n" +
+            "Clean voice + custom BGM level: extracts clean voice and clean OST directly from FFXIV files (no SFX or UI clicks) and mixes them at your custom BGM level below.\n" +
+            "Clean voice only: extracts pure dialogue voice from FFXIV files with no BGM or SFX.");
+    }
+
+    private void DrawVoiceOstVolumeControl() =>
+        NumberFloat("Voice card BGM level", () => config.VoiceOstVolume, v => config.VoiceOstVolume = v, 0.05f, 1.0f, Defaults.VoiceOstVolume, "%.2f",
+            help: "Target loudness of the clean OST relative to the game voice line (0.28 = subtle background music, 0.50 = louder), independent of your in-game BGM slider.",
+            deferSave: config.Save);
+
+    private void DrawVoiceOstRespectMuteControl()
+    {
+        Toggle("Skip BGM when muted in-game##voice-ost-mute", config.VoiceOstRespectMute, v => config.VoiceOstRespectMute = v);
+        HelpMarker("When on, leaves voiced cards dry if FFXIV's BGM slider is muted or at zero. Turn off to still include the scene's OST on cards even when you mute BGM in-game.");
+    }
+
+    private void DrawInGameMixStatus()
+    {
+        var (musicVol, voiceVol, muted) = media.Bgm.InGameMixLevels;
+        var equiv = AudioClips.ComputeInGameOstLevel(musicVol, voiceVol, muted);
+        var voicePct = (int)MathF.Round(voiceVol * 100f);
+        var bgmText = muted ? "muted" : $"{(int)MathF.Round(musicVol * 100f)}% (equiv. OST {equiv:0.00})";
+        var snap = media.Bgm.CurrentAt(System.Diagnostics.Stopwatch.GetTimestamp());
+        var trackSuffix = snap is not null ? $" · {snap.DisplayName}" : string.Empty;
+        ImGui.TextDisabled($"In-game sliders: Voice {voicePct}% · BGM {bgmText}{trackSuffix}");
     }
 
     private void DrawVoiceRatioControl() =>
@@ -578,6 +623,23 @@ public sealed partial class ConfigWindow
     private void DrawTtsOstVolumeControl() =>
         NumberFloat("OST background level", () => config.TtsOstVolume, v => config.TtsOstVolume = v, 0.05f, 1.0f, Defaults.TtsOstVolume, "%.2f",
             help: "Target loudness of the OST relative to the TTS voice (0.28 = subtle background music, 0.50 = louder).", deferSave: config.Save);
+
+    private void DrawTtsOstMatchInGameControl()
+    {
+        Toggle("Match in-game BGM / Voice sliders for TTS OST", config.TtsOstMatchInGameMix, v => config.TtsOstMatchInGameMix = v);
+        HelpMarker("Derives the TTS OST background level from your live FFXIV BGM and Voice volume sliders instead of using a fixed custom level (automatically skips OST when BGM is muted).");
+    }
+
+    private void DrawTtsOstInGameSummary()
+    {
+        var (musicVol, voiceVol, muted) = media.Bgm.InGameMixLevels;
+        var equiv = AudioClips.ComputeInGameOstLevel(musicVol, voiceVol, muted);
+        var voicePct = (int)MathF.Round(voiceVol * 100f);
+        if (muted || equiv <= 0.001f)
+            ImGui.TextColored(AccentAmber, $"OST level follows in-game sliders (Voice {voicePct}% · BGM muted → skipped)");
+        else
+            ImGui.TextDisabled($"OST level follows in-game sliders (Voice {voicePct}% · BGM {(int)MathF.Round(musicVol * 100f)}% → {equiv:0.00})");
+    }
 
     private void DrawTtsOstRespectMuteControl()
     {

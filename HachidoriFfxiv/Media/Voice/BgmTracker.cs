@@ -29,6 +29,8 @@ public sealed unsafe class BgmTracker
     private double lastElapsedSeconds;
     private BgmSnapshot? lastSnapshot;
     private bool bgmMutedInGame;
+    private float musicVolumeInGame = 1f;
+    private float voiceVolumeInGame = 1f;
 
     /// <summary>The most recent BGM snapshot observed on the main thread, or null when silent / no OST is playing.</summary>
     public BgmSnapshot? LastSnapshot
@@ -47,6 +49,16 @@ public sealed unsafe class BgmTracker
         {
             lock (gate)
                 return bgmMutedInGame;
+        }
+    }
+
+    /// <summary>The latest observed in-game BGM and Voice bus volume levels (0..1) and BGM mute flag.</summary>
+    public (float MusicVolume, float VoiceVolume, bool BgmMuted) InGameMixLevels
+    {
+        get
+        {
+            lock (gate)
+                return (musicVolumeInGame, voiceVolumeInGame, bgmMutedInGame);
         }
     }
 
@@ -78,11 +90,13 @@ public sealed unsafe class BgmTracker
     public BgmSnapshot? CaptureNow(long nowTicks)
     {
         lastPollTicks = nowTicks;
-        var (filePath, soundNumber, engineElapsed, trackVolume, muted) = ReadLiveBgm();
+        var (filePath, soundNumber, engineElapsed, trackVolume, muted, musicVolume, voiceVolume) = ReadLiveBgm();
 
         lock (gate)
         {
             bgmMutedInGame = muted;
+            musicVolumeInGame = musicVolume;
+            voiceVolumeInGame = voiceVolume;
 
             if (string.IsNullOrEmpty(filePath))
             {
@@ -117,7 +131,7 @@ public sealed unsafe class BgmTracker
                     trackStartedAtTicks = nowTicks;
                 }
 
-                DiagnosticLog.Write("ost", $"BGM switched to {filePath} (sound={soundNumber}, elapsed={elapsed:0.0}s, engineClock={hasEngineClock}, vol={trackVolume:0.00}, muted={muted}).");
+                DiagnosticLog.Write("ost", $"BGM switched to {filePath} (sound={soundNumber}, elapsed={elapsed:0.0}s, engineClock={hasEngineClock}, vol={trackVolume:0.00}, muted={muted}, busBgm={musicVolume:0.00}, busVoice={voiceVolume:0.00}).");
             }
             else
             {
@@ -133,7 +147,7 @@ public sealed unsafe class BgmTracker
             }
 
             lastElapsedSeconds = elapsed;
-            lastSnapshot = new BgmSnapshot(filePath, soundNumber, elapsed, nowTicks, hasEngineClock, muted);
+            lastSnapshot = new BgmSnapshot(filePath, soundNumber, elapsed, nowTicks, hasEngineClock, muted, musicVolume, voiceVolume);
             return lastSnapshot;
         }
     }
@@ -200,21 +214,40 @@ public sealed unsafe class BgmTracker
     }
 
     /// <summary>
-    /// Reads FFXIV's active BGM path, sound number, engine elapsed time, volume, and mute state.
-    /// Must only be called on the main/framework thread.
+    /// Reads FFXIV's active BGM path, sound number, engine elapsed time, volume, mute state,
+    /// and in-game Music / Voice bus volumes. Must only be called on the main/framework thread.
     /// </summary>
-    private (string? FilePath, uint SoundNumber, double? EngineElapsed, float TrackVolume, bool Muted) ReadLiveBgm()
+    private (string? FilePath, uint SoundNumber, double? EngineElapsed, float TrackVolume, bool Muted, float MusicVolume, float VoiceVolume) ReadLiveBgm()
     {
         try
         {
             var soundManager = SoundManager.Instance();
             var muted = false;
+            var musicVolume = 1f;
+            var voiceVolume = 1f;
             if (soundManager != null)
             {
-                if (soundManager->Disabled || soundManager->MasterVolume <= 0.001f)
+                var masterOff = soundManager->Disabled || soundManager->MasterVolume <= 0.001f;
+                var rawMusic = ClampUnit(soundManager->Volume[(int)SoundBus.Music]);
+                var cutsceneMusic = ClampUnit(soundManager->CutsceneVolume[(int)SoundBus.Music], fallback: 1f);
+                var rawVoice = ClampUnit(soundManager->Volume[(int)SoundBus.Voice]);
+                var cutsceneVoice = ClampUnit(soundManager->CutsceneVolume[(int)SoundBus.Voice], fallback: 1f);
+
+                if (masterOff || soundManager->BusMuted[(int)SoundBus.Music] || rawMusic <= 0.001f)
+                {
                     muted = true;
-                else if (soundManager->BusMuted[(int)SoundBus.Music] || soundManager->Volume[(int)SoundBus.Music] <= 0.001f)
-                    muted = true;
+                    musicVolume = 0f;
+                }
+                else
+                {
+                    musicVolume = rawMusic * cutsceneMusic;
+                    if (musicVolume <= 0.001f)
+                        muted = true;
+                }
+
+                voiceVolume = masterOff || soundManager->BusMuted[(int)SoundBus.Voice]
+                    ? 0f
+                    : rawVoice * (cutsceneVoice > 0.001f ? cutsceneVoice : 1f);
             }
 
             string? bgmSystemPath = null;
@@ -316,31 +349,34 @@ public sealed unsafe class BgmTracker
 
                 // Estate / inn Orchestrion plays over BGMSystem when active.
                 if (orchestrionPath is not null && orchVolume > 0.01f)
-                    return (orchestrionPath, orchSoundNumber, orchElapsed, orchVolume, muted);
+                    return (orchestrionPath, orchSoundNumber, orchElapsed, orchVolume, muted, musicVolume, voiceVolume);
 
                 if (bgmSystemPath is not null)
                 {
                     if (matchedVolume > 0.005f)
-                        return (bgmSystemPath, matchedSoundNumber, matchedElapsed, matchedVolume, muted);
+                        return (bgmSystemPath, matchedSoundNumber, matchedElapsed, matchedVolume, muted, musicVolume, voiceVolume);
                     // Track is active in BGMSystem (e.g. starting/fading in or streaming); keep wall-clock tracking.
-                    return (bgmSystemPath, 0, null, 1f, muted);
+                    return (bgmSystemPath, 0, null, 1f, muted, musicVolume, voiceVolume);
                 }
 
                 if (bestFallbackPath is not null)
-                    return (bestFallbackPath, bestFallbackSoundNumber, bestFallbackElapsed, bestFallbackVolume, muted);
+                    return (bestFallbackPath, bestFallbackSoundNumber, bestFallbackElapsed, bestFallbackVolume, muted, musicVolume, voiceVolume);
             }
 
             if (bgmSystemPath is not null)
-                return (bgmSystemPath, 0, null, 1f, muted);
+                return (bgmSystemPath, 0, null, 1f, muted, musicVolume, voiceVolume);
 
-            return (null, 0, null, 0f, muted);
+            return (null, 0, null, 0f, muted, musicVolume, voiceVolume);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Write("ost", $"Error reading live BGM state: {ex.Message}");
-            return (null, 0, null, 0f, false);
+            return (null, 0, null, 0f, false, 1f, 1f);
         }
     }
+
+    private static float ClampUnit(float value, float fallback = 0f) =>
+        float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : fallback;
 
     private string? ResolveBgmPath(ushort bgmId)
     {

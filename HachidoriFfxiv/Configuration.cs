@@ -210,6 +210,9 @@ public sealed class Configuration : IPluginConfiguration
     public int ScreenshotMaxWidth { get; set; } = 1600;
     public float ScreenshotQuality { get; set; } = 0.85f;
     public bool RecordVoiceLines { get; set; } = true;
+    public Media.VoiceBgmMixMode VoiceBgmMixMode { get; set; } = Media.VoiceBgmMixMode.MatchInGame;
+    public float VoiceOstVolume { get; set; } = 0.28f;
+    public bool VoiceOstRespectMute { get; set; } = true;
     public string SentenceAudioField { get; set; } = string.Empty;
     public float VoiceDetectionRatio { get; set; } = 2f;
     public int MaxLineSeconds { get; set; } = 20;
@@ -221,6 +224,7 @@ public sealed class Configuration : IPluginConfiguration
     public string TtsSpeaker { get; set; } = "1";
     public bool TtsPost { get; set; } = false;
     public bool TtsInjectOst { get; set; } = true;
+    public bool TtsOstMatchInGameMix { get; set; } = false;
     public float TtsOstVolume { get; set; } = 0.28f;
     public bool TtsOstRespectMute { get; set; } = true;
     public bool CaptureGif { get; set; } = true;
@@ -363,6 +367,9 @@ public sealed class Configuration : IPluginConfiguration
         ScreenshotMaxWidth = d.ScreenshotMaxWidth;
         ScreenshotQuality = d.ScreenshotQuality;
         RecordVoiceLines = d.RecordVoiceLines;
+        VoiceBgmMixMode = d.VoiceBgmMixMode;
+        VoiceOstVolume = d.VoiceOstVolume;
+        VoiceOstRespectMute = d.VoiceOstRespectMute;
         SentenceAudioField = d.SentenceAudioField;
         VoiceDetectionRatio = d.VoiceDetectionRatio;
         MaxLineSeconds = d.MaxLineSeconds;
@@ -374,6 +381,7 @@ public sealed class Configuration : IPluginConfiguration
         TtsSpeaker = d.TtsSpeaker;
         TtsPost = d.TtsPost;
         TtsInjectOst = d.TtsInjectOst;
+        TtsOstMatchInGameMix = d.TtsOstMatchInGameMix;
         TtsOstVolume = d.TtsOstVolume;
         TtsOstRespectMute = d.TtsOstRespectMute;
         CaptureGif = d.CaptureGif;

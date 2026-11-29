@@ -15,7 +15,9 @@ public sealed record BgmSnapshot(
     double ElapsedSeconds,
     long CapturedAtTicks,
     bool FromEngineClock,
-    bool Muted)
+    bool Muted,
+    float MusicVolume = 1f,
+    float VoiceVolume = 1f)
 {
     /// <summary>Short human-readable track name (filename without directory or .scd extension).</summary>
     public string DisplayName => Path.GetFileNameWithoutExtension(FilePath);

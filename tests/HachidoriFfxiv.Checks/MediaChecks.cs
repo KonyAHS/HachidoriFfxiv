@@ -393,6 +393,42 @@ static class MediaChecks
         var (silentMixed, silentFlag) = AudioClips.MixTtsWithOst(ttsSpeech, ttsRate, new float[totalSamples], ostVolume: 0.28f, outputRate: rate);
         check(!silentFlag && silentMixed.Length > 0 && silentMixed.Length < totalSamples,
             "silent OST falls back to clean trimmed TTS without dead-air padding");
+
+        // In-game BGM/Voice slider to OST mix level mapping.
+        check(AudioClips.ComputeInGameOstLevel(0.8f, 1.0f, bgmMuted: true) == 0f
+              && AudioClips.ComputeInGameOstLevel(0f, 1.0f, bgmMuted: false) == 0f
+              && MathF.Abs(AudioClips.ComputeInGameOstLevel(1.0f, 1.0f, bgmMuted: false) - 0.45f) < 1e-4f
+              && MathF.Abs(AudioClips.ComputeInGameOstLevel(0.3f, 1.0f, bgmMuted: false) - 0.135f) < 1e-4f
+              && MathF.Abs(AudioClips.ComputeInGameOstLevel(1.0f, 0.5f, bgmMuted: false) - 0.90f) < 1e-4f
+              && float.IsFinite(AudioClips.ComputeInGameOstLevel(1.0f, 0f, bgmMuted: false))
+              && AudioClips.ComputeInGameOstLevel(1.0f, 0f, bgmMuted: false) <= 1.0f,
+            "ComputeInGameOstLevel maps FFXIV BGM/Voice sliders smoothly and handles mute/zero safely");
+
+        // Clean FFXIV voice + OST mixing preserves quiet leading/trailing whispers and responds to custom BGM level.
+        var whisperedVoice = Enumerable.Range(0, rate / 4).Select(i => 0.015f * MathF.Sin(2f * MathF.PI * 260f * i / rate))
+            .Concat(Enumerable.Range(0, rate / 2).Select(i => 0.45f * MathF.Sin(2f * MathF.PI * 300f * i / rate)))
+            .Concat(Enumerable.Range(0, rate / 4).Select(i => 0.015f * MathF.Sin(2f * MathF.PI * 260f * i / rate)))
+            .ToArray();
+        var (quietVoiceMix, quietMixedFlag) = AudioClips.MixVoiceWithOst(whisperedVoice, rate, loudOst, ostVolume: 0.12f, outputRate: rate,
+            preRollSeconds: 0.25f, postRollSeconds: 0.5f);
+        var (loudVoiceMix, loudMixedFlag) = AudioClips.MixVoiceWithOst(whisperedVoice, rate, loudOst, ostVolume: 0.60f, outputRate: rate,
+            preRollSeconds: 0.25f, postRollSeconds: 0.5f);
+        var quietPreRms = MathF.Sqrt(quietVoiceMix.AsSpan(preSamples / 2, preSamples / 2).ToArray().Select(v => v * v).Average());
+        var loudPreRms = MathF.Sqrt(loudVoiceMix.AsSpan(preSamples / 2, preSamples / 2).ToArray().Select(v => v * v).Average());
+        var (dryVoiceFallback, dryVoiceFlag) = AudioClips.MixVoiceWithOst(whisperedVoice, rate, new float[totalSamples], ostVolume: 0.28f, outputRate: rate);
+        check(quietMixedFlag && loudMixedFlag
+              && quietVoiceMix.Length == preSamples + whisperedVoice.Length + rate / 2
+              && loudPreRms > quietPreRms * 2.0f
+              && loudVoiceMix.Max(Math.Abs) <= 0.895f
+              && !dryVoiceFlag && dryVoiceFallback.Length == whisperedVoice.Length,
+            $"clean voice + OST mix preserves full voice edges and scales BGM level (quietPre={quietPreRms:0.000}, loudPre={loudPreRms:0.000})");
+
+        // BgmSnapshot preserves live in-game Music/Voice bus volumes and VoiceBgmMixMode exposes all three mix modes.
+        var bgmSnap = new BgmSnapshot("music/ex1/BGM_Test.scd", 0, 12.5, 1000, true, false, MusicVolume: 0.6f, VoiceVolume: 1.0f);
+        var snapLevel = AudioClips.ComputeInGameOstLevel(bgmSnap.MusicVolume, bgmSnap.VoiceVolume, bgmSnap.Muted);
+        check(MathF.Abs(snapLevel - 0.27f) < 1e-4f
+              && Enum.GetValues<VoiceBgmMixMode>().Length == 3,
+            "BgmSnapshot carries live in-game Music/Voice volumes into ComputeInGameOstLevel");
     }
 
     private static void CheckBgmSceneSelectionAndVoiceDetection(Action<bool, string> check)

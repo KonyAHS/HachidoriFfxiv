@@ -12,6 +12,17 @@ using NAudio.Wave.SampleProviders;
 
 namespace HachidoriFfxiv.Media;
 
+/// <summary>How background music (BGM) is mixed with FFXIV voice lines on mined cards.</summary>
+public enum VoiceBgmMixMode
+{
+    /// <summary>Records FFXIV's live audio mix (exact in-game Voice/BGM/SFX balance). On clean SCD fallback, matches in-game BGM/Voice sliders.</summary>
+    MatchInGame,
+    /// <summary>Extracts clean voice and clean OST from FFXIV files and mixes them at a custom BGM level (no SFX/noise).</summary>
+    CustomOstMix,
+    /// <summary>Extracts pure clean voice from FFXIV files with no BGM or sound effects.</summary>
+    VoiceOnly,
+}
+
 /// <summary>Voice-line clips: detection, trimming, levelling and Ogg Opus encoding.</summary>
 public static class AudioClips
 {
@@ -240,6 +251,22 @@ public static class AudioClips
     internal const float OstPostRollSeconds = 0.45f;
     private const float OstFadeInSeconds = 0.25f;
     private const float OstFadeOutSeconds = 0.40f;
+    internal const float InGameEqualSliderOstLevel = 0.45f;
+
+    /// <summary>
+    /// Converts FFXIV's in-game BGM and Voice bus volumes (0..1) into an equivalent relative OST mix level
+    /// for clean SCD mixing (0 when BGM is muted or zero; ~0.45 when BGM and Voice sliders are equal).
+    /// </summary>
+    public static float ComputeInGameOstLevel(float musicVolume, float voiceVolume, bool bgmMuted)
+    {
+        if (bgmMuted || !float.IsFinite(musicVolume) || musicVolume <= 0.001f)
+            return 0f;
+
+        var clampedMusic = Math.Clamp(musicVolume, 0f, 1f);
+        var effectiveVoice = float.IsFinite(voiceVolume) ? Math.Clamp(voiceVolume, 0.1f, 1f) : 1f;
+        var ratio = clampedMusic / effectiveVoice;
+        return Math.Clamp(ratio * InGameEqualSliderOstLevel, 0.02f, 1.0f);
+    }
 
     /// <summary>
     /// Trims and resamples TTS speech to <paramref name="outputRate"/> and returns the prepared speech
@@ -254,6 +281,23 @@ public static class AudioClips
     {
         var trimmed = Trim(ttsSamples, ttsRate, padSeconds: 0.08f);
         var speech = Resample(trimmed, ttsRate, outputRate);
+        var preSamples = Math.Max(0, (int)Math.Round(preRollSeconds * outputRate));
+        var postSamples = Math.Max(0, (int)Math.Round(postRollSeconds * outputRate));
+        return (speech, preSamples, postSamples, preSamples + speech.Length + postSamples);
+    }
+
+    /// <summary>
+    /// Resamples a clean FFXIV voice `.scd` clip to <paramref name="outputRate"/> without aggressive trimming
+    /// (preserving quiet breaths and whispers) and returns pre/post-roll bounds for mixing with clean OST.
+    /// </summary>
+    public static (float[] Speech, int PreSamples, int PostSamples, int TotalSamples) PrepareVoiceForOst(
+        float[] voiceSamples,
+        int voiceRate,
+        int outputRate = 48000,
+        float preRollSeconds = OstPreRollSeconds,
+        float postRollSeconds = OstPostRollSeconds)
+    {
+        var speech = Resample(voiceSamples, voiceRate, outputRate);
         var preSamples = Math.Max(0, (int)Math.Round(preRollSeconds * outputRate));
         var postSamples = Math.Max(0, (int)Math.Round(postRollSeconds * outputRate));
         return (speech, preSamples, postSamples, preSamples + speech.Length + postSamples);
@@ -276,19 +320,55 @@ public static class AudioClips
         return MixPreparedTtsWithOst(ttsSamples, ttsRate, prepared, ostSamples48k, ostVolume, outputRate);
     }
 
+    /// <summary>
+    /// Mixes a clean OST slice underneath a clean FFXIV voice `.scd` clip without trimming quiet voice edges.
+    /// If the OST slice is silent, returns normally levelled voice with <c>MixedOst = false</c>.
+    /// </summary>
+    public static (float[] Samples, bool MixedOst) MixVoiceWithOst(
+        float[] voiceSamples,
+        int voiceRate,
+        float[] ostSamples48k,
+        float ostVolume,
+        int outputRate = 48000,
+        float preRollSeconds = OstPreRollSeconds,
+        float postRollSeconds = OstPostRollSeconds)
+    {
+        var prepared = PrepareVoiceForOst(voiceSamples, voiceRate, outputRate, preRollSeconds, postRollSeconds);
+        return MixPreparedVoiceWithOst(voiceSamples, voiceRate, prepared, ostSamples48k, ostVolume, outputRate);
+    }
+
     internal static (float[] Samples, bool MixedOst) MixPreparedTtsWithOst(
         float[] rawTtsSamples,
         int rawTtsRate,
         (float[] Speech, int PreSamples, int PostSamples, int TotalSamples) prepared,
         float[] ostSamples48k,
         float ostVolume,
-        int outputRate = 48000)
+        int outputRate = 48000) =>
+        MixPreparedSpeechWithOst(rawTtsSamples, rawTtsRate, prepared, ostSamples48k, ostVolume, outputRate, trimFallback: true);
+
+    internal static (float[] Samples, bool MixedOst) MixPreparedVoiceWithOst(
+        float[] rawVoiceSamples,
+        int rawVoiceRate,
+        (float[] Speech, int PreSamples, int PostSamples, int TotalSamples) prepared,
+        float[] ostSamples48k,
+        float ostVolume,
+        int outputRate = 48000) =>
+        MixPreparedSpeechWithOst(rawVoiceSamples, rawVoiceRate, prepared, ostSamples48k, ostVolume, outputRate, trimFallback: false);
+
+    private static (float[] Samples, bool MixedOst) MixPreparedSpeechWithOst(
+        float[] rawSpeechSamples,
+        int rawSpeechRate,
+        (float[] Speech, int PreSamples, int PostSamples, int TotalSamples) prepared,
+        float[] ostSamples48k,
+        float ostVolume,
+        int outputRate,
+        bool trimFallback)
     {
         var (speech, preSamples, postSamples, totalSamples) = prepared;
         if (speech.Length == 0)
             return (speech, false);
 
-        // Level the TTS speech cleanly first with headroom for the OST bed.
+        // Level the speech cleanly first with headroom for the OST bed.
         var speechPeak = FindPeak(speech);
         var speechGain = speechPeak > 0f ? Math.Min(4f, 0.80f / speechPeak) : 1f;
         var leveledSpeech = new float[speech.Length];
@@ -306,17 +386,20 @@ public static class AudioClips
 
         var clampedOstVol = Math.Clamp(ostVolume, 0.02f, 1.0f);
         if (ostLen == 0 || ostPeak <= 1e-4f)
-            return (Normalize(Trim(rawTtsSamples, rawTtsRate)), false);
+        {
+            var fallback = trimFallback ? Trim(rawSpeechSamples, rawSpeechRate) : speech;
+            return (Normalize(fallback), false);
+        }
 
         var ostRms = (float)Math.Sqrt(ostSumSq / ostLen);
         var speechLevels = FrameLevels(leveledSpeech, outputRate);
         var speechRms = speechLevels.Length > 0 ? Math.Max(0.05f, Percentile(speechLevels, 0.75f)) : 0.16f;
         var targetOstRms = speechRms * clampedOstVol;
 
-        // Balance OST to target RMS relative to TTS, capping gain so quiet passages stay gentle
+        // Balance OST to target RMS relative to speech, capping gain so quiet passages stay gentle
         // and loud hits never overpower the voice.
         var ostGain = ostRms > 1e-4f ? Math.Clamp(targetOstRms / ostRms, 0f, 2.5f) : 0f;
-        var maxOstPeak = Math.Clamp(0.45f * clampedOstVol / 0.28f, 0.15f, 0.65f);
+        var maxOstPeak = Math.Clamp(0.45f * clampedOstVol / 0.28f, 0.15f, 0.75f);
         if (ostPeak * ostGain > maxOstPeak)
             ostGain = maxOstPeak / ostPeak;
 
@@ -346,7 +429,7 @@ public static class AudioClips
             peak = Math.Max(peak, Math.Abs(sample));
         }
 
-        // Prevent clipping while preserving the TTS/OST balance.
+        // Prevent clipping while preserving the speech/OST balance.
         if (peak > 0.891f)
         {
             var scale = 0.891f / peak;

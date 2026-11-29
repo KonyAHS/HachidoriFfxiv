@@ -565,11 +565,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Add("Mining", "Card Media", "Screenshot max width", "resolution size px", true, DrawScreenshotMaxWidthControl);
         Add("Mining", "Card Media", "Screenshot JPEG quality", "compression image", true, DrawScreenshotQualityControl);
         Add("Mining", "Card Media", "FFmpeg path", "ffmpeg binary exe encoder", true, DrawFfmpegPathControl);
+        Add("Mining", "Card Media", "Voice / BGM mix", "voice bgm ost music mix ingame in-game clean dry card", true, DrawVoiceBgmMixModeControl);
+        Add("Mining", "Card Media", "Voice card BGM level", "voice bgm ost volume custom mix card level", true, DrawVoiceOstVolumeControl);
         Add("Mining", "Card Media", "Voice detection ratio", "bgm music threshold", true, DrawVoiceRatioControl);
         Add("Mining", "Card Media", "Longest voice line", "max clip duration seconds", true, DrawMaxLineSecondsControl);
         Add("Mining", "Card Media", "TTS address", "voicevox url port endpoint", false, DrawTtsUrlControl);
         Add("Mining", "Card Media", "TTS speaker", "voicevox speaker id", false, DrawTtsSpeakerControl);
         Add("Mining", "Card Media", "Mix OST into TTS", "ost bgm music tts inject", false, DrawTtsInjectOstControl);
+        Add("Mining", "Card Media", "Match in-game BGM / Voice sliders (TTS OST)", "ost bgm music tts ingame in-game slider match mix", true, DrawTtsOstMatchInGameControl);
         Add("Mining", "Card Media", "OST background level", "ost bgm volume mix tts", false, DrawTtsOstVolumeControl);
         Add("Mining", "Sentence Translation", "Enable AI translation", "ai llm translate gemini groq openai deepl claude codex", false,
             () => Toggle("Enable AI sentence translation", config.TranslationEnabled, v => config.TranslationEnabled = v));

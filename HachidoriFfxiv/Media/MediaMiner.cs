@@ -59,6 +59,10 @@ public sealed class MediaMiner : IDisposable
     /// <summary>Whether anything beyond Hachidori's own note needs AnkiConnect.</summary>
     public bool AttachesMedia => config.RecordVoiceLines || Tts.Enabled || config.CaptureGif || config.TranslationEnabled;
 
+    private bool NeedsBgmTracking =>
+        (Tts.Enabled && config.TtsInjectOst)
+        || (config.RecordVoiceLines && config.VoiceBgmMixMode != VoiceBgmMixMode.VoiceOnly);
+
     private void OnVoicePlayed(VoicePlaybackEvent voice) => Timeline.OnVoicePlayed(voice);
 
     private void OnLineScreenshot(long lineId, byte[] jpeg) => Timeline.SetScreenshot(lineId, jpeg);
@@ -69,7 +73,7 @@ public sealed class MediaMiner : IDisposable
         BgmSnapshot? bgm = null;
         if (line.Source is LineSource.Talk or LineSource.BattleTalk)
         {
-            if (Tts.Enabled && config.TtsInjectOst)
+            if (NeedsBgmTracking)
                 bgm = Bgm.CaptureNow(now);
             Frames.OnLineStarted(now, line.Id);
         }
@@ -83,7 +87,7 @@ public sealed class MediaMiner : IDisposable
         Frames.Draw();
         Timeline.OnWindows(capture.TalkVisible, capture.BattleTalkVisible, now);
         Voices.Update(now);
-        if (Tts.Enabled && config.TtsInjectOst)
+        if (NeedsBgmTracking || config.RecordVoiceLines)
             Bgm.Update(now);
         var wantedBuffer = Math.Clamp(config.VoiceBufferSeconds, 30, 300);
         if (config.RecordVoiceLines && (recorder is null || recorderBufferSeconds != wantedBuffer))
@@ -322,9 +326,10 @@ public sealed class MediaMiner : IDisposable
     /// <summary>The game's voice for the line, else TTS for the sentence (optionally mixed with clean OST), as (bytes, extension, description).</summary>
     private async Task<(byte[] Data, string Ext, string Kind)?> SentenceAudioAsync(LineSpan? span, string sentence)
     {
-        if (config.RecordVoiceLines && recorder is { Running: true } rec && span is not null)
+        if (config.RecordVoiceLines && span is not null
+            && (recorder is { Running: true } || Voices.HooksActive || Timeline.VoiceOf(span) is not null))
         {
-            var clip = await Task.Run(() => VoiceClipAsync(rec, span)).ConfigureAwait(false);
+            var clip = await Task.Run(() => VoiceClipAsync(recorder, span)).ConfigureAwait(false);
             if (clip is not null)
                 return (clip, "ogg", "voice line");
         }
@@ -365,29 +370,40 @@ public sealed class MediaMiner : IDisposable
             {
                 DiagnosticLog.Write("ost", "Skipped OST mix into TTS: no active BGM track detected.");
             }
-            else if (config.TtsOstRespectMute && bgmSnapshot.Muted)
+            else if ((config.TtsOstRespectMute || config.TtsOstMatchInGameMix) && bgmSnapshot.Muted)
             {
                 DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: game BGM is muted ({bgmSnapshot.DisplayName}).");
             }
             else
             {
-                const int outputRate = 48000;
-                var prepared = AudioClips.PrepareTtsForOst(samples, rate, outputRate);
-                var ostStartSeconds = Math.Max(0.0, bgmSnapshot.ElapsedSeconds - AudioClips.OstPreRollSeconds);
-                var ostSlice = await Task.Run(() => Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, prepared.TotalSamples, outputRate)).ConfigureAwait(false);
-                if (ostSlice is null)
+                var ostVolume = config.TtsOstMatchInGameMix
+                    ? AudioClips.ComputeInGameOstLevel(bgmSnapshot.MusicVolume, bgmSnapshot.VoiceVolume, bgmSnapshot.Muted)
+                    : config.TtsOstVolume;
+                if (ostVolume <= 0.001f)
                 {
-                    DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: failed to extract slice from {bgmSnapshot.FilePath} @ {ostStartSeconds:0.0}s.");
+                    DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: effective OST level is 0 ({bgmSnapshot.DisplayName}).");
                 }
                 else
                 {
-                    var (mixed, mixedOst) = AudioClips.MixPreparedTtsWithOst(samples, rate, prepared, ostSlice, config.TtsOstVolume, outputRate);
-                    if (mixedOst)
+                    const int outputRate = 48000;
+                    var prepared = AudioClips.PrepareTtsForOst(samples, rate, outputRate);
+                    var ostStartSeconds = Math.Max(0.0, bgmSnapshot.ElapsedSeconds - AudioClips.OstPreRollSeconds);
+                    var ostSlice = await Task.Run(() => Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, prepared.TotalSamples, outputRate)).ConfigureAwait(false);
+                    if (ostSlice is null)
                     {
-                        DiagnosticLog.Write("ost", $"Mixed {bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s ({(bgmSnapshot.FromEngineClock ? "engine" : "wall")} clock) into TTS ({mixed.Length / (double)outputRate:0.0}s).");
-                        return (AudioClips.EncodeOpus(mixed, outputRate, bitrate: 64000), "ogg", true, bgmSnapshot);
+                        DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: failed to extract slice from {bgmSnapshot.FilePath} @ {ostStartSeconds:0.0}s.");
                     }
-                    DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: extracted OST slice was silent ({bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s).");
+                    else
+                    {
+                        var (mixed, mixedOst) = AudioClips.MixPreparedTtsWithOst(samples, rate, prepared, ostSlice, ostVolume, outputRate);
+                        if (mixedOst)
+                        {
+                            var sourceTag = config.TtsOstMatchInGameMix ? $"in-game {ostVolume:0.00}" : $"custom {ostVolume:0.00}";
+                            DiagnosticLog.Write("ost", $"Mixed {bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s ({(bgmSnapshot.FromEngineClock ? "engine" : "wall")} clock, {sourceTag}) into TTS ({mixed.Length / (double)outputRate:0.0}s).");
+                            return (AudioClips.EncodeOpus(mixed, outputRate, bitrate: 64000), "ogg", true, bgmSnapshot);
+                        }
+                        DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: extracted OST slice was silent ({bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s).");
+                    }
                 }
             }
         }
@@ -398,13 +414,9 @@ public sealed class MediaMiner : IDisposable
         return (speech, AudioClips.Extension(speech) ?? "mp3", false, null);
     }
 
-    /// <summary>The line's audio from the game recording, or null when the line was not voiced.</summary>
-    private async Task<byte[]?> VoiceClipAsync(GameAudioRecorder rec, LineSpan span)
+    /// <summary>The line's audio from the game recording or clean SCD extraction, or null when the line was not voiced.</summary>
+    private async Task<byte[]?> VoiceClipAsync(GameAudioRecorder? rec, LineSpan span)
     {
-        var ring = rec.Ring;
-        if (ring.Written == 0)
-            return null;
-
         // Primary path: authoritative native voice playback events (LoadSoundFile + PlaySpecificSound hooks
         // and SoundManager active-pool companion, matching TextToTalk / Echokraut).
         var detectedVoice = Timeline.VoiceOf(span);
@@ -412,7 +424,7 @@ public sealed class MediaMiner : IDisposable
         {
             // If mined right after the line appeared, wait briefly for a delayed voice onset while the line stays open.
             var waitUntil = span.Start + (long)(1.8 * Stopwatch.Frequency);
-            while (detectedVoice is null && rec.Running && Timeline.EndOf(span) is null && Stopwatch.GetTimestamp() < waitUntil)
+            while (detectedVoice is null && Timeline.EndOf(span) is null && Stopwatch.GetTimestamp() < waitUntil)
             {
                 await Task.Delay(80).ConfigureAwait(false);
                 detectedVoice = Timeline.VoiceOf(span);
@@ -430,7 +442,11 @@ public sealed class MediaMiner : IDisposable
         if (detectedVoice is not null)
             return await RecordConfirmedVoiceAsync(rec, span, detectedVoice).ConfigureAwait(false);
 
+        if (rec is not { Running: true } || rec.Ring.Written == 0)
+            return null;
+
         // Fallback when native sound hooks are unavailable: RMS voice-over-background detector.
+        var ring = rec.Ring;
         var rate = ring.SampleRate;
         var frameSize = rate / AudioClips.FramesPerSecond;
         var start = ring.IndexAt(span.Start) - rate * 3 / 10;
@@ -486,12 +502,37 @@ public sealed class MediaMiner : IDisposable
     }
 
     /// <summary>
-    /// Cuts a game-audio clip for a line confirmed voiced by FFXIV's sound engine, using exact
-    /// voice start time and SCD duration / SoundManager stop time so consecutive voiced lines
-    /// or loud BGM never trigger a false fallback to TTS.
+    /// Builds a voice clip for a line confirmed voiced by FFXIV's sound engine, respecting
+    /// <see cref="Configuration.VoiceBgmMixMode"/> (live in-game mix, clean SCD voice + custom OST level,
+    /// or clean SCD voice only).
     /// </summary>
-    private async Task<byte[]?> RecordConfirmedVoiceAsync(GameAudioRecorder rec, LineSpan span, VoicePlaybackEvent voice)
+    private async Task<byte[]?> RecordConfirmedVoiceAsync(GameAudioRecorder? rec, LineSpan span, VoicePlaybackEvent voice)
     {
+        var mixMode = config.VoiceBgmMixMode;
+        if (mixMode == VoiceBgmMixMode.VoiceOnly)
+        {
+            var dry = TryExtractCleanVoiceFromScd(voice, "Voice-only card mix");
+            if (dry is not null)
+                return dry;
+        }
+        else if (mixMode == VoiceBgmMixMode.CustomOstMix)
+        {
+            var bgmSnapshot = span.Bgm ?? Bgm.CurrentAt(voice.StartTicks);
+            var custom = TryExtractVoiceFromScdWithOst(
+                voice,
+                bgmSnapshot,
+                config.VoiceOstVolume,
+                config.VoiceOstRespectMute,
+                "Custom voice + BGM card mix");
+            if (custom is not null)
+                return custom;
+        }
+
+        if (rec is not { Running: true } || rec.Ring.Written == 0)
+        {
+            return TryExtractScdFallbackForMode(voice, span, "Loopback unavailable");
+        }
+
         var ring = rec.Ring;
         var rate = ring.SampleRate;
         var voiceStartIdx = ring.IndexAt(voice.StartTicks);
@@ -553,7 +594,7 @@ public sealed class MediaMiner : IDisposable
 
         if (finalEnd <= from)
         {
-            var cleanScd = TryExtractCleanVoiceFromScd(voice, "Loopback buffer aged out");
+            var cleanScd = TryExtractScdFallbackForMode(voice, span, "Loopback buffer aged out");
             if (cleanScd is not null)
                 return cleanScd;
             DiagnosticLog.Write("voice", $"No loopback audio window available for {voice.DisplayName} (evicted or ended before start); falling back to TTS.");
@@ -562,12 +603,12 @@ public sealed class MediaMiner : IDisposable
 
         // If the plugin played pronunciation audio while this voice line was being captured,
         // process/system loopback will contain that pronunciation mixed over the game voice.
-        // Extract the clean voice directly from FFXIV's .scd file instead.
+        // Reconstruct cleanly from FFXIV's .scd files (matching in-game OST ratio in MatchInGame mode).
         var clipFromTicks = voice.StartTicks + (long)((from - voiceStartIdx) * (double)Stopwatch.Frequency / rate);
         var clipEndTicks = voice.StartTicks + (long)((finalEnd - voiceStartIdx) * (double)Stopwatch.Frequency / rate);
         if (PluginAudio.Overlaps(clipFromTicks, clipEndTicks))
         {
-            var cleanScd = TryExtractCleanVoiceFromScd(voice, "Plugin pronunciation overlapped loopback");
+            var cleanScd = TryExtractScdFallbackForMode(voice, span, "Plugin pronunciation overlapped loopback");
             if (cleanScd is not null)
                 return cleanScd;
             DiagnosticLog.Write("voice", $"Plugin pronunciation overlapped loopback for {voice.DisplayName}, and direct SCD decode was unavailable; using loopback clip.");
@@ -585,6 +626,72 @@ public sealed class MediaMiner : IDisposable
 
         DiagnosticLog.Write("voice", $"Recorded game voice {voice.DisplayName} ({clip.Length / (double)rate:0.0}s, scdDur={(voice.DurationSeconds is { } d ? $"{d:0.0}s" : "n/a")}).");
         return AudioClips.EncodeOpus(AudioClips.Normalize(clip), rate);
+    }
+
+    private byte[]? TryExtractScdFallbackForMode(VoicePlaybackEvent voice, LineSpan span, string reason)
+    {
+        if (config.VoiceBgmMixMode == VoiceBgmMixMode.VoiceOnly)
+            return TryExtractCleanVoiceFromScd(voice, reason);
+
+        var bgmSnapshot = span.Bgm ?? Bgm.CurrentAt(voice.StartTicks);
+        if (config.VoiceBgmMixMode == VoiceBgmMixMode.CustomOstMix)
+            return TryExtractVoiceFromScdWithOst(voice, bgmSnapshot, config.VoiceOstVolume, config.VoiceOstRespectMute, reason);
+
+        var inGameOstLevel = bgmSnapshot is not null
+            ? AudioClips.ComputeInGameOstLevel(bgmSnapshot.MusicVolume, bgmSnapshot.VoiceVolume, bgmSnapshot.Muted)
+            : 0f;
+        return TryExtractVoiceFromScdWithOst(voice, bgmSnapshot, inGameOstLevel, respectMute: true, reason);
+    }
+
+    private byte[]? TryExtractVoiceFromScdWithOst(
+        VoicePlaybackEvent voice,
+        BgmSnapshot? bgmSnapshot,
+        float ostVolume,
+        bool respectMute,
+        string reason)
+    {
+        try
+        {
+            var scd = DalamudServices.DataManager?.GetFile<Lumina.Data.Files.ScdFile>(voice.FilePath);
+            if (scd is null)
+                return null;
+            var decoded = ScdVoiceExtractor.TryDecode(scd);
+            if (decoded is not { } audio || audio.Samples.Length == 0)
+                return null;
+
+            const int outputRate = 48000;
+            var samples48k = AudioClips.Resample(audio.Samples, audio.SampleRate, outputRate);
+            var peak = 0f;
+            foreach (var s in samples48k)
+                peak = Math.Max(peak, Math.Abs(s));
+            if (peak <= 1e-4f)
+                return null;
+
+            if (ostVolume > 0.001f && bgmSnapshot is not null && !(respectMute && bgmSnapshot.Muted))
+            {
+                var prepared = AudioClips.PrepareVoiceForOst(audio.Samples, audio.SampleRate, outputRate);
+                var delta = Math.Max(0.0, (voice.StartTicks - bgmSnapshot.CapturedAtTicks) / (double)Stopwatch.Frequency);
+                var ostStartSeconds = Math.Max(0.0, bgmSnapshot.ElapsedSeconds + delta - AudioClips.OstPreRollSeconds);
+                var ostSlice = Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, prepared.TotalSamples, outputRate);
+                if (ostSlice is not null)
+                {
+                    var (mixed, mixedOst) = AudioClips.MixPreparedVoiceWithOst(audio.Samples, audio.SampleRate, prepared, ostSlice, ostVolume, outputRate);
+                    if (mixedOst)
+                    {
+                        DiagnosticLog.Write("voice", $"{reason} for {voice.DisplayName}; mixed clean SCD voice + {bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s (ostLevel={ostVolume:0.00}, {mixed.Length / (double)outputRate:0.0}s).");
+                        return AudioClips.EncodeOpus(mixed, outputRate, bitrate: 64000);
+                    }
+                }
+            }
+
+            DiagnosticLog.Write("voice", $"{reason} for {voice.DisplayName}; extracted clean voice directly from SCD ({samples48k.Length / (double)outputRate:0.0}s).");
+            return AudioClips.EncodeOpus(AudioClips.Normalize(samples48k), outputRate);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("voice", $"Clean SCD voice+OST extraction failed for {voice.DisplayName}: {ex.Message}");
+            return null;
+        }
     }
 
     private static byte[]? TryExtractCleanVoiceFromScd(VoicePlaybackEvent voice, string reason)
