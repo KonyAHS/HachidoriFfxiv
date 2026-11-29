@@ -124,6 +124,24 @@ public sealed class StatsTracker : IDisposable
     public string? HistoryCsvPath => historyCsvPath;
     public string? TidepoolSqlitePath => tidepoolSqlitePath;
 
+    public (int Days, int SessionLines, int SessionChars, int SessionLookups, int WordDetails, int ImportedKeys, int PendingCsvRows, int PendingSqliteRows, int PendingSqliteCards, bool Dirty) DiagnosticStats()
+    {
+        lock (sync)
+        {
+            return (
+                data.Days.Count,
+                session.Lines,
+                session.JapaneseChars,
+                session.Lookups,
+                data.WordDetails.Count,
+                data.ImportedKeys.Count,
+                pendingCsvLines.Count,
+                pendingSqliteLines.Count,
+                pendingSqliteCards.Count,
+                dirty);
+        }
+    }
+
     private string CurrentGameTitle()
     {
         var t = options.GameTitle?.Invoke()?.Trim();

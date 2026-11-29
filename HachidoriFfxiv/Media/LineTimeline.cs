@@ -51,6 +51,12 @@ public sealed class LineTimeline
         replayAudioLimit = maxReplayAudio ?? (() => MaxCachedReplayAudio);
     }
 
+    public (int Spans, int OpenSpans, int RecentVoices) TimelineStats()
+    {
+        lock (gate)
+            return (spans.Count, openSpanCount, recentVoices.Count);
+    }
+
     public (int Screenshots, long ScreenshotBytes, int ReplayAudios, long ReplayAudioBytes) CacheStats()
     {
         lock (gate)

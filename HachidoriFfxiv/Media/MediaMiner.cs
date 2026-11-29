@@ -248,6 +248,8 @@ public sealed class MediaMiner : IDisposable
     /// <summary>Adds the sentence audio and GIF to a note Hachidori just added. Returns a short summary.</summary>
     public async Task<string> AttachAsync(long noteId, string sentence, string? screenshotFile, long? lineId = null)
     {
+        var op = DiagnosticLog.NewOp("attach");
+        var started = DiagnosticLog.Now();
         var span = Timeline.Resolve(lineId, sentence);
         var notes = new List<string>();
         var warnings = new List<string>();
@@ -265,10 +267,17 @@ public sealed class MediaMiner : IDisposable
         try { translation = await translationTask.ConfigureAwait(false); }
         catch (Exception ex) { warnings.Add($"translation: {ex.Message}"); }
         if (audio is null && gif is null && translation is null)
+        {
+            var elapsedEmpty = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("media.attach", elapsedEmpty, ok: warnings.Count == 0);
+            if (warnings.Count > 0)
+                DiagnosticLog.Write("media", $"Attach skipped ({string.Join("; ", warnings)})", DiagLevel.Warn, op, Math.Round(elapsedEmpty, 1));
             return warnings.Count > 0 ? string.Join("; ", warnings) : string.Empty;
+        }
 
         var fields = await Anki.FieldsAsync(noteId).ConfigureAwait(false);
         var updates = new Dictionary<string, string>();
+        long totalBytes = 0;
         if (audio is { } a)
         {
             var field = MediaFields.SentenceAudioField(fields, config.SentenceAudioField);
@@ -282,6 +291,7 @@ public sealed class MediaMiner : IDisposable
                 var current = fields.First(f => f.Name == field).Value;
                 updates[field] = current.Trim().Length == 0 ? $"[sound:{file}]" : $"{current}[sound:{file}]";
                 notes.Add(a.Kind);
+                totalBytes += a.Data.Length;
             }
         }
 
@@ -300,6 +310,7 @@ public sealed class MediaMiner : IDisposable
                 var current = updates.TryGetValue(field, out var pending) ? pending : fields.First(f => f.Name == field).Value;
                 updates[field] = MediaFields.WithGif(current, file, screenshotFile);
                 notes.Add($"{anim.Ext.ToUpperInvariant()} ({anim.Data.Length / 1024} KB)");
+                totalBytes += anim.Data.Length;
             }
         }
 
@@ -319,6 +330,10 @@ public sealed class MediaMiner : IDisposable
 
         if (updates.Count > 0)
             await Anki.UpdateFieldsAsync(noteId, updates).ConfigureAwait(false);
+        var elapsed = PerfTelemetry.ElapsedMs(started);
+        PerfTelemetry.RecordOp("media.attach", elapsed, ok: warnings.Count == 0, bytes: totalBytes);
+        DiagnosticLog.Write("media", $"Attach finished (audio={audio is not null}, anim={gif?.Ext ?? "none"}, translation={translation is not null}, warnings={warnings.Count})",
+            warnings.Count > 0 ? DiagLevel.Warn : DiagLevel.Info, op, Math.Round(elapsed, 1));
         var summary = notes.Count > 0 ? $"Added {string.Join(" and ", notes)}." : string.Empty;
         return warnings.Count > 0 ? $"{summary} Skipped {string.Join("; ", warnings)}.".Trim() : summary;
     }
@@ -776,6 +791,45 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
+    public (int Total, int Encoded, int Raw, int InFlight, long TotalBytes, long EncodedBytes, long RawBytes, int ActiveEncodes, int QueuedEncodes) ClipQueueStats()
+    {
+        int total, encoded = 0, raw = 0, inFlight = 0;
+        long totalBytes = 0, encodedBytes = 0, rawBytes = 0;
+        lock (clips)
+        {
+            total = clips.Count;
+            foreach (var c in clips)
+            {
+                if (c.Encoded is { IsCompletedSuccessfully: true })
+                {
+                    encoded++;
+                    var len = c.Encoded.Result.Data.Length;
+                    encodedBytes += len;
+                    totalBytes += len;
+                }
+                else
+                {
+                    if (c.Encoded is { IsCompleted: false }) inFlight++;
+                    if (c.RawFrames is { Count: > 0 } rf)
+                    {
+                        raw++;
+                        long len = 0;
+                        foreach (var f in rf) len += f.Rgba.Length;
+                        rawBytes += len;
+                        totalBytes += len;
+                    }
+                }
+            }
+        }
+        int active, queued;
+        lock (encodeGate)
+        {
+            active = activeEncodes;
+            queued = encodeWaiters.Count;
+        }
+        return (total, encoded, raw, inFlight, totalBytes, encodedBytes, rawBytes, active, queued);
+    }
+
     /// <summary>Clears cached screenshots, replay audio, buffered frames, and clips immediately.</summary>
     public void ClearCaches()
     {
@@ -822,6 +876,7 @@ public sealed class MediaMiner : IDisposable
         CachedClipEntry entry;
         if (config.EagerEncodeClips)
         {
+            PerfTelemetry.Increment("media.clips.queued_eager");
             var cts = new CancellationTokenSource();
             entry = new CachedClipEntry
             {
@@ -833,6 +888,7 @@ public sealed class MediaMiner : IDisposable
         }
         else
         {
+            PerfTelemetry.Increment("media.clips.cached_raw");
             entry = new CachedClipEntry
             {
                 Start = start,
@@ -857,6 +913,7 @@ public sealed class MediaMiner : IDisposable
                         if (queuedRaw >= maxQueuedRaw)
                         {
                             // Cancel the oldest still-unencoded eager clip so its ~120 MB raw frames free immediately.
+                            PerfTelemetry.Increment("media.clips.evicted_raw");
                             CancelClip(node.Value);
                             clips.Remove(node);
                         }
@@ -880,6 +937,7 @@ public sealed class MediaMiner : IDisposable
         entry.RawFrames = null;
         if (entry.Cancel is not { } cts)
             return;
+        PerfTelemetry.Increment("media.clips.canceled");
         try { cts.Cancel(); } catch (ObjectDisposedException) { }
         if (entry.Encoded is { } encoded)
             _ = encoded.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
@@ -955,9 +1013,29 @@ public sealed class MediaMiner : IDisposable
 
     private async Task<(byte[] Data, string Ext, string? Note)> EncodeAsync(IReadOnlyList<GifFrame> frames, CancellationToken ct = default)
     {
+        var started = DiagnosticLog.Now();
         var ffmpeg = config.AnimationFormat != AnimationFormat.Gif ? FfmpegPath : null;
-        return await AnimationEncoder.EncodeAsync(frames, Math.Clamp(config.GifFps, 2, 24), config.AnimationFormat, ffmpeg,
-            Math.Clamp(config.AvifCrf, 10, 55), Math.Clamp(config.WebpQuality, 30, 100), ct).ConfigureAwait(false);
+        try
+        {
+            var result = await AnimationEncoder.EncodeAsync(frames, Math.Clamp(config.GifFps, 2, 24), config.AnimationFormat, ffmpeg,
+                Math.Clamp(config.AvifCrf, 10, 55), Math.Clamp(config.WebpQuality, 30, 100), ct).ConfigureAwait(false);
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("media.clip_encode", elapsed, ok: true, bytes: result.Data.Length);
+            PerfTelemetry.Increment("media.clips.encoded");
+            DiagnosticLog.Write("media", $"Encoded {frames.Count} frames ({frames[0].Width}x{frames[0].Height}) -> {result.Extension} ({result.Data.Length / 1024} KB){(result.Note is not null ? $"; note={result.Note}" : "")}",
+                result.Note is not null ? DiagLevel.Warn : DiagLevel.Debug, ms: Math.Round(elapsed, 1));
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            PerfTelemetry.RecordOp("media.clip_encode", PerfTelemetry.ElapsedMs(started), ok: false);
+            PerfTelemetry.Increment("media.clips.failed");
+            throw;
+        }
     }
 
     /// <summary>FFmpeg for AVIF, looked up once per configured path.</summary>

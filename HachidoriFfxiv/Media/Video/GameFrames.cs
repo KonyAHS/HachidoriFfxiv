@@ -48,6 +48,24 @@ public sealed class GameFrames : IDisposable
     public IDalamudTextureWrap? LiveViewportTexture =>
         viewport is { IsCompletedSuccessfully: true } ? viewport.Result : null;
 
+    public (string ViewportState, int BufferedFrames, long BufferedBytes, int PendingLines, bool ReadingFrame, bool CapturingLineShot) DiagnosticStats()
+    {
+        var vpState = viewport is null
+            ? "off"
+            : viewport.IsCompletedSuccessfully
+                ? "ready"
+                : viewport.IsFaulted
+                    ? "faulted"
+                    : "initializing";
+        lock (gate)
+        {
+            long bytes = 0;
+            foreach (var f in frames)
+                bytes += f.Frame.Rgba.Length;
+            return (vpState, frames.Count, bytes, pendingLines.Count, readingFrame, capturingLineShot);
+        }
+    }
+
     /// <summary>Optional predicate checking whether a scheduled line is still open on screen.</summary>
     public Func<long, bool>? IsLineStillOpen { get; set; }
 
@@ -182,11 +200,16 @@ public sealed class GameFrames : IDisposable
             }
         }
 
-        if (!config.CaptureGif || viewport is not { IsCompletedSuccessfully: true } || readingFrame)
+        if (!config.CaptureGif || viewport is not { IsCompletedSuccessfully: true })
             return;
         var interval = Stopwatch.Frequency / Math.Clamp(config.GifFps, 2, 24);
         if (now - lastFrameTicks < interval)
             return;
+        if (readingFrame)
+        {
+            PerfTelemetry.Increment("media.frames.skipped_busy");
+            return;
+        }
         lastFrameTicks = now;
         readingFrame = true;
         _ = SampleAsync(viewport.Result, now);
@@ -194,14 +217,17 @@ public sealed class GameFrames : IDisposable
 
     private async Task CaptureLineScreenshotAsync(long lineId)
     {
+        var started = DiagnosticLog.Now();
         try
         {
             var jpeg = await ScreenshotAsync().ConfigureAwait(false);
+            PerfTelemetry.RecordOp("media.line_screenshot", PerfTelemetry.ElapsedMs(started), ok: jpeg.Length > 0, bytes: jpeg.Length);
             if (jpeg.Length > 0)
                 LineScreenshotReady?.Invoke(lineId, jpeg);
         }
         catch (Exception ex)
         {
+            PerfTelemetry.RecordOp("media.line_screenshot", PerfTelemetry.ElapsedMs(started), ok: false);
             DiagnosticLog.Write("screenshot", $"Per-line screenshot failed for line {lineId}: {ex.Message}");
         }
         finally
@@ -212,6 +238,7 @@ public sealed class GameFrames : IDisposable
 
     private async Task SampleAsync(IDalamudTextureWrap source, long ticks)
     {
+        var started = DiagnosticLog.Now();
         try
         {
             var width = Math.Clamp(config.GifWidth, 160, 1280);
@@ -223,6 +250,7 @@ public sealed class GameFrames : IDisposable
                 MakeOpaque = true,
             }, true).ConfigureAwait(false);
             var frame = await Task.Run(() => ToRgba(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, data)).ConfigureAwait(false);
+            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Rgba.Length);
             var ready = new List<(long, List<GifFrame>)>();
             lock (gate)
             {
@@ -252,6 +280,7 @@ public sealed class GameFrames : IDisposable
         }
         catch (Exception ex)
         {
+            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: false);
             Error = $"GIF frames: {ex.GetBaseException().Message}";
         }
         finally
@@ -428,6 +457,7 @@ public sealed class GameFrames : IDisposable
     /// <summary>A JPEG of the current game picture, at most the configured width.</summary>
     public async Task<byte[]> ScreenshotAsync()
     {
+        var started = DiagnosticLog.Now();
         IDalamudTextureWrap source;
         IDalamudTextureWrap? ownedOneShot = null;
         if (viewport is { IsCompletedSuccessfully: true } live)
@@ -445,6 +475,7 @@ public sealed class GameFrames : IDisposable
         }
         else
         {
+            PerfTelemetry.RecordOp("media.screenshot", PerfTelemetry.ElapsedMs(started), ok: false);
             throw new InvalidOperationException(Error ?? "The game picture is not ready yet.");
         }
 
@@ -466,7 +497,14 @@ public sealed class GameFrames : IDisposable
             await DalamudServices.TextureReadback.SaveToStreamAsync(scaled ?? source, JpegContainer, stream,
                 new Dictionary<string, object> { ["ImageQuality"] = Math.Clamp(config.ScreenshotQuality, 0.4f, 1f) },
                 true, true).ConfigureAwait(false);
-            return stream.ToArray();
+            var bytes = stream.ToArray();
+            PerfTelemetry.RecordOp("media.screenshot", PerfTelemetry.ElapsedMs(started), ok: true, bytes: bytes.Length);
+            return bytes;
+        }
+        catch
+        {
+            PerfTelemetry.RecordOp("media.screenshot", PerfTelemetry.ElapsedMs(started), ok: false);
+            throw;
         }
         finally
         {

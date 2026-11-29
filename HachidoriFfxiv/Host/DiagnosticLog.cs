@@ -25,17 +25,24 @@ internal enum DiagLevel { Debug, Info, Warn, Error }
 /// </summary>
 internal static partial class DiagnosticLog
 {
-    private const int RingCapacity = 500;
+    internal const int RingCapacity = 2000;
+    private const int WarnErrorRingCapacity = 250;
     private const int MilestoneCapacity = 100;
-    private const long FileLimitBytes = 1024 * 1024;
-    private const int FileGenerations = 3;
+    private const long FileLimitBytes = 2 * 1024 * 1024;
+    private const int FileGenerations = 4;
     private static readonly TimeSpan ForwardCooldown = TimeSpan.FromSeconds(30);
+    private static readonly string? UserProfileDir = ResolveUserProfileDir();
 
     private static readonly object Gate = new();
     private static readonly Queue<Event> Events = new();
+    private static readonly Queue<Event> WarningsAndErrors = new();
     private static readonly Queue<Event> Milestones = new();
     private static readonly Dictionary<string, CaughtStats> Caught = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, DateTime> LastForwarded = new(StringComparer.Ordinal);
+    private static readonly long[] LevelCounts = new long[4];
+    private static readonly Dictionary<string, long> AreaCounts = new(StringComparer.Ordinal);
+    private static long totalRecorded;
+    private static long evictedEvents;
     private static readonly object FileGate = new();
     private static StreamWriter? file;
     private static string? filePath;
@@ -48,6 +55,15 @@ internal static partial class DiagnosticLog
 
     [GeneratedRegex(@"(?:https?|wss?)://[^\s""<>]+", RegexOptions.IgnoreCase)]
     private static partial Regex RedactUrlRegex();
+
+    [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", RegexOptions.IgnoreCase)]
+    private static partial Regex RedactBearerRegex();
+
+    [GeneratedRegex(@"\b(api[_-]?key|token|secret|authorization)\s*([:=])\s*""?[^\s""',;}{}]{6,}""?", RegexOptions.IgnoreCase)]
+    private static partial Regex RedactKeyValueRegex();
+
+    [GeneratedRegex(@"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,})")]
+    private static partial Regex RedactProviderKeyRegex();
 
     // Failure wording that marks an unlevelled Write as a warning.
     [GeneratedRegex(@"\b(fail(ed|s|ure)?|errors?|exception|unavailable|could not|cannot|timed out|rejected|not detected|skipped a frame)\b", RegexOptions.IgnoreCase)]
@@ -66,9 +82,37 @@ internal static partial class DiagnosticLog
         public required string Area { get; init; }
         public required string Type { get; init; }
         public required string Frame { get; init; }
+        public required string[] Stack { get; init; }
         public required string Context { get; init; }
+        public required DateTime FirstUtc { get; init; }
+        public DateTime LastUtc;
         public int Count;
         public string LastMessage = "";
+        public string? InnerType;
+        public string? InnerMessage;
+    }
+
+    private static string? ResolveUserProfileDir()
+    {
+        try
+        {
+            var dir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return string.IsNullOrWhiteSpace(dir) ? null : dir.TrimEnd('\\', '/');
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Strips URLs, API keys/tokens, and the user's home directory path so logs are safe to share.</summary>
+    public static string Redact(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        var safe = RedactUrlRegex().Replace(text, "<url>");
+        safe = RedactBearerRegex().Replace(safe, "Bearer <redacted>");
+        safe = RedactKeyValueRegex().Replace(safe, "$1$2<redacted>");
+        safe = RedactProviderKeyRegex().Replace(safe, "<redacted>");
+        if (UserProfileDir is { Length: > 3 } home)
+            safe = safe.Replace(home, "<user>", StringComparison.OrdinalIgnoreCase);
+        return safe;
     }
 
     /// <summary>Info, or Warn when the wording reports a failure.</summary>
@@ -78,13 +122,29 @@ internal static partial class DiagnosticLog
     public static void Write(string area, string message, DiagLevel level, string? op = null, double? ms = null)
     {
         // Never store request bodies, media, dialogue, source URLs, or credentials.
-        var safe = RedactUrlRegex().Replace(message, "<url>");
+        var safe = Redact(message);
         if (safe.Length > 2000) safe = safe[..2000];
         var e = new Event(DateTime.UtcNow, level, area, safe, op, ms);
         lock (Gate)
         {
+            totalRecorded++;
+            var lvlIdx = (int)level;
+            if ((uint)lvlIdx < (uint)LevelCounts.Length) LevelCounts[lvlIdx]++;
+            if (AreaCounts.TryGetValue(area, out var ac)) AreaCounts[area] = ac + 1;
+            else if (AreaCounts.Count < 128) AreaCounts[area] = 1;
+
             Events.Enqueue(e);
-            while (Events.Count > RingCapacity) Events.Dequeue();
+            while (Events.Count > RingCapacity)
+            {
+                Events.Dequeue();
+                evictedEvents++;
+            }
+
+            if (level >= DiagLevel.Warn)
+            {
+                WarningsAndErrors.Enqueue(e);
+                while (WarningsAndErrors.Count > WarnErrorRingCapacity) WarningsAndErrors.Dequeue();
+            }
         }
         Persist(e);
         if (level >= DiagLevel.Warn) ForwardOnce(e);
@@ -98,7 +158,7 @@ internal static partial class DiagnosticLog
         Write(area, message, level);
         lock (Gate)
         {
-            Milestones.Enqueue(new Event(DateTime.UtcNow, level, area, RedactUrlRegex().Replace(message, "<url>"), null, null));
+            Milestones.Enqueue(new Event(DateTime.UtcNow, level, area, Redact(message), null, null));
             while (Milestones.Count > MilestoneCapacity) Milestones.Dequeue();
         }
     }
@@ -109,15 +169,33 @@ internal static partial class DiagnosticLog
     /// </summary>
     public static void Fault(string area, Exception ex, string context, DiagLevel level = DiagLevel.Warn)
     {
-        var (hash, frame) = Fingerprint(ex);
+        var (hash, frame, stack) = FingerprintDetailed(ex);
         var key = $"{area}|{hash}";
+        var now = DateTime.UtcNow;
         int count;
         lock (Gate)
         {
             if (!Caught.TryGetValue(key, out var stats))
-                Caught[key] = stats = new CaughtStats { Area = area, Type = ex.GetType().FullName ?? ex.GetType().Name, Frame = frame, Context = context };
+            {
+                Caught[key] = stats = new CaughtStats
+                {
+                    Area = area,
+                    Type = ex.GetType().FullName ?? ex.GetType().Name,
+                    Frame = frame,
+                    Stack = stack,
+                    Context = context,
+                    FirstUtc = now,
+                    LastUtc = now,
+                };
+            }
             count = ++stats.Count;
+            stats.LastUtc = now;
             stats.LastMessage = ex.Message;
+            if (ex.InnerException is { } inner)
+            {
+                stats.InnerType = inner.GetType().FullName ?? inner.GetType().Name;
+                stats.InnerMessage = inner.Message;
+            }
         }
         if (count != 1 && !IsPowerOfTen(count)) return;
         var repeat = count > 1 ? $" (seen {count}x)" : "";
@@ -192,24 +270,65 @@ internal static partial class DiagnosticLog
     {
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"hachidori-ffxiv-debug-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}.json");
+        var performance = PerfTelemetry.Snapshot();
+        var sessionLogFiles = ListSessionLogFiles(directory);
         lock (Gate)
         {
+            var byArea = new JsonObject();
+            foreach (var kv in AreaCounts.OrderByDescending(k => k.Value).ThenBy(k => k.Key, StringComparer.Ordinal))
+                byArea[kv.Key] = kv.Value;
+
             var document = new JsonObject
             {
+                ["schemaVersion"] = 2,
                 ["createdUtc"] = DateTime.UtcNow.ToString("O"),
                 ["pluginVersion"] = typeof(DiagnosticLog).Assembly.GetName().Version?.ToString(),
                 ["build"] = build.DeepClone(),
-                ["sessionLog"] = filePath,
+                ["sessionLog"] = filePath is null ? null : Redact(filePath),
+                ["sessionLogFiles"] = sessionLogFiles,
                 ["context"] = context.DeepClone(),
-                ["milestones"] = new JsonArray(Milestones.Select(e => (JsonNode?)ToJson(e)).ToArray()),
-                ["caughtExceptions"] = new JsonArray(Caught.Values.OrderByDescending(c => c.Count).Select(c => (JsonNode?)new JsonObject
+                ["performance"] = performance,
+                ["eventSummary"] = new JsonObject
                 {
-                    ["area"] = c.Area,
-                    ["type"] = c.Type,
-                    ["frame"] = c.Frame,
-                    ["context"] = c.Context,
-                    ["count"] = c.Count,
-                    ["lastMessage"] = RedactUrlRegex().Replace(c.LastMessage, "<url>"),
+                    ["totalRecorded"] = totalRecorded,
+                    ["retainedInRing"] = Events.Count,
+                    ["ringCapacity"] = RingCapacity,
+                    ["evictedFromRing"] = evictedEvents,
+                    ["warningsAndErrorsRetained"] = WarningsAndErrors.Count,
+                    ["byLevel"] = new JsonObject
+                    {
+                        ["debug"] = LevelCounts[(int)DiagLevel.Debug],
+                        ["info"] = LevelCounts[(int)DiagLevel.Info],
+                        ["warn"] = LevelCounts[(int)DiagLevel.Warn],
+                        ["error"] = LevelCounts[(int)DiagLevel.Error],
+                    },
+                    ["byArea"] = byArea,
+                },
+                ["milestones"] = new JsonArray(Milestones.Select(e => (JsonNode?)ToJson(e)).ToArray()),
+                ["warningsAndErrors"] = new JsonArray(WarningsAndErrors.Select(e => (JsonNode?)ToJson(e)).ToArray()),
+                ["caughtExceptions"] = new JsonArray(Caught.Values.OrderByDescending(c => c.Count).Select(c =>
+                {
+                    var obj = new JsonObject
+                    {
+                        ["area"] = c.Area,
+                        ["type"] = c.Type,
+                        ["frame"] = c.Frame,
+                        ["stack"] = new JsonArray(c.Stack.Select(f => (JsonNode?)f).ToArray()),
+                        ["context"] = c.Context,
+                        ["count"] = c.Count,
+                        ["firstUtc"] = c.FirstUtc.ToString("O"),
+                        ["lastUtc"] = c.LastUtc.ToString("O"),
+                        ["lastMessage"] = Redact(c.LastMessage),
+                    };
+                    if (c.InnerType is not null)
+                    {
+                        obj["inner"] = new JsonObject
+                        {
+                            ["type"] = c.InnerType,
+                            ["message"] = Redact(c.InnerMessage),
+                        };
+                    }
+                    return (JsonNode?)obj;
                 }).ToArray()),
                 ["events"] = new JsonArray(Events.Select(e => (JsonNode?)ToJson(e)).ToArray()),
             };
@@ -218,8 +337,34 @@ internal static partial class DiagnosticLog
         return path;
     }
 
+    private static JsonArray ListSessionLogFiles(string directory)
+    {
+        var list = new JsonArray();
+        try
+        {
+            foreach (var file in Directory.GetFiles(directory, "hachidori-diag*.jsonl").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                var info = new FileInfo(file);
+                list.Add(new JsonObject
+                {
+                    ["name"] = info.Name,
+                    ["bytes"] = info.Length,
+                    ["lastWriteUtc"] = info.LastWriteTimeUtc.ToString("O"),
+                });
+            }
+        }
+        catch { /* best effort */ }
+        return list;
+    }
+
     /// <summary>Exception type plus the top plugin frames, hashed; stable across builds of the same code.</summary>
     internal static (string Hash, string Frame) Fingerprint(Exception ex)
+    {
+        var (hash, frame, _) = FingerprintDetailed(ex);
+        return (hash, frame);
+    }
+
+    internal static (string Hash, string Frame, string[] Stack) FingerprintDetailed(Exception ex)
     {
         var frames = new StackTrace(ex, false).GetFrames()
             .Select(f => f.GetMethod())
@@ -227,9 +372,10 @@ internal static partial class DiagnosticLog
             .Select(m => $"{m!.DeclaringType?.Name}.{m.Name}")
             .ToArray();
         var own = frames.FirstOrDefault(f => !f.StartsWith("<", StringComparison.Ordinal)) ?? frames.FirstOrDefault() ?? "(no stack)";
-        var text = ex.GetType().FullName + "|" + string.Join("|", frames.Take(6));
+        var top = frames.Take(6).ToArray();
+        var text = ex.GetType().FullName + "|" + string.Join("|", top);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 4).ToLowerInvariant();
-        return (hash, own);
+        return (hash, own, top);
     }
 
     private static bool IsPowerOfTen(int n)

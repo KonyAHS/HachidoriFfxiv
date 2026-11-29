@@ -190,21 +190,58 @@ public sealed class Plugin : IDalamudPlugin
 
     private void Draw()
     {
+        var t0 = DiagnosticLog.Now();
+        var g0 = System.GC.CollectionCount(0);
+        var g1 = System.GC.CollectionCount(1);
+        var g2 = System.GC.CollectionCount(2);
+
         using var sizedFonts = fonts.LockFrame();
+
+        var tMedia = DiagnosticLog.Now();
         media.Draw();
+        var mediaMs = PerfTelemetry.ElapsedMs(tMedia);
+
         popups.NpcImages.PollOperations();
         freezeFrame.BeforeWindowsDraw();
+
+        double blurMs = 0, hoverMs = 0, gamepadMs = 0;
         if (!freezeFrame.Active)
         {
+            var tBlur = DiagnosticLog.Now();
             voicedBlur.Draw(gamepad.Active, freezeFrame.Active);
+            blurMs = PerfTelemetry.ElapsedMs(tBlur);
+
+            var tHover = DiagnosticLog.Now();
             nativeHover.Draw(popups);
+            hoverMs = PerfTelemetry.ElapsedMs(tHover);
+
+            var tPad = DiagnosticLog.Now();
             gamepad.Draw();
+            gamepadMs = PerfTelemetry.ElapsedMs(tPad);
         }
+
+        var tWin = DiagnosticLog.Now();
         reader.IsOpen = config.ReaderEnabled;
         windows.Draw();
         freezeFrame.AfterWindowsDraw();
+        var windowsMs = PerfTelemetry.ElapsedMs(tWin);
+
         // After every scannable window (including freezeFrame), so this frame's hover decides the popups.
+        var tPop = DiagnosticLog.Now();
         popups.Draw();
+        var popupsMs = PerfTelemetry.ElapsedMs(tPop);
+
+        PerfTelemetry.RecordDrawFrame(
+            PerfTelemetry.ElapsedMs(t0),
+            mediaMs,
+            blurMs,
+            hoverMs,
+            gamepadMs,
+            windowsMs,
+            popupsMs,
+            System.GC.CollectionCount(0) - g0,
+            System.GC.CollectionCount(1) - g1,
+            System.GC.CollectionCount(2) - g2);
     }
 
     private void OnCommand(string command, string args)
@@ -357,73 +394,21 @@ public sealed class Plugin : IDalamudPlugin
 
     private string ExportLogs()
     {
-        var platform = PlatformInfo.Current;
-        var context = new System.Text.Json.Nodes.JsonObject
-        {
-            ["platform"] = platform.DisplayName,
-            ["isWine"] = platform.IsWine,
-            ["wineVersion"] = platform.WineVersion,
-            ["hostOs"] = platform.HostOs.ToString(),
-            ["isSteamDeck"] = platform.IsSteamDeck,
-            ["isGamescope"] = platform.IsGamescope,
-            ["supportsWebView2Overlay"] = platform.SupportsWebView2Overlay,
-            ["supportsProcessAudioLoopback"] = platform.SupportsProcessAudioLoopback,
-            ["audioRecorderMode"] = media.Recorder?.Mode.ToString() ?? "Off",
-            ["voiceHooksActive"] = media.Voices.HooksActive,
-            ["voicePoolAvailable"] = media.Voices.PoolAvailable,
-            ["voiceDetectionMode"] = media.Voices.DetectionModeSummary,
-            ["lastVoicePath"] = media.Voices.LastVoicePath,
-            ["lastVoiceLanguageIndependent"] = media.Voices.LastVoiceLanguageIndependent,
-            ["blurVoicedDialogue"] = config.BlurVoicedDialogue,
-            ["voicedBlurExceptNonSpoken"] = config.VoicedBlurExceptNonSpoken,
-            ["ttsInjectOst"] = config.TtsInjectOst,
-            ["ttsOstVolume"] = config.TtsOstVolume,
-            ["bgmTrack"] = media.Bgm.LastSnapshot?.FilePath,
-            ["bgmElapsedSeconds"] = media.Bgm.LastSnapshot is { } bgmSnap ? System.Math.Round(bgmSnap.ElapsedSeconds, 1) : null,
-            ["bgmEngineClock"] = media.Bgm.LastSnapshot?.FromEngineClock,
-            ["bgmMuted"] = media.Bgm.BgmMutedInGame,
-            ["connected"] = service.Link.Connected,
-            ["peerProtocolVersion"] = service.Link.PeerProtocolVersion,
-            ["hostVersion"] = service.Link.HostVersion,
-            ["dictionaryCount"] = service.Link.DictionaryCount,
-            ["backend"] = service.Backend.Name,
-            ["offlineMode"] = config.OfflineMode,
-            ["offlineEngine"] = offline?.EngineVersion?.Short,
-            ["offlineDictionaries"] = offline?.Store.Manifest.Dictionaries.Count,
-            ["offlineSyncedAt"] = offline?.Store.Manifest.SyncedAt?.ToString("O"),
-            ["offlineWarnings"] = offline is { } off ? off.Warnings().Count : 0,
-            ["webViewEnabled"] = config.UseWebViewPopup,
-            ["webViewActive"] = webView.Active,
-            ["webViewRuntime"] = webView.RuntimeAvailable,
-            ["webViewVersion"] = webView.LoadedVersion,
-            ["webViewBundleSource"] = webView.Bundles.ActiveSource,
-            ["webViewSmokeTestPassed"] = webView.SmokeTestPassed,
-            ["webViewUsedFallbackSelector"] = webView.UsedFallbackSelector,
-            ["webViewError"] = webView.LastError,
-            ["linkError"] = service.Link.Error is null ? null : "See relay events below",
-            ["relayPort"] = config.RelayPort,
-            ["audioApiPort"] = config.ApiPort,
-            ["audioSources"] = "Resolved from sharing Chrome host on each uncached request",
-            ["audioError"] = audio.LastError is null ? null : "See audio events below",
-            ["volume"] = config.AudioVolume,
-            ["tokenizedHover"] = config.TokenizedHover,
-            ["scanModifier"] = config.ScanModifier.ToString(),
-            ["nativeHover"] = config.NativeTextHover,
-            ["nativeRegionCount"] = nativeHover.RegionCount,
-            ["nativeChatHover"] = config.NativeChatHover,
-            ["nativeSpeechBubbleHover"] = config.NativeSpeechBubbleHover,
-            ["captureChat"] = config.CaptureChat,
-            ["lastHoveredAddon"] = nativeHover.LastHoveredAddon,
-            ["publishEnabled"] = config.PublishEnabled,
-            ["publishPort"] = config.PublishPort,
-            ["publishClients"] = publisher.ClientCount,
-            ["talkVisible"] = capture.TalkVisible,
-            ["floatingSubtitleVisible"] = nativeHover.SubtitleVisible,
-            ["battleTalkVisible"] = capture.BattleTalkVisible,
-            ["cutsceneDrawingEnabled"] = DalamudServices.PluginInterface.UiBuilder.DisableCutsceneUiHide,
-            ["lastCapturedSource"] = capture.Current?.Source.ToString(),
-            ["lastCapturedCharacterCount"] = capture.Current?.Text.Length ?? 0,
-        };
+        var context = DiagnosticReport.BuildContext(
+            config,
+            service,
+            offline,
+            audio,
+            capture,
+            nativeHover,
+            publisher,
+            popups,
+            webView,
+            media,
+            stats,
+            msqResolver,
+            gamepad,
+            freezeFrame);
         return DiagnosticLog.Export(System.IO.Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "logs"), context);
     }
 }

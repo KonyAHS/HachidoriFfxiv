@@ -149,10 +149,13 @@ Check(HachidoriPayloads.Audio(JsonNode.Parse("""{"audioMedia":[{"term":"differen
 var logDirectory = Path.Combine(Path.GetTempPath(), "hachidori-ffxiv-checks-" + Guid.NewGuid().ToString("N"));
 try
 {
-    DiagnosticLog.Write("test", "source failed https://user:secret@example.com/audio?key=secret");
+    PerfTelemetry.Reset();
+    DiagnosticLog.Write("test", "source failed https://user:secret@example.com/audio?key=secret Bearer topsecret123456 api_key=myapikey999 sk-live1234567890abcdef");
     var logPath = DiagnosticLog.Export(logDirectory, new JsonObject { ["connected"] = true });
     var exported = File.ReadAllText(logPath);
-    Check(!exported.Contains("secret") && JsonNode.Parse(exported)!["events"]!.AsArray().Any(e => (e is JsonObject o ? o["msg"]?.GetValue<string>() : e?.ToString())?.Contains("<url>") == true), "debug log export redacts source URLs and credentials");
+    Check(!exported.Contains("secret") && !exported.Contains("topsecret123456") && !exported.Contains("myapikey999") && !exported.Contains("sk-live1234567890abcdef")
+        && JsonNode.Parse(exported)!["events"]!.AsArray().Any(e => (e is JsonObject o ? o["msg"]?.GetValue<string>() : e?.ToString())?.Contains("<url>") == true),
+        "debug log export redacts source URLs, credentials, bearer tokens, and API keys");
 
     var forwarded = new List<string>();
     DiagnosticLog.Forward = (_, m) => forwarded.Add(m);
@@ -163,24 +166,55 @@ try
     DiagnosticLog.Write("test", "segment ok", DiagLevel.Debug, "op-1", 12.5);
     for (var i = 0; i < 12; i++)
     {
-        try { throw new InvalidOperationException("boom " + i); }
+        try { throw new InvalidOperationException("boom " + i, new IOException("inner disk err")); }
         catch (Exception ex) { DiagnosticLog.Fault("test", ex, "Repeated failure"); }
     }
-    for (var i = 0; i < 600; i++) DiagnosticLog.Write("noise", "tick", DiagLevel.Debug);
+    PerfTelemetry.RecordDrawFrame(1.2, 0.2, 0.1, 0.3, 0.1, 0.3, 0.2, 0, 0, 0);
+    PerfTelemetry.RecordDrawFrame(9.5, 1.0, 0.5, 4.0, 0.2, 1.8, 2.0, 1, 0, 1);
+    PerfTelemetry.RecordUpdate("nativeHover.update", 0.4);
+    PerfTelemetry.RecordUpdate("nativeHover.update", 6.2, 0, 0, 1);
+    PerfTelemetry.RecordOp("lookup.term", 4.5, ok: true);
+    PerfTelemetry.RecordOp("lookup.term", 18.0, ok: true);
+    PerfTelemetry.RecordOp("media.clip_encode", 120.5, ok: true, bytes: 65536);
+    PerfTelemetry.RecordOp("media.clip_encode", 45.0, ok: false);
+    PerfTelemetry.Increment("media.clips.encoded", 3);
+
+    for (var i = 0; i < DiagnosticLog.RingCapacity + 100; i++) DiagnosticLog.Write("noise", "tick", DiagLevel.Debug);
     var session = DiagnosticLog.SessionFile!;
     DiagnosticLog.StopSession();
     DiagnosticLog.Forward = null;
     var sessionLines = File.ReadAllLines(session);
     var structured = JsonNode.Parse(File.ReadAllText(DiagnosticLog.Export(logDirectory, new JsonObject())))!;
+    Check(structured["schemaVersion"]?.GetValue<int>() == 2, "debug log export declares schemaVersion 2");
     Check(sessionLines[0].Contains("test+abc.dirty") && sessionLines.Any(l => l.Contains("\"op\":\"op-1\"") && l.Contains("\"ms\":12.5")),
         "session log starts with the build stamp and keeps op ids and durations");
     Check(structured["milestones"]!.AsArray().Any(e => e!["msg"]!.ToString() == "hooks installed")
         && !structured["events"]!.AsArray().Any(e => e!["msg"]!.ToString() == "hooks installed"),
         "startup milestones survive after the event ring evicts them");
+    Check(structured["warningsAndErrors"]!.AsArray().Any(e => e!["msg"]!.ToString().Contains("Offline sync failed")),
+        "dedicated warningsAndErrors ring preserves warnings after debug noise evicts them from events");
+    Check(structured["eventSummary"]!["evictedFromRing"]!.GetValue<long>() >= 100
+        && structured["eventSummary"]!["byLevel"]!["warn"]!.GetValue<long>() >= 2
+        && structured["sessionLogFiles"]!.AsArray().Count >= 1,
+        "eventSummary and sessionLogFiles report ring eviction counts and rotating files on disk");
     Check(forwarded.Count(m => m.Contains("Offline sync failed")) == 1, "failure wording is forwarded to the host log once per cooldown");
     var caught = structured["caughtExceptions"]!.AsArray().Single(c => c!["context"]!.ToString() == "Repeated failure")!;
-    Check(caught["count"]!.GetValue<int>() == 12 && sessionLines.Count(l => l.Contains("Repeated failure")) == 2,
-        "repeated exceptions are fingerprinted, counted, and logged at 1 and 10");
+    Check(caught["count"]!.GetValue<int>() == 12 && sessionLines.Count(l => l.Contains("Repeated failure")) == 2
+        && caught["stack"]!.AsArray().Count >= 1 && caught["inner"]!["type"]!.ToString().Contains("IOException")
+        && !string.IsNullOrEmpty(caught["firstUtc"]?.ToString()),
+        "repeated exceptions record stack frames, timestamps, inner exception, and log at 1 and 10");
+    var perf = structured["performance"]!;
+    Check(perf["frames"]!["draw"]!["count"]!.GetValue<long>() == 2
+        && perf["frames"]!["draw"]!["over8ms"]!.GetValue<long>() == 1
+        && perf["frames"]!["slowFrames"]!.AsArray().Count == 2
+        && perf["frames"]!["gcDuringDraw"]!["gen2Frames"]!.GetValue<long>() == 1
+        && perf["operations"]!["media.clip_encode"]!["errors"]!.GetValue<long>() == 1
+        && perf["operations"]!["media.clip_encode"]!["totalBytes"]!.GetValue<long>() == 65536
+        && perf["counters"]!["media.clips.encoded"]!.GetValue<long>() == 3
+        && perf["runtime"]!["gc"]!["managedHeapMb"]!.GetValue<double>() > 0
+        && perf["runtime"]!["threadPool"]!["processorCount"] is null
+        && perf["runtime"]!["hardware"]!["processorCount"]!.GetValue<int>() >= 1,
+        "performance telemetry exports frame timings, slow-frame hitches, GC correlation, op latencies, counters, and runtime health");
 }
 finally { Directory.Delete(logDirectory, recursive: true); }
 

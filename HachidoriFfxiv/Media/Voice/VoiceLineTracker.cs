@@ -124,6 +124,7 @@ public sealed unsafe class VoiceLineTracker : IDisposable
     public bool LoadHookActive => loadSoundFileHook is not null;
     public bool PlayHookActive => playSpecificSoundHook is not null;
     public bool PoolAvailable => poolAvailable;
+    public int KnownVoiceCount => knownVoiceLines.Count;
 
     /// <summary>Human-readable summary of which voice detection tier is active.</summary>
     public string DetectionModeSummary =>

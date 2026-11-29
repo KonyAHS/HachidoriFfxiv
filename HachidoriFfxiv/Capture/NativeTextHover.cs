@@ -110,6 +110,8 @@ public sealed unsafe class NativeTextHover : IDisposable
 
     public string? LastError { get; private set; }
     public int RegionCount => regions.Length;
+    public int LayoutCacheCount => cache.Count;
+    public int ChatScrollStateCount => chatScroll.Count;
     public bool SubtitleVisible { get; private set; }
     public string LastHoveredAddon { get; private set; } = string.Empty;
     public string FocusedAddonName { get; private set; } = string.Empty;
@@ -143,129 +145,148 @@ public sealed unsafe class NativeTextHover : IDisposable
 
     private void Update(IFramework framework)
     {
-        if (pendingFreezeCallback is { } freezeCb)
+        var started = DiagnosticLog.Now();
+        var g0 = GC.CollectionCount(0);
+        var g1 = GC.CollectionCount(1);
+        var g2 = GC.CollectionCount(2);
+        try
         {
-            pendingFreezeCallback = null;
+            if (pendingFreezeCallback is { } freezeCb)
+            {
+                pendingFreezeCallback = null;
+                try
+                {
+                    var fStart = DiagnosticLog.Now();
+                    var snap = CaptureAllVisibleSnapshot();
+                    PerfTelemetry.RecordOp("freeze.snapshot", PerfTelemetry.ElapsedMs(fStart), ok: true);
+                    freezeCb(snap);
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticLog.Write("freeze-frame", $"Snapshot capture failed: {ex.Message}");
+                    freezeCb([]);
+                }
+            }
+
+            if (!config.NativeTextHover)
+            {
+                SubtitleVisible = false;
+                regions = [];
+                cache.Clear();
+                return;
+            }
+            var next = frameRegions;
+            var visited = frameVisited;
+            var seen = frameSeen;
+            next.Clear();
+            visited.Clear();
+            seen.Clear();
             try
             {
-                freezeCb(CaptureAllVisibleSnapshot());
+                // TalkSubtitle has no interactive backdrop. The native collision hit may
+                // belong to a different addon underneath it, so inspect it independently.
+                var subtitle = DalamudServices.GameGui.GetAddonByName("TalkSubtitle");
+                var subtitleVisible = config.CaptureTalk && !subtitle.IsNull && subtitle.IsVisible;
+                if (subtitleVisible != SubtitleVisible)
+                    DiagnosticLog.Write("capture", $"Floating subtitle visible={subtitleVisible}");
+                SubtitleVisible = subtitleVisible;
+                if (subtitleVisible) ReadAddon((AtkUnitBase*)subtitle.Address, "TalkSubtitle", next, visited, seen, ignoreMouse: ControllerScan);
+                var stage = AtkStage.Instance();
+                var hovered = stage == null || stage->AtkCollisionManager == null ? null : stage->AtkCollisionManager->IntersectingAddon;
+                // Collision selection limits us to the topmost native addon when available.
+                if (ControllerScan)
+                {
+                    FocusedAddonName = string.Empty;
+                    if (stage != null && stage->RaptureAtkUnitManager != null)
+                    {
+                        var focusedAddon = stage->RaptureAtkUnitManager->FocusedAddon;
+                        if (focusedAddon != null && focusedAddon->IsVisible)
+                            FocusedAddonName = focusedAddon->NameString;
+                    }
+                    foreach (var name in DialogueAddons)
+                    {
+                        if (!Allowed(name)) continue;
+                        var addon = DalamudServices.GameGui.GetAddonByName(name);
+                        if (!addon.IsNull && addon.IsVisible) ReadAddon((AtkUnitBase*)addon.Address, name, next, visited, seen, ignoreMouse: true);
+                    }
+                    if (next.Count == 0 && stage != null && stage->RaptureAtkUnitManager != null)
+                    {
+                        // Scan all visible allowed UI addons plus the active chat panel so the user
+                        // can navigate any open window (Quest Accept, Journal, tooltips, ToDoList, Chat).
+                        ref var all = ref stage->RaptureAtkUnitManager->AllLoadedUnitsList;
+                        for (var i = (int)all.Count - 1; i >= 0; i--)
+                        {
+                            var unit = all.Entries[i].Value;
+                            if (unit == null || !unit->IsVisible) continue;
+                            var name = unit->NameString;
+                            if (string.IsNullOrEmpty(name) || IsChat(name) || name == "TalkSubtitle" || !Allowed(name)) continue;
+                            ReadAddon(unit, name, next, visited, seen, ignoreMouse: true);
+                        }
+                        ReadChat(null, next, visited, seen, ignoreMouse: true);
+                    }
+                }
+                else if (hovered != null && hovered->IsVisible)
+                {
+                    var name = hovered->NameString;
+                    LastHoveredAddon = name;
+                    // The ChatLog window and its text panels are separate addons, and the
+                    // collision hit can be the window, which has no chat text of its own.
+                    if (IsChat(name)) ReadChat(hovered, next, visited, seen, ignoreMouse: false);
+                    else if (Allowed(name) && name != "TalkSubtitle") ReadAddon(hovered, name, next, visited, seen, ignoreMouse: false);
+                    ReadSpeechBubbles(hovered->DepthLayer, name, next, visited, seen, ignoreMouse: false);
+                }
+                else
+                {
+                    LastHoveredAddon = string.Empty;
+                    foreach (var name in DialogueAddons)
+                    {
+                        if (!Allowed(name)) continue;
+                        var addon = DalamudServices.GameGui.GetAddonByName(name);
+                        if (!addon.IsNull && addon.IsVisible) ReadAddon((AtkUnitBase*)addon.Address, name, next, visited, seen, ignoreMouse: false);
+                    }
+                    ReadSpeechBubbles(hoveredDepthLayer: null, hoveredName: null, next, visited, seen, ignoreMouse: false);
+                    ReadChat(null, next, visited, seen, ignoreMouse: false);
+                }
+                if (next.Count > 1)
+                {
+                    next.Sort(static (a, b) =>
+                    {
+                        var areaA = (a.Max.X - a.Min.X) * (a.Max.Y - a.Min.Y);
+                        var areaB = (b.Max.X - b.Min.X) * (b.Max.Y - b.Min.Y);
+                        return areaA.CompareTo(areaB);
+                    });
+                }
+                regions = next.Count == 0 ? [] : next.ToArray();
+                HasControllerScanSnapshot = ControllerScan;
+                if (cache.Count > 0)
+                {
+                    staleKeys.Clear();
+                    foreach (var key in cache.Keys)
+                        if (!seen.Contains(key)) staleKeys.Add(key);
+                    foreach (var key in staleKeys) cache.Remove(key);
+                }
+                LastError = null;
             }
             catch (Exception ex)
             {
-                DiagnosticLog.Write("freeze-frame", $"Snapshot capture failed: {ex.Message}");
-                freezeCb([]);
+                regions = [];
+                cache.Clear();
+                LastError = ex.Message;
+                if ((DateTime.UtcNow - lastError).TotalSeconds > 10)
+                {
+                    lastError = DateTime.UtcNow;
+                    DiagnosticLog.Fault("native-hover", ex, "Native text hover skipped a frame");
+                }
             }
         }
-
-        if (!config.NativeTextHover)
+        finally
         {
-            SubtitleVisible = false;
-            regions = [];
-            cache.Clear();
-            return;
-        }
-        var next = frameRegions;
-        var visited = frameVisited;
-        var seen = frameSeen;
-        next.Clear();
-        visited.Clear();
-        seen.Clear();
-        try
-        {
-            // TalkSubtitle has no interactive backdrop. The native collision hit may
-            // belong to a different addon underneath it, so inspect it independently.
-            var subtitle = DalamudServices.GameGui.GetAddonByName("TalkSubtitle");
-            var subtitleVisible = config.CaptureTalk && !subtitle.IsNull && subtitle.IsVisible;
-            if (subtitleVisible != SubtitleVisible)
-                DiagnosticLog.Write("capture", $"Floating subtitle visible={subtitleVisible}");
-            SubtitleVisible = subtitleVisible;
-            if (subtitleVisible) ReadAddon((AtkUnitBase*)subtitle.Address, "TalkSubtitle", next, visited, seen, ignoreMouse: ControllerScan);
-            var stage = AtkStage.Instance();
-            var hovered = stage == null || stage->AtkCollisionManager == null ? null : stage->AtkCollisionManager->IntersectingAddon;
-            // Collision selection limits us to the topmost native addon when available.
-            if (ControllerScan)
-            {
-                FocusedAddonName = string.Empty;
-                if (stage != null && stage->RaptureAtkUnitManager != null)
-                {
-                    var focusedAddon = stage->RaptureAtkUnitManager->FocusedAddon;
-                    if (focusedAddon != null && focusedAddon->IsVisible)
-                        FocusedAddonName = focusedAddon->NameString;
-                }
-                foreach (var name in DialogueAddons)
-                {
-                    if (!Allowed(name)) continue;
-                    var addon = DalamudServices.GameGui.GetAddonByName(name);
-                    if (!addon.IsNull && addon.IsVisible) ReadAddon((AtkUnitBase*)addon.Address, name, next, visited, seen, ignoreMouse: true);
-                }
-                if (next.Count == 0 && stage != null && stage->RaptureAtkUnitManager != null)
-                {
-                    // Scan all visible allowed UI addons plus the active chat panel so the user
-                    // can navigate any open window (Quest Accept, Journal, tooltips, ToDoList, Chat).
-                    ref var all = ref stage->RaptureAtkUnitManager->AllLoadedUnitsList;
-                    for (var i = (int)all.Count - 1; i >= 0; i--)
-                    {
-                        var unit = all.Entries[i].Value;
-                        if (unit == null || !unit->IsVisible) continue;
-                        var name = unit->NameString;
-                        if (string.IsNullOrEmpty(name) || IsChat(name) || name == "TalkSubtitle" || !Allowed(name)) continue;
-                        ReadAddon(unit, name, next, visited, seen, ignoreMouse: true);
-                    }
-                    ReadChat(null, next, visited, seen, ignoreMouse: true);
-                }
-            }
-            else if (hovered != null && hovered->IsVisible)
-            {
-                var name = hovered->NameString;
-                LastHoveredAddon = name;
-                // The ChatLog window and its text panels are separate addons, and the
-                // collision hit can be the window, which has no chat text of its own.
-                if (IsChat(name)) ReadChat(hovered, next, visited, seen, ignoreMouse: false);
-                else if (Allowed(name) && name != "TalkSubtitle") ReadAddon(hovered, name, next, visited, seen, ignoreMouse: false);
-                ReadSpeechBubbles(hovered->DepthLayer, name, next, visited, seen, ignoreMouse: false);
-            }
-            else
-            {
-                LastHoveredAddon = string.Empty;
-                foreach (var name in DialogueAddons)
-                {
-                    if (!Allowed(name)) continue;
-                    var addon = DalamudServices.GameGui.GetAddonByName(name);
-                    if (!addon.IsNull && addon.IsVisible) ReadAddon((AtkUnitBase*)addon.Address, name, next, visited, seen, ignoreMouse: false);
-                }
-                ReadSpeechBubbles(hoveredDepthLayer: null, hoveredName: null, next, visited, seen, ignoreMouse: false);
-                ReadChat(null, next, visited, seen, ignoreMouse: false);
-            }
-            if (next.Count > 1)
-            {
-                next.Sort(static (a, b) =>
-                {
-                    var areaA = (a.Max.X - a.Min.X) * (a.Max.Y - a.Min.Y);
-                    var areaB = (b.Max.X - b.Min.X) * (b.Max.Y - b.Min.Y);
-                    return areaA.CompareTo(areaB);
-                });
-            }
-            regions = next.Count == 0 ? [] : next.ToArray();
-            HasControllerScanSnapshot = ControllerScan;
-            if (cache.Count > 0)
-            {
-                staleKeys.Clear();
-                foreach (var key in cache.Keys)
-                    if (!seen.Contains(key)) staleKeys.Add(key);
-                foreach (var key in staleKeys) cache.Remove(key);
-            }
-            LastError = null;
-        }
-        catch (Exception ex)
-        {
-            regions = [];
-            cache.Clear();
-            LastError = ex.Message;
-            if ((DateTime.UtcNow - lastError).TotalSeconds > 10)
-            {
-                lastError = DateTime.UtcNow;
-                DiagnosticLog.Fault("native-hover", ex, "Native text hover skipped a frame");
-            }
+            PerfTelemetry.RecordUpdate(
+                "nativeHover.update",
+                PerfTelemetry.ElapsedMs(started),
+                GC.CollectionCount(0) - g0,
+                GC.CollectionCount(1) - g1,
+                GC.CollectionCount(2) - g2);
         }
     }
 
