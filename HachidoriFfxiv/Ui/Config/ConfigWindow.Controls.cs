@@ -155,15 +155,15 @@ public sealed partial class ConfigWindow
 
     private void DrawLookupCacheSizeControl() =>
         NumberInt("Lookup cache", () => config.LookupCacheSize, v => { config.LookupCacheSize = v; }, 0, 2048, Defaults.LookupCacheSize,
-            "Max dictionary lookups cached in memory (0 disables).", deferSave: () => Changed(true));
+            "Max dictionary lookups cached in memory (0 disables).", deferSave: ApplyPerformanceChange);
 
     private void DrawSegmentCacheSizeControl() =>
         NumberInt("Word segment cache", () => config.SegmentCacheSize, v => { config.SegmentCacheSize = v; }, 0, 512, Defaults.SegmentCacheSize,
-            "Max tokenized sentences cached in memory (0 disables).", deferSave: () => Changed(true));
+            "Max tokenized sentences cached in memory (0 disables).", deferSave: ApplyPerformanceChange);
 
     private void DrawAudioCacheSizeControl() =>
         NumberInt("Pronunciation audio cache", () => config.AudioCacheSize, v => { config.AudioCacheSize = v; }, 0, 256, Defaults.AudioCacheSize,
-            "Max fetched word pronunciations kept in RAM (0 disables).", deferSave: () => Changed(true));
+            "Max fetched word pronunciations kept in RAM (0 disables).", deferSave: ApplyPerformanceChange);
 
     private void DrawCacheLineScreenshotsControl()
     {

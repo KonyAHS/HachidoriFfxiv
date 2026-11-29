@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -158,6 +159,33 @@ public static class NameKana
         return list.OrderByDescending(r => r.Item1.Length).ToList();
     }
 
+    private sealed class CompiledReplacements
+    {
+        public required Regex Regex { get; init; }
+        public required Dictionary<string, string> Map { get; init; }
+        public required bool AllAscii { get; init; }
+    }
+
+    private static readonly ConditionalWeakTable<IReadOnlyList<(string Latin, string Kana)>, CompiledReplacements> CompiledCache = new();
+
+    private static CompiledReplacements GetCompiled(IReadOnlyList<(string Latin, string Kana)> replacements) =>
+        CompiledCache.GetValue(replacements, static list =>
+        {
+            var pattern = string.Join('|', list.Select(r => Regex.Escape(r.Latin)));
+            var regex = new Regex($@"(?<![A-Za-z'\-])(?:{pattern})(?![A-Za-z'\-])",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+            var map = new Dictionary<string, string>(list.Count, StringComparer.OrdinalIgnoreCase);
+            var allAscii = true;
+            for (var i = 0; i < list.Count; i++)
+            {
+                var (latin, kana) = list[i];
+                map.TryAdd(latin, kana);
+                if (allAscii && (latin.Length == 0 || latin[0] > 0x7F))
+                    allAscii = false;
+            }
+            return new CompiledReplacements { Regex = regex, Map = map, AllAscii = allAscii };
+        });
+
     /// <summary>
     /// Replaces whole-word occurrences of the name, mapping <paramref name="offset"/> (a UTF-16
     /// index into <paramref name="text"/>) to the same place in the result.
@@ -166,26 +194,42 @@ public static class NameKana
     {
         if (replacements.Count == 0 || text.Length == 0)
             return text;
-        var pattern = string.Join('|', replacements.Select(r => Regex.Escape(r.Latin)));
-        var regex = new Regex($@"(?<![A-Za-z'\-])(?:{pattern})(?![A-Za-z'\-])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        var map = replacements.GroupBy(r => r.Latin, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Kana, StringComparer.OrdinalIgnoreCase);
-        var output = new StringBuilder();
+        var compiled = GetCompiled(replacements);
+        if (compiled.AllAscii)
+        {
+            var hasAscii = false;
+            for (var i = 0; i < text.Length; i++)
+            {
+                if (text[i] <= 0x7F && char.IsAsciiLetter(text[i]))
+                {
+                    hasAscii = true;
+                    break;
+                }
+            }
+            if (!hasAscii)
+                return text;
+        }
+
+        var match = compiled.Regex.Match(text);
+        if (!match.Success)
+            return text;
+
+        var output = new StringBuilder(text.Length + 16);
         var last = 0;
         var mapped = offset;
-        foreach (Match match in regex.Matches(text))
+        while (match.Success)
         {
             output.Append(text, last, match.Index - last);
-            var kana = map[match.Value];
+            var kana = compiled.Map[match.Value];
             if (offset >= match.Index + match.Length)
                 mapped += kana.Length - match.Length;
             else if (offset >= match.Index)
                 mapped = output.Length; // inside the name: point at its start
             output.Append(kana);
             last = match.Index + match.Length;
+            match = match.NextMatch();
         }
 
-        if (last == 0)
-            return text;
         output.Append(text, last, text.Length - last);
         offset = mapped;
         return output.ToString();

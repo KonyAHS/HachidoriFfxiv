@@ -203,6 +203,13 @@ Check(blocks.All(b => !b.ScanText.Contains("source credit")), "attribution hides
 Check(GlossaryBuilder.Build(glossary, 0, true).Any(b => b.ScanText.Contains("source credit")), "attribution renders when enabled");
 var ruby = Japanese.DistributeFurigana("分かる", "わかる");
 Check(ruby.Count == 2 && ruby[0].Reading == "わ" && ruby[1].Reading == "", "furigana stays above kanji");
+var rubyBacktrack = Japanese.DistributeFurigana("売り切る", "うりきる");
+var rubyKatakana = Japanese.DistributeFurigana("見カタ", "みかた");
+var rubyPure = Japanese.DistributeFurigana("冒険者", "ぼうけんしゃ");
+Check(rubyBacktrack.Count == 4 && rubyBacktrack[0].Reading == "う" && rubyBacktrack[1].Reading == "" && rubyBacktrack[2].Reading == "き" && rubyBacktrack[3].Reading == ""
+      && rubyKatakana.Count == 2 && rubyKatakana[0].Reading == "み" && rubyKatakana[1].Reading == ""
+      && rubyPure.Count == 1 && rubyPure[0].Reading == "ぼうけんしゃ",
+    "furigana distribution handles multi-anchor, katakana, and pure-kanji headwords");
 var nameOffset = 12;
 var named = NameKana.Apply("ありがとう、Rony Tamino。Ronyさん", NameKana.Replacements("Rony Tamino", null), ref nameOffset);
 Check(named == "ありがとう、ロニー・タミノ。ロニーさん" && nameOffset == 6, "player name replacement keeps the match offset on the name");

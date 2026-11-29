@@ -68,6 +68,14 @@ public sealed unsafe class TextCapture : IDisposable
 
     public void AddManual(string text) => Add(LineSource.Manual, string.Empty, text);
 
+    /// <summary>Immediately shrinks captured line history down to <see cref="Configuration.HistorySize"/>.</summary>
+    public void TrimHistory()
+    {
+        var limit = Math.Max(1, config.HistorySize);
+        if (history.Count > limit)
+            history.RemoveRange(0, history.Count - limit);
+    }
+
     private void OnUpdate(IFramework framework)
     {
         TalkVisible = false;

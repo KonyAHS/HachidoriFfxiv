@@ -372,16 +372,16 @@ public sealed class MediaMiner : IDisposable
             else
             {
                 const int outputRate = 48000;
-                var (_, _, _, totalSamples) = AudioClips.PrepareTtsForOst(samples, rate, outputRate);
+                var prepared = AudioClips.PrepareTtsForOst(samples, rate, outputRate);
                 var ostStartSeconds = Math.Max(0.0, bgmSnapshot.ElapsedSeconds - AudioClips.OstPreRollSeconds);
-                var ostSlice = await Task.Run(() => Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, totalSamples, outputRate)).ConfigureAwait(false);
+                var ostSlice = await Task.Run(() => Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, prepared.TotalSamples, outputRate)).ConfigureAwait(false);
                 if (ostSlice is null)
                 {
                     DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: failed to extract slice from {bgmSnapshot.FilePath} @ {ostStartSeconds:0.0}s.");
                 }
                 else
                 {
-                    var (mixed, mixedOst) = AudioClips.MixTtsWithOst(samples, rate, ostSlice, config.TtsOstVolume, outputRate);
+                    var (mixed, mixedOst) = AudioClips.MixPreparedTtsWithOst(samples, rate, prepared, ostSlice, config.TtsOstVolume, outputRate);
                     if (mixedOst)
                     {
                         DiagnosticLog.Write("ost", $"Mixed {bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s ({(bgmSnapshot.FromEngineClock ? "engine" : "wall")} clock) into TTS ({mixed.Length / (double)outputRate:0.0}s).");
@@ -655,6 +655,7 @@ public sealed class MediaMiner : IDisposable
 
     // Bounded background encode pool; effective concurrency respects config.MaxConcurrentEncodes.
     private readonly object encodeGate = new();
+    private readonly Queue<TaskCompletionSource> encodeWaiters = new();
     private int activeEncodes;
 
     public (int Clips, long ClipBytes) ClipCacheStats()
@@ -684,8 +685,10 @@ public sealed class MediaMiner : IDisposable
     /// <summary>Enforces updated cache caps from <see cref="Configuration"/> immediately.</summary>
     public void ApplyPerformanceSettings()
     {
+        capture.TrimHistory();
         Timeline.TrimMediaCaches();
-        var cap = Math.Clamp(config.MaxCachedClips, 0, 40);
+        Frames.ApplyPerformanceSettings();
+        var cap = config.CaptureGif ? Math.Clamp(config.MaxCachedClips, 0, 40) : 0;
         lock (clips)
         {
             while (clips.Count > cap)
@@ -695,6 +698,7 @@ public sealed class MediaMiner : IDisposable
                 CancelClip(evicted);
             }
         }
+        WakeEncodeWaiters();
     }
 
     /// <summary>
@@ -715,9 +719,10 @@ public sealed class MediaMiner : IDisposable
             entry = new CachedClipEntry
             {
                 Start = start,
+                RawFrames = frames,
                 Cancel = cts,
-                Encoded = Task.Run(() => EncodeClipAsync(frames, cts.Token)),
             };
+            entry.Encoded = Task.Run(() => EncodeClipAsync(entry, frames, cts.Token));
         }
         else
         {
@@ -730,6 +735,29 @@ public sealed class MediaMiner : IDisposable
 
         lock (clips)
         {
+            // In eager mode (High preset), cap concurrent raw uncompressed clip frames waiting for FFmpeg
+            // so rapid-fire cutscenes cannot snowball LOH memory while encodes are backlogged.
+            if (config.EagerEncodeClips)
+            {
+                var maxQueuedRaw = Math.Max(3, Math.Clamp(config.MaxConcurrentEncodes, 1, 4) + 2);
+                var queuedRaw = 0;
+                for (var node = clips.Last; node is not null;)
+                {
+                    var prev = node.Previous;
+                    if (node.Value.RawFrames is not null)
+                    {
+                        queuedRaw++;
+                        if (queuedRaw >= maxQueuedRaw)
+                        {
+                            // Cancel the oldest still-unencoded eager clip so its ~120 MB raw frames free immediately.
+                            CancelClip(node.Value);
+                            clips.Remove(node);
+                        }
+                    }
+                    node = prev;
+                }
+            }
+
             clips.AddLast(entry);
             while (clips.Count > cap)
             {
@@ -752,30 +780,69 @@ public sealed class MediaMiner : IDisposable
             cts.Dispose();
     }
 
-    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(List<GifFrame> frames, CancellationToken ct)
+    private void WakeEncodeWaiters()
     {
-        while (true)
+        var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+        lock (encodeGate)
         {
-            ct.ThrowIfCancellationRequested();
-            var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+            while (activeEncodes < limit && encodeWaiters.Count > 0)
+            {
+                var waiter = encodeWaiters.Dequeue();
+                if (waiter.TrySetResult())
+                    activeEncodes++;
+            }
+        }
+    }
+
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(CachedClipEntry entry, List<GifFrame> frames, CancellationToken ct)
+    {
+        try
+        {
+            TaskCompletionSource? waiter = null;
             lock (encodeGate)
             {
+                ct.ThrowIfCancellationRequested();
+                var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
                 if (activeEncodes < limit)
                 {
                     activeEncodes++;
-                    break;
+                }
+                else
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    encodeWaiters.Enqueue(waiter);
                 }
             }
-            await Task.Delay(50, ct).ConfigureAwait(false);
-        }
-        try
-        {
-            return await EncodeAsync(frames, ct).ConfigureAwait(false);
+
+            if (waiter is not null)
+            {
+                using var reg = ct.Register(static s => ((TaskCompletionSource)s!).TrySetCanceled(), waiter);
+                await waiter.Task.ConfigureAwait(false);
+            }
+
+            try
+            {
+                return await EncodeAsync(frames, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (encodeGate)
+                {
+                    activeEncodes = Math.Max(0, activeEncodes - 1);
+                    var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+                    while (activeEncodes < limit && encodeWaiters.Count > 0)
+                    {
+                        var next = encodeWaiters.Dequeue();
+                        if (next.TrySetResult())
+                            activeEncodes++;
+                    }
+                }
+            }
         }
         finally
         {
-            lock (encodeGate)
-                activeEncodes = Math.Max(0, activeEncodes - 1);
+            // Release raw uncompressed frames immediately once encoded, failed, or canceled.
+            entry.RawFrames = null;
         }
     }
 
@@ -822,9 +889,7 @@ public sealed class MediaMiner : IDisposable
                     {
                         var cts = new CancellationTokenSource();
                         entry.Cancel = cts;
-                        entry.Encoded = Task.Run(() => EncodeClipAsync(raw, cts.Token));
-                        // Release raw uncompressed frames once the encode completes.
-                        _ = entry.Encoded.ContinueWith(_ => entry.RawFrames = null, TaskScheduler.Default);
+                        entry.Encoded = Task.Run(() => EncodeClipAsync(entry, raw, cts.Token));
                     }
                     encoded = entry.Encoded;
                 }

@@ -18,12 +18,9 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
 
     private readonly Configuration config;
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(15) };
-    private readonly ConcurrentDictionary<string, Task<LookupReply>> cache = new();
-    private readonly ConcurrentQueue<string> cacheOrder = new();
-    private readonly ConcurrentDictionary<string, Task<byte[]?>> audioCache = new();
-    private readonly ConcurrentQueue<string> audioCacheOrder = new();
-    private readonly ConcurrentDictionary<string, Task<IReadOnlyList<WordSpan>>> segmentCache = new();
-    private readonly ConcurrentQueue<string> segmentCacheOrder = new();
+    private readonly LruCache<string, Task<LookupReply>> cache = new(StringComparer.Ordinal);
+    private readonly LruCache<string, Task<byte[]?>> audioCache = new(StringComparer.Ordinal);
+    private readonly LruCache<string, Task<IReadOnlyList<WordSpan>>> segmentCache = new(StringComparer.Ordinal);
     private readonly LiveBackend live;
     private IOfflineDictionaryBackend? local;
     private IOfflineAnkiMiner? offlineAnki;
@@ -32,6 +29,99 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
     public int LookupCacheCount => cache.Count;
     public int SegmentCacheCount => segmentCache.Count;
     public int AudioCacheCount => audioCache.Count;
+
+    /// <summary>Thread-safe O(1) bounded LRU cache used for lookup, segment, and pronunciation caches.</summary>
+    private sealed class LruCache<TKey, TValue>(IEqualityComparer<TKey> comparer) where TKey : notnull
+    {
+        private readonly object gate = new();
+        private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> map = new(comparer);
+        private readonly LinkedList<(TKey Key, TValue Value)> order = new();
+
+        public int Count
+        {
+            get { lock (gate) return map.Count; }
+        }
+
+        public bool TryGet(TKey key, out TValue value, Func<TValue, bool> isValid)
+        {
+            lock (gate)
+            {
+                if (map.TryGetValue(key, out var node))
+                {
+                    if (isValid(node.Value.Value))
+                    {
+                        if (node != order.First)
+                        {
+                            order.Remove(node);
+                            order.AddFirst(node);
+                        }
+                        value = node.Value.Value;
+                        return true;
+                    }
+                    order.Remove(node);
+                    map.Remove(key);
+                }
+                value = default!;
+                return false;
+            }
+        }
+
+        public void Set(TKey key, TValue value, int limit)
+        {
+            if (limit <= 0)
+                return;
+            lock (gate)
+            {
+                if (map.TryGetValue(key, out var existing))
+                {
+                    existing.Value = (key, value);
+                    if (existing != order.First)
+                    {
+                        order.Remove(existing);
+                        order.AddFirst(existing);
+                    }
+                }
+                else
+                {
+                    var node = order.AddFirst((key, value));
+                    map[key] = node;
+                }
+                while (map.Count > limit && order.Last is { } tail)
+                {
+                    order.RemoveLast();
+                    map.Remove(tail.Value.Key);
+                }
+            }
+        }
+
+        public void Trim(int limit)
+        {
+            var cap = Math.Max(0, limit);
+            lock (gate)
+            {
+                if (cap == 0)
+                {
+                    map.Clear();
+                    order.Clear();
+                    return;
+                }
+                while (map.Count > cap && order.Last is { } tail)
+                {
+                    order.RemoveLast();
+                    map.Remove(tail.Value.Key);
+                }
+            }
+        }
+
+        public void Clear()
+        {
+            lock (gate)
+            {
+                map.Clear();
+                order.Clear();
+            }
+        }
+    }
 
     public HachidoriService(Configuration config)
     {
@@ -126,10 +216,15 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         segmentCache.Clear();
         audioCache.Clear();
         offlineAnki?.InvalidateCache();
-        while (cacheOrder.TryDequeue(out _)) { }
-        while (segmentCacheOrder.TryDequeue(out _)) { }
-        while (audioCacheOrder.TryDequeue(out _)) { }
         CacheCleared?.Invoke();
+    }
+
+    /// <summary>Evicts least-recently-used entries down to the current configured cache caps immediately.</summary>
+    public void TrimCaches()
+    {
+        cache.Trim(Math.Clamp(config.LookupCacheSize, 0, 2048));
+        segmentCache.Trim(Math.Clamp(config.SegmentCacheSize, 0, 512));
+        audioCache.Trim(Math.Clamp(config.AudioCacheSize, 0, 256));
     }
 
     // ---------------------------------------------------------------- lookups
@@ -140,13 +235,10 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         if (limit <= 0)
             return SegmentUncachedAsync(text);
         var key = $"{config.ScanLength}|{config.UsePersonalDictionary}|{text}";
-        if (segmentCache.TryGetValue(key, out var task) && !task.IsFaulted && !task.IsCanceled)
+        if (segmentCache.TryGet(key, out var task, static t => !t.IsFaulted && !t.IsCanceled))
             return task;
         var created = SegmentUncachedAsync(text);
-        segmentCache[key] = created;
-        segmentCacheOrder.Enqueue(key);
-        while (segmentCache.Count > limit && segmentCacheOrder.TryDequeue(out var old))
-            segmentCache.TryRemove(old, out _);
+        segmentCache.Set(key, created, limit);
         return created;
     }
 
@@ -250,13 +342,10 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         var limit = Math.Clamp(config.LookupCacheSize, 0, 2048);
         if (limit <= 0)
             return factory();
-        if (cache.TryGetValue(key, out var existing) && !existing.IsFaulted && !existing.IsCanceled)
+        if (cache.TryGet(key, out var existing, static t => !t.IsFaulted && !t.IsCanceled))
             return existing;
         var task = factory();
-        cache[key] = task;
-        cacheOrder.Enqueue(key);
-        while (cache.Count > limit && cacheOrder.TryDequeue(out var old))
-            cache.TryRemove(old, out _);
+        cache.Set(key, task, limit);
         return task;
     }
 
@@ -464,14 +553,10 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         if (limit <= 0)
             return FetchAudioAsync(expression, reading);
         var key = $"{expression}\u0001{reading}";
-        if (audioCache.TryGetValue(key, out var existing) && !existing.IsFaulted && !existing.IsCanceled
-            && !(existing.IsCompletedSuccessfully && existing.Result is null))
+        if (audioCache.TryGet(key, out var existing, static t => !t.IsFaulted && !t.IsCanceled && !(t.IsCompletedSuccessfully && t.Result is null)))
             return existing;
         var task = FetchAudioAsync(expression, reading);
-        audioCache[key] = task;
-        audioCacheOrder.Enqueue(key);
-        while (audioCache.Count > limit && audioCacheOrder.TryDequeue(out var old))
-            audioCache.TryRemove(old, out _);
+        audioCache.Set(key, task, limit);
         return task;
     }
 

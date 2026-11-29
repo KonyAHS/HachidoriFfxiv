@@ -120,13 +120,62 @@ internal static unsafe class GameUiInterop
         return ReadOnlySpan<byte>.Empty;
     }
 
+    /// <summary>Zero-allocation null-terminated UTF-8 name slice for an <see cref="AtkUnitBase"/>.</summary>
+    private static ReadOnlySpan<byte> UnitNameUtf8(AtkUnitBase* unit)
+    {
+        var raw = (ReadOnlySpan<byte>)unit->Name;
+        var nul = raw.IndexOf((byte)0);
+        return nul >= 0 ? raw[..nul] : raw;
+    }
+
+    private static bool TryParseChatPanelIndexUtf8(ReadOnlySpan<byte> name, out int index)
+    {
+        index = -1;
+        ReadOnlySpan<byte> prefix = "ChatLogPanel_"u8;
+        if (!name.StartsWith(prefix))
+            return false;
+        var digits = name[prefix.Length..];
+        if (digits.IsEmpty)
+            return false;
+        var value = 0;
+        for (var i = 0; i < digits.Length; i++)
+        {
+            var d = digits[i] - (byte)'0';
+            if ((uint)d > 9) return false;
+            value = value * 10 + d;
+        }
+        index = value;
+        return true;
+    }
+
+    private static bool IsSpeechBubbleAddonUtf8(ReadOnlySpan<byte> name)
+    {
+        if (name.IsEmpty)
+            return false;
+        return name.SequenceEqual("_MiniTalk"u8)
+               || name.SequenceEqual("MiniTalk"u8)
+               || name.SequenceEqual("_Balloon"u8)
+               || name.SequenceEqual("Balloon"u8)
+               || name.StartsWith("_MiniTalk_"u8)
+               || name.StartsWith("MiniTalk_"u8)
+               || name.StartsWith("_Balloon_"u8)
+               || name.StartsWith("Balloon_"u8);
+    }
+
     /// <summary>
     /// Discovers all loaded, visible <c>ChatLogPanel_*</c> addons dynamically from
     /// <see cref="RaptureAtkUnitManager.AllLoadedUnitsList"/> instead of assuming exactly 0..3.
     /// </summary>
     internal static List<(int PanelIndex, string Name, nint Address)> GetVisibleChatPanels()
     {
-        var panels = new List<(int PanelIndex, string Name, nint Address)>();
+        var panels = new List<(int PanelIndex, string Name, nint Address)>(4);
+        CollectVisibleChatPanels(panels);
+        return panels;
+    }
+
+    internal static void CollectVisibleChatPanels(List<(int PanelIndex, string Name, nint Address)> panels)
+    {
+        panels.Clear();
         var stage = AtkStage.Instance();
         if (stage != null && stage->RaptureAtkUnitManager != null)
         {
@@ -136,15 +185,16 @@ internal static unsafe class GameUiInterop
                 var unit = all.Entries[i].Value;
                 if (unit == null || !unit->IsVisible)
                     continue;
-                var name = unit->NameString;
-                if (GameUiHeuristics.TryParseChatPanelIndex(name, out var idx))
-                    panels.Add((idx, name, (nint)unit));
+                // Check UTF-8 prefix before allocating a managed string (skips 95%+ of addons with 0 allocs).
+                if (TryParseChatPanelIndexUtf8(UnitNameUtf8(unit), out var idx))
+                    panels.Add((idx, unit->NameString, (nint)unit));
             }
 
             if (panels.Count > 0)
             {
-                panels.Sort((a, b) => a.PanelIndex.CompareTo(b.PanelIndex));
-                return panels;
+                if (panels.Count > 1)
+                    panels.Sort(static (a, b) => a.PanelIndex.CompareTo(b.PanelIndex));
+                return;
             }
         }
 
@@ -156,8 +206,6 @@ internal static unsafe class GameUiInterop
             if (!addon.IsNull && addon.IsVisible)
                 panels.Add((i, name, addon.Address));
         }
-
-        return panels;
     }
 
     /// <summary>
@@ -167,7 +215,14 @@ internal static unsafe class GameUiInterop
     /// </summary>
     internal static List<(string Name, nint Address, uint DepthLayer)> GetVisibleSpeechBubbleAddons()
     {
-        var addons = new List<(string Name, nint Address, uint DepthLayer)>();
+        var addons = new List<(string Name, nint Address, uint DepthLayer)>(4);
+        CollectVisibleSpeechBubbleAddons(addons);
+        return addons;
+    }
+
+    internal static void CollectVisibleSpeechBubbleAddons(List<(string Name, nint Address, uint DepthLayer)> addons)
+    {
+        addons.Clear();
         uint activeScreenLogAddonId = 0;
         try
         {
@@ -189,21 +244,21 @@ internal static unsafe class GameUiInterop
                 var unit = all.Entries[i].Value;
                 if (unit == null || !unit->IsVisible || unit->Alpha == 0)
                     continue;
-                var name = unit->NameString;
-                if (string.IsNullOrEmpty(name))
-                    continue;
-                if (GameUiHeuristics.IsSpeechBubbleAddon(name)
+                // Match UTF-8 name in-place before allocating managed strings (0 allocs when no bubbles visible!).
+                if (IsSpeechBubbleAddonUtf8(UnitNameUtf8(unit))
                     || (activeScreenLogAddonId != 0 && unit->Id == activeScreenLogAddonId))
                 {
-                    addons.Add((name, (nint)unit, unit->DepthLayer));
+                    var name = unit->NameString;
+                    if (!string.IsNullOrEmpty(name))
+                        addons.Add((name, (nint)unit, unit->DepthLayer));
                 }
             }
 
-            return addons;
+            return;
         }
 
         // Fallback if RaptureAtkUnitManager is unavailable.
-        foreach (var candidate in new[] { "_MiniTalk", "MiniTalk", "_Balloon", "Balloon" })
+        foreach (var candidate in SpeechBubbleFallbackNames)
         {
             var addon = DalamudServices.GameGui.GetAddonByName(candidate);
             if (!addon.IsNull && addon.IsVisible)
@@ -213,9 +268,9 @@ internal static unsafe class GameUiInterop
                     addons.Add((candidate, addon.Address, unit->DepthLayer));
             }
         }
-
-        return addons;
     }
+
+    private static readonly string[] SpeechBubbleFallbackNames = ["_MiniTalk", "MiniTalk", "_Balloon", "Balloon"];
 
     private static bool HasActiveBalloonSlot(AgentScreenLog* screenLog)
     {

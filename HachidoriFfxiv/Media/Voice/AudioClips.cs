@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using Concentus;
 using Concentus.Enums;
 using Concentus.Oggfile;
@@ -21,12 +23,30 @@ public static class AudioClips
     public static float[] FrameLevels(ReadOnlySpan<float> samples, int sampleRate)
     {
         var frame = Math.Max(1, sampleRate / FramesPerSecond);
-        var levels = new float[samples.Length / frame];
-        for (var f = 0; f < levels.Length; f++)
+        var count = samples.Length / frame;
+        var levels = new float[count];
+        var vecLen = Vector<float>.Count;
+        for (var f = 0; f < count; f++)
         {
+            var slice = samples.Slice(f * frame, frame);
             double sum = 0;
-            for (var i = f * frame; i < (f + 1) * frame; i++)
-                sum += samples[i] * samples[i];
+            var i = 0;
+            if (Vector.IsHardwareAccelerated && slice.Length >= vecLen)
+            {
+                var vSum = Vector<float>.Zero;
+                var limit = slice.Length - vecLen;
+                for (; i <= limit; i += vecLen)
+                {
+                    var v = new Vector<float>(slice.Slice(i, vecLen));
+                    vSum += v * v;
+                }
+                sum = Vector.Sum(vSum);
+            }
+            for (; i < slice.Length; i++)
+            {
+                var s = slice[i];
+                sum += s * s;
+            }
             levels[f] = (float)Math.Sqrt(sum / frame);
         }
 
@@ -37,7 +57,9 @@ public static class AudioClips
     {
         if (values.Length == 0)
             return 0;
-        var sorted = values.OrderBy(v => v).ToArray();
+        Span<float> sorted = values.Length <= 512 ? stackalloc float[values.Length] : new float[values.Length];
+        values.AsSpan().CopyTo(sorted);
+        sorted.Sort();
         return sorted[Math.Clamp((int)(p * (sorted.Length - 1)), 0, sorted.Length - 1)];
     }
 
@@ -106,13 +128,47 @@ public static class AudioClips
     /// <summary>Scales the clip so its peak sits at -1 dBFS, never amplifying more than 4×.</summary>
     public static float[] Normalize(float[] samples)
     {
-        var peak = 0f;
-        foreach (var s in samples)
-            peak = Math.Max(peak, Math.Abs(s));
+        var peak = FindPeak(samples);
         if (peak <= 0)
             return samples;
         var gain = Math.Min(4f, 0.891f / peak);
-        return samples.Select(s => s * gain).ToArray();
+        var result = new float[samples.Length];
+        ScaleInto(samples, result, gain);
+        return result;
+    }
+
+    private static float FindPeak(ReadOnlySpan<float> samples)
+    {
+        var peak = 0f;
+        var i = 0;
+        var vecLen = Vector<float>.Count;
+        if (Vector.IsHardwareAccelerated && samples.Length >= vecLen)
+        {
+            var vMax = Vector<float>.Zero;
+            var limit = samples.Length - vecLen;
+            for (; i <= limit; i += vecLen)
+                vMax = Vector.Max(vMax, Vector.Abs(new Vector<float>(samples.Slice(i, vecLen))));
+            for (var k = 0; k < vecLen; k++)
+                peak = Math.Max(peak, vMax[k]);
+        }
+        for (; i < samples.Length; i++)
+            peak = Math.Max(peak, Math.Abs(samples[i]));
+        return peak;
+    }
+
+    private static void ScaleInto(ReadOnlySpan<float> src, Span<float> dst, float gain)
+    {
+        var i = 0;
+        var vecLen = Vector<float>.Count;
+        if (Vector.IsHardwareAccelerated && src.Length >= vecLen)
+        {
+            var vGain = new Vector<float>(gain);
+            var limit = src.Length - vecLen;
+            for (; i <= limit; i += vecLen)
+                (new Vector<float>(src.Slice(i, vecLen)) * vGain).CopyTo(dst.Slice(i, vecLen));
+        }
+        for (; i < src.Length; i++)
+            dst[i] = src[i] * gain;
     }
 
     /// <summary>Mono samples as an Ogg Opus file, which Anki plays everywhere.</summary>
@@ -160,10 +216,14 @@ public static class AudioClips
             throw new InvalidDataException("Only mono and stereo TTS audio is supported.");
         var rate = provider.WaveFormat.SampleRate;
         var buffer = new float[rate];
-        var list = new System.Collections.Generic.List<float>();
+        var list = new System.Collections.Generic.List<float>(rate * 2);
         int read;
         while ((read = provider.Read(buffer, 0, buffer.Length)) > 0)
-            list.AddRange(buffer.AsSpan(0, read).ToArray());
+        {
+            var start = list.Count;
+            CollectionsMarshal.SetCount(list, start + read);
+            buffer.AsSpan(0, read).CopyTo(CollectionsMarshal.AsSpan(list).Slice(start, read));
+        }
         return (list.ToArray(), rate);
     }
 
@@ -212,18 +272,27 @@ public static class AudioClips
         float preRollSeconds = OstPreRollSeconds,
         float postRollSeconds = OstPostRollSeconds)
     {
-        var (speech, preSamples, postSamples, totalSamples) = PrepareTtsForOst(ttsSamples, ttsRate, outputRate, preRollSeconds, postRollSeconds);
+        var prepared = PrepareTtsForOst(ttsSamples, ttsRate, outputRate, preRollSeconds, postRollSeconds);
+        return MixPreparedTtsWithOst(ttsSamples, ttsRate, prepared, ostSamples48k, ostVolume, outputRate);
+    }
+
+    internal static (float[] Samples, bool MixedOst) MixPreparedTtsWithOst(
+        float[] rawTtsSamples,
+        int rawTtsRate,
+        (float[] Speech, int PreSamples, int PostSamples, int TotalSamples) prepared,
+        float[] ostSamples48k,
+        float ostVolume,
+        int outputRate = 48000)
+    {
+        var (speech, preSamples, postSamples, totalSamples) = prepared;
         if (speech.Length == 0)
             return (speech, false);
 
         // Level the TTS speech cleanly first with headroom for the OST bed.
-        var speechPeak = 0f;
-        foreach (var s in speech)
-            speechPeak = Math.Max(speechPeak, Math.Abs(s));
+        var speechPeak = FindPeak(speech);
         var speechGain = speechPeak > 0f ? Math.Min(4f, 0.80f / speechPeak) : 1f;
         var leveledSpeech = new float[speech.Length];
-        for (var i = 0; i < speech.Length; i++)
-            leveledSpeech[i] = speech[i] * speechGain;
+        ScaleInto(speech, leveledSpeech, speechGain);
 
         var ostLen = Math.Min(totalSamples, ostSamples48k.Length);
         var ostPeak = 0f;
@@ -237,7 +306,7 @@ public static class AudioClips
 
         var clampedOstVol = Math.Clamp(ostVolume, 0.02f, 1.0f);
         if (ostLen == 0 || ostPeak <= 1e-4f)
-            return (Normalize(Trim(ttsSamples, ttsRate)), false);
+            return (Normalize(Trim(rawTtsSamples, rawTtsRate)), false);
 
         var ostRms = (float)Math.Sqrt(ostSumSq / ostLen);
         var speechLevels = FrameLevels(leveledSpeech, outputRate);

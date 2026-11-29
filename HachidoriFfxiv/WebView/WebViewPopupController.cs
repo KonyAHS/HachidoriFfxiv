@@ -50,7 +50,14 @@ public sealed class WebViewPopupController : IDisposable
     private bool controllerMode;
     private bool startAttempted;
     private string? lastSyncedHostVersion;
-    private string? lastConfigFingerprint;
+    private bool configSnapshotCaptured;
+    private string? cfgThemeOverride, cfgVariantOverride, cfgExtraCss, cfgAnkiTemplateId, cfgStandaloneDeck, cfgStandaloneModel, cfgStandaloneDup;
+    private bool cfgFollowOpacity, cfgApplyCustomCss, cfgScanOnlyJp, cfgUsePersonal, cfgShowCounts, cfgHonourBlur, cfgAutoPlay, cfgCaptureShot, cfgPreferStandalone, cfgUsingOffline, cfgUseOfflineAnki, cfgNpcAvailable;
+    private float cfgPopupW, cfgPopupMaxH, cfgPopupAlpha, cfgHideDelay, cfgAudioVol;
+    private int cfgMaxDepth, cfgStandaloneFieldsCount;
+    private DictionarySource cfgDictSource;
+    private nint cachedGameHwnd;
+    private long nextHwndRetryTicks;
     private bool snapshotDirty = true;
     private bool lastUsingOffline;
     private bool lastUseOfflineAnki;
@@ -139,8 +146,43 @@ public sealed class WebViewPopupController : IDisposable
     public void NotifySettingsChanged()
     {
         snapshotDirty = true;
-        if (PlatformSupported && config.UseWebViewPopup && host is null && !startAttempted)
+        adapter.TrimCaches();
+        if (!PlatformSupported || !config.UseWebViewPopup || !config.FollowHachidoriTheme)
+        {
+            ShutdownHostAsync();
+            return;
+        }
+        if (host is null && !startAttempted)
             StartInitialSync();
+    }
+
+    /// <summary>Trims WebView2 offline response caches to current configuration caps.</summary>
+    public void TrimCaches() => adapter.TrimCaches();
+
+    /// <summary>Shuts down the WebView2 host process off-thread when WebView2 is disabled (e.g. Low preset) to reclaim ~300 MB RAM.</summary>
+    private void ShutdownHostAsync()
+    {
+        WebViewPopupHost? toDispose;
+        string? folderToDelete;
+        lock (hostLock)
+        {
+            if (host is null)
+            {
+                startAttempted = false;
+                return;
+            }
+            toDispose = host;
+            folderToDelete = activeSessionDataFolder;
+            host = null;
+            activeSessionDataFolder = null;
+            startAttempted = false;
+        }
+        DiagnosticLog.Milestone("webview", "Stopping WebView2 overlay host (disabled in settings / Low preset) to release memory.");
+        _ = Task.Run(() =>
+        {
+            try { toDispose.Dispose(); } catch { }
+            TryDeleteDirectory(folderToDelete);
+        });
     }
 
     /// <summary>Triggers a manual sync of Hachidori's frontend bundle (local browser install or GitHub Releases).</summary>
@@ -265,8 +307,11 @@ public sealed class WebViewPopupController : IDisposable
         if (!PlatformSupported || !config.UseWebViewPopup || !config.FollowHachidoriTheme)
         {
             ReleasePointerState(0, 0);
-            if (host is { AnyOpen: true }) host.CloseAll();
-            host?.SyncOverlayFrame(0, 0, 1, 1, gameVisible: false);
+            if (host is not null)
+            {
+                if (host.AnyOpen) host.CloseAll();
+                ShutdownHostAsync();
+            }
             return;
         }
 
@@ -278,11 +323,9 @@ public sealed class WebViewPopupController : IDisposable
 
         // Detect backend mode changes (e.g. DictionarySource or PreferStandalone toggle) as well as settings edits.
         HandleBackendModeChange();
-        var fingerprint = ConfigFingerprint();
-        if (snapshotDirty || !string.Equals(fingerprint, lastConfigFingerprint, StringComparison.Ordinal))
+        if (HasConfigChanged() || snapshotDirty)
         {
             snapshotDirty = false;
-            lastConfigFingerprint = fingerprint;
             host.PushStorageUpdate(bridge.BuildProjectedSnapshot(), config.AudioVolume, adapter.NpcPicturesAvailable);
         }
 
@@ -690,35 +733,75 @@ public sealed class WebViewPopupController : IDisposable
             EnsureHostStarted();
     }
 
-    private string ConfigFingerprint() =>
-        string.Join('\u0001',
-            config.HachidoriThemeOverride,
-            config.HachidoriVariantOverride,
-            config.FollowHachidoriOpacity,
-            config.ApplyHachidoriCustomCss,
-            config.ExtraPopupCss,
-            config.PopupWidth,
-            config.PopupMaxHeight,
-            config.PopupBackgroundAlpha,
-            config.HideDelaySeconds,
-            config.MaxPopupDepth,
-            config.ScanOnlyJapanese,
-            config.UsePersonalDictionary,
-            config.ShowLookupCounts,
-            config.HonourDefinitionBlur,
-            config.AutoPlayAudio,
-            config.AudioVolume,
-            config.AnkiTemplateId,
-            config.CaptureScreenshot,
-            config.DictionarySource,
-            config.StandaloneAnki.PreferStandalone,
-            config.StandaloneAnki.Deck,
-            config.StandaloneAnki.Model,
-            config.StandaloneAnki.DuplicateBehavior,
-            config.StandaloneAnki.Fields.Count,
-            service.UsingOffline,
-            service.UseOfflineAnki,
-            adapter.NpcPicturesAvailable);
+    /// <summary>Zero-allocation per-frame check for config or backend changes that require pushing a snapshot.</summary>
+    private bool HasConfigChanged()
+    {
+        var usingOffline = service.UsingOffline;
+        var useOfflineAnki = service.UseOfflineAnki;
+        var npcAvailable = adapter.NpcPicturesAvailable;
+        var sa = config.StandaloneAnki;
+        var fieldsCount = sa.Fields.Count;
+
+        if (configSnapshotCaptured
+            && cfgFollowOpacity == config.FollowHachidoriOpacity
+            && cfgApplyCustomCss == config.ApplyHachidoriCustomCss
+            && cfgPopupW == config.PopupWidth
+            && cfgPopupMaxH == config.PopupMaxHeight
+            && cfgPopupAlpha == config.PopupBackgroundAlpha
+            && cfgHideDelay == config.HideDelaySeconds
+            && cfgMaxDepth == config.MaxPopupDepth
+            && cfgScanOnlyJp == config.ScanOnlyJapanese
+            && cfgUsePersonal == config.UsePersonalDictionary
+            && cfgShowCounts == config.ShowLookupCounts
+            && cfgHonourBlur == config.HonourDefinitionBlur
+            && cfgAutoPlay == config.AutoPlayAudio
+            && cfgAudioVol == config.AudioVolume
+            && cfgCaptureShot == config.CaptureScreenshot
+            && cfgDictSource == config.DictionarySource
+            && cfgPreferStandalone == sa.PreferStandalone
+            && cfgStandaloneFieldsCount == fieldsCount
+            && cfgUsingOffline == usingOffline
+            && cfgUseOfflineAnki == useOfflineAnki
+            && cfgNpcAvailable == npcAvailable
+            && string.Equals(cfgThemeOverride, config.HachidoriThemeOverride, StringComparison.Ordinal)
+            && string.Equals(cfgVariantOverride, config.HachidoriVariantOverride, StringComparison.Ordinal)
+            && string.Equals(cfgExtraCss, config.ExtraPopupCss, StringComparison.Ordinal)
+            && string.Equals(cfgAnkiTemplateId, config.AnkiTemplateId, StringComparison.Ordinal)
+            && string.Equals(cfgStandaloneDeck, sa.Deck, StringComparison.Ordinal)
+            && string.Equals(cfgStandaloneModel, sa.Model, StringComparison.Ordinal)
+            && string.Equals(cfgStandaloneDup, sa.DuplicateBehavior, StringComparison.Ordinal))
+            return false;
+
+        configSnapshotCaptured = true;
+        cfgThemeOverride = config.HachidoriThemeOverride;
+        cfgVariantOverride = config.HachidoriVariantOverride;
+        cfgFollowOpacity = config.FollowHachidoriOpacity;
+        cfgApplyCustomCss = config.ApplyHachidoriCustomCss;
+        cfgExtraCss = config.ExtraPopupCss;
+        cfgPopupW = config.PopupWidth;
+        cfgPopupMaxH = config.PopupMaxHeight;
+        cfgPopupAlpha = config.PopupBackgroundAlpha;
+        cfgHideDelay = config.HideDelaySeconds;
+        cfgMaxDepth = config.MaxPopupDepth;
+        cfgScanOnlyJp = config.ScanOnlyJapanese;
+        cfgUsePersonal = config.UsePersonalDictionary;
+        cfgShowCounts = config.ShowLookupCounts;
+        cfgHonourBlur = config.HonourDefinitionBlur;
+        cfgAutoPlay = config.AutoPlayAudio;
+        cfgAudioVol = config.AudioVolume;
+        cfgAnkiTemplateId = config.AnkiTemplateId;
+        cfgCaptureShot = config.CaptureScreenshot;
+        cfgDictSource = config.DictionarySource;
+        cfgPreferStandalone = sa.PreferStandalone;
+        cfgStandaloneDeck = sa.Deck;
+        cfgStandaloneModel = sa.Model;
+        cfgStandaloneDup = sa.DuplicateBehavior;
+        cfgStandaloneFieldsCount = fieldsCount;
+        cfgUsingOffline = usingOffline;
+        cfgUseOfflineAnki = useOfflineAnki;
+        cfgNpcAvailable = npcAvailable;
+        return true;
+    }
 
     private static void OpenExternalUrlSafely(string url)
     {
@@ -734,14 +817,26 @@ public sealed class WebViewPopupController : IDisposable
         }
     }
 
-    private static nint FindGameWindowHandle()
+    private nint FindGameWindowHandle()
     {
+        if (cachedGameHwnd != 0 && IsWindow(cachedGameHwnd))
+            return cachedGameHwnd;
+        var now = Stopwatch.GetTimestamp();
+        if (now < nextHwndRetryTicks)
+            return 0;
+        nextHwndRetryTicks = now + Stopwatch.Frequency / 2;
         try
         {
-            var h = Process.GetCurrentProcess().MainWindowHandle;
-            if (h != 0) return h;
+            using var proc = Process.GetCurrentProcess();
+            var h = proc.MainWindowHandle;
+            if (h != 0)
+            {
+                cachedGameHwnd = h;
+                return h;
+            }
         }
         catch (Exception ex) { DiagnosticLog.Fault("webview", ex, "Could not read the game window handle"); }
+        cachedGameHwnd = 0;
         return 0;
     }
 
@@ -767,6 +862,7 @@ public sealed class WebViewPopupController : IDisposable
         }
         toDispose?.Dispose();
         TryDeleteDirectory(sessionToDelete);
+        adapter.Dispose();
         Bundles.Dispose();
         lifetime.Dispose();
     }
@@ -788,4 +884,7 @@ public sealed class WebViewPopupController : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(nint hwnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindow(nint hwnd);
 }

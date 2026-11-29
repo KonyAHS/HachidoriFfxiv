@@ -213,7 +213,7 @@ public sealed class WebViewPopupHost : IDisposable
 
     public OverlayRect[] GetPopupRects()
     {
-        lock (rectsLock) return [.. popupRects];
+        lock (rectsLock) return popupRects;
     }
 
     public OverlayRect? GetPopupLayerRect(int depth)

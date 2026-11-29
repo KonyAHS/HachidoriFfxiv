@@ -23,6 +23,10 @@ public sealed class Fonts : IDisposable
     private float readerSize;
     private (float Scale, IFontHandle Handle)[] popupFonts;
     private (float Scale, IFontHandle Handle)[] readerFonts;
+    private readonly List<ILockedImFont> frameLocks = new(8);
+    private readonly Dictionary<nint, SizedFontRung[]> frameLadders = new(2);
+    private readonly SizedFontRung[] popupRungs = new SizedFontRung[PopupScales.Length];
+    private readonly SizedFontRung[] readerRungs = new SizedFontRung[ReaderScales.Length];
 
     public Fonts(Configuration config)
     {
@@ -50,21 +54,20 @@ public sealed class Fonts : IDisposable
         }
     }
 
-    /// <summary>Publishes this frame's sized fonts to <see cref="RichText"/> and keeps them alive until disposed.</summary>
-    public IDisposable LockFrame()
+    /// <summary>Publishes this frame's sized fonts to <see cref="RichText"/> and keeps them alive until disposed (zero allocations per frame).</summary>
+    public FrameLocks LockFrame()
     {
-        var locks = new List<ILockedImFont>();
-        var ladders = new Dictionary<nint, SizedFontRung[]>();
-        AddLadder(popupFonts, ladders, locks);
-        AddLadder(readerFonts, ladders, locks);
-        RichText.SetFontLadders(ladders);
-        return new FrameLocks(locks);
+        frameLocks.Clear();
+        frameLadders.Clear();
+        AddLadder(popupFonts, popupRungs, frameLadders, frameLocks);
+        AddLadder(readerFonts, readerRungs, frameLadders, frameLocks);
+        RichText.SetFontLadders(frameLadders);
+        return new FrameLocks(frameLocks);
     }
 
     // A size that is still building leaves its whole ladder out, so text scales the current font until it is ready.
-    private static void AddLadder((float Scale, IFontHandle Handle)[] fonts, Dictionary<nint, SizedFontRung[]> ladders, List<ILockedImFont> locks)
+    private static void AddLadder((float Scale, IFontHandle Handle)[] fonts, SizedFontRung[] rungs, Dictionary<nint, SizedFontRung[]> ladders, List<ILockedImFont> locks)
     {
-        var rungs = new SizedFontRung[fonts.Length];
         var start = locks.Count;
         for (var i = 0; i < fonts.Length; i++)
         {
@@ -115,12 +118,13 @@ public sealed class Fonts : IDisposable
         DisposeAll(readerFonts);
     }
 
-    private sealed class FrameLocks(List<ILockedImFont> locks) : IDisposable
+    public readonly struct FrameLocks(List<ILockedImFont> locks) : IDisposable
     {
         public void Dispose()
         {
-            foreach (var locked in locks)
-                locked.Dispose();
+            for (var i = 0; i < locks.Count; i++)
+                locks[i].Dispose();
+            locks.Clear();
         }
     }
 }

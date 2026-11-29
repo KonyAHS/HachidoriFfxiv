@@ -46,11 +46,47 @@ public sealed class AudioRing
             // Timestamps jitter by a few ms; only a real gap (over 20 ms) is filled with silence.
             if (start < written || start - written < SampleRate / 50)
                 start = written;
-            for (var i = written; i < start; i++)
-                samples[i % samples.Length] = 0;
-            for (var i = 0; i < packet.Length; i++)
-                samples[(start + i) % samples.Length] = packet[i];
-            written = start + packet.Length;
+
+            var cap = samples.Length;
+            var gap = start - written;
+            if (gap > 0)
+            {
+                if (gap >= cap)
+                {
+                    // A long silent period (e.g. AFK / muted) overwrites the whole ring at most once.
+                    Array.Clear(samples, 0, cap);
+                }
+                else
+                {
+                    var pos = (int)(written % cap);
+                    var first = (int)Math.Min(gap, cap - pos);
+                    Array.Clear(samples, pos, first);
+                    var rem = (int)gap - first;
+                    if (rem > 0)
+                        Array.Clear(samples, 0, rem);
+                }
+            }
+
+            var len = packet.Length;
+            if (len > 0)
+            {
+                ReadOnlySpan<float> src = packet;
+                var writeStart = start;
+                if (len >= cap)
+                {
+                    // Packet alone exceeds ring capacity: only the trailing cap samples survive.
+                    src = packet.Slice(len - cap, cap);
+                    writeStart = start + len - cap;
+                }
+                var pos = (int)(writeStart % cap);
+                var first = Math.Min(src.Length, cap - pos);
+                src.Slice(0, first).CopyTo(samples.AsSpan(pos, first));
+                var rem = src.Length - first;
+                if (rem > 0)
+                    src.Slice(first, rem).CopyTo(samples.AsSpan(0, rem));
+            }
+
+            written = start + len;
         }
     }
 
@@ -62,9 +98,21 @@ public sealed class AudioRing
         var result = new float[to - from];
         lock (gate)
         {
-            var oldest = Math.Max(0, written - samples.Length);
-            for (var i = Math.Max(from, oldest); i < Math.Min(to, written); i++)
-                result[i - from] = samples[i % samples.Length];
+            var cap = samples.Length;
+            var oldest = Math.Max(0, written - cap);
+            var copyFrom = Math.Max(from, oldest);
+            var copyTo = Math.Min(to, written);
+            var count = (int)(copyTo - copyFrom);
+            if (count > 0)
+            {
+                var dstOffset = (int)(copyFrom - from);
+                var srcPos = (int)(copyFrom % cap);
+                var first = Math.Min(count, cap - srcPos);
+                samples.AsSpan(srcPos, first).CopyTo(result.AsSpan(dstOffset, first));
+                var rem = count - first;
+                if (rem > 0)
+                    samples.AsSpan(0, rem).CopyTo(result.AsSpan(dstOffset + first, rem));
+            }
         }
 
         return result;

@@ -60,7 +60,16 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
 
     public bool UsingWebView => WebView is { Active: true };
 
-    public bool AnyOpen => UsingWebView ? WebView!.AnyOpen : layers.Any(l => l.Visible);
+    public bool AnyOpen
+    {
+        get
+        {
+            if (UsingWebView) return WebView!.AnyOpen;
+            for (var i = 0; i < layers.Count; i++)
+                if (layers[i].Visible) return true;
+            return false;
+        }
+    }
     public DictionaryImages Images { get; }
     public NpcImageCapture NpcImages { get; }
     public PopupThemeProvider Themes { get; }
@@ -70,7 +79,13 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
 
     /// <summary>Immersion statistics tracker; set by the plugin.</summary>
     public Stats.StatsTracker? Stats { get; set; }
-    public bool ContainsMouse(Vector2 mouse) => UsingWebView ? WebView!.ContainsScreenPoint(mouse) : layers.Any(l => l.Visible && l.Contains(mouse));
+    public bool ContainsMouse(Vector2 mouse)
+    {
+        if (UsingWebView) return WebView!.ContainsScreenPoint(mouse);
+        for (var i = 0; i < layers.Count; i++)
+            if (layers[i].Visible && layers[i].Contains(mouse)) return true;
+        return false;
+    }
 
     public void QueueNpcCapture(string expression, string reading)
     {
@@ -423,16 +438,18 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
         }
 
         // 2. Resolve finished lookups.
-        foreach (var layer in layers.ToList())
-            layer.Poll(this);
+        for (var i = 0; i < layers.Count; i++)
+            layers[i].Poll(this);
         RemoveDead();
 
         // 3. Keep layers alive while the mouse is inside them (or a deeper one).
+        var mouseInsideAnyLayer = false;
         for (var i = layers.Count - 1; i >= 0; i--)
         {
             var layer = layers[i];
             if (layer.Visible && layer.Contains(mouse))
             {
+                mouseInsideAnyLayer = true;
                 for (var j = 0; j <= i; j++)
                     layers[j].SustainedAt = now;
                 break;
@@ -447,7 +464,7 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
         }
 
         // Clicking anywhere outside closes everything.
-        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && layers.Count > 0 && !layers.Any(l => l.Visible && l.Contains(mouse)))
+        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left) && layers.Count > 0 && !mouseInsideAnyLayer)
         {
             var onSource = hit is not null && hit.Depth == 0;
             if (!onSource)

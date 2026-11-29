@@ -277,7 +277,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         DrawTab("Popup", () => { config.ResetPopupDefaults(); config.ResetThemeDefaults(); Changed(true); }, DrawPopupTab, scale);
         DrawTab("Mining", () => { config.ResetMiningDefaults(); config.Save(); }, DrawMiningTab, scale);
         DrawTab("GSM", () => { config.ResetPublishDefaults(); Changed(true); }, DrawGsmTab, scale);
-        DrawTab("Performance", () => { config.ResetPerformanceDefaults(); media.ApplyPerformanceSettings(); Changed(true); }, DrawPerformanceTab, scale);
+        DrawTab("Performance", () => { config.ResetPerformanceDefaults(); ApplyPerformanceChange(); }, DrawPerformanceTab, scale);
         DrawTab("Controller", () => { config.ResetControllerDefaults(); config.Save(); }, DrawControllerTab, scale);
         DrawTab(ReaderTab, () => { config.ResetReaderDefaults(); config.ResetCaptureDefaults(); Changed(true); }, DrawReaderTab, scale);
         DrawTab("Connection", () => { config.ResetConnectionDefaults(); Changed(true); }, DrawConnectionTab, scale);
@@ -757,6 +757,16 @@ public sealed partial class ConfigWindow : Window, IDisposable
         config.Save();
         fonts.Refresh();
         service.ClearCache();
+        webView?.NotifySettingsChanged();
+    }
+
+    /// <summary>Applies performance/cache limit changes immediately without wiping valid warm cache entries.</summary>
+    private void ApplyPerformanceChange()
+    {
+        config.PerformancePreset = PerformancePresets.Detect(config);
+        config.Save();
+        service.TrimCaches();
+        media.ApplyPerformanceSettings();
         webView?.NotifySettingsChanged();
     }
 

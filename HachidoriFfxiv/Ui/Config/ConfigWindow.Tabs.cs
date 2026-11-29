@@ -579,8 +579,7 @@ public sealed partial class ConfigWindow
                     detected == PerformancePreset.Low, tileW, rowH))
                 {
                     PerformancePresets.Apply(config, PerformancePreset.Low);
-                    media.ApplyPerformanceSettings();
-                    Changed(true);
+                    ApplyPerformanceChange();
                     resetNotice = "Applied Low / Steam Deck performance preset.";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                 }
@@ -589,8 +588,7 @@ public sealed partial class ConfigWindow
                     detected == PerformancePreset.Balanced, tileW, rowH))
                 {
                     PerformancePresets.Apply(config, PerformancePreset.Balanced);
-                    media.ApplyPerformanceSettings();
-                    Changed(true);
+                    ApplyPerformanceChange();
                     resetNotice = "Applied Balanced performance preset.";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                 }
@@ -599,8 +597,7 @@ public sealed partial class ConfigWindow
                     detected == PerformancePreset.High, tileW, rowH))
                 {
                     PerformancePresets.Apply(config, PerformancePreset.High);
-                    media.ApplyPerformanceSettings();
-                    Changed(true);
+                    ApplyPerformanceChange();
                     resetNotice = "Applied High / Instant performance preset.";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                 }

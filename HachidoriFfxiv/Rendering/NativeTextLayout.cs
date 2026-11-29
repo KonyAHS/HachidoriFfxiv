@@ -8,52 +8,75 @@ namespace HachidoriFfxiv.Rendering;
 public sealed class NativeTextLayout
 {
     public readonly record struct Cell(int Index, Vector2 Min, Vector2 Max);
+    public delegate Vector2 MeasureSpan(ReadOnlySpan<char> text);
     public IReadOnlyList<Cell> Cells { get; }
 
     internal NativeTextLayout(IReadOnlyList<Cell> cells) => Cells = cells;
 
     public static NativeTextLayout Build(string text, float width, float height, int alignment,
-        float glyphHeight, float lineAdvance, bool wrap, Func<string, Vector2> measure)
+        float glyphHeight, float lineAdvance, bool wrap, Func<string, Vector2> measure) =>
+        Build(text, width, height, alignment, glyphHeight, lineAdvance, wrap,
+            (ReadOnlySpan<char> span) => measure(span.ToString()));
+
+    public static NativeTextLayout Build(string text, float width, float height, int alignment,
+        float glyphHeight, float lineAdvance, bool wrap, MeasureSpan measure)
     {
-        var lines = new List<List<Cell>> { new() };
+        var cells = new List<Cell>(text.Length);
+        var lineRanges = new List<(int Start, int Count, float Width)>(4);
+        var textSpan = text.AsSpan();
         var lineStart = 0;
+        var lineCellStart = 0;
         var previousWidth = 0f;
         for (var i = 0; i < text.Length;)
         {
             if (text[i] is '\r' or '\n')
             {
+                var lineCount = cells.Count - lineCellStart;
+                var lineW = lineCount > 0 ? cells[^1].Max.X : 0f;
+                lineRanges.Add((lineCellStart, lineCount, lineW));
                 if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
                 lineStart = ++i;
+                lineCellStart = cells.Count;
                 previousWidth = 0;
-                lines.Add(new());
                 continue;
             }
             var length = char.IsSurrogatePair(text, i) ? 2 : 1;
-            var nextWidth = measure(text[lineStart..(i + length)]).X;
-            if (wrap && nextWidth > width && lines[^1].Count > 0)
+            var nextWidth = measure(textSpan.Slice(lineStart, i + length - lineStart)).X;
+            if (wrap && nextWidth > width && cells.Count > lineCellStart)
             {
+                var lineCount = cells.Count - lineCellStart;
+                lineRanges.Add((lineCellStart, lineCount, cells[^1].Max.X));
                 lineStart = i;
+                lineCellStart = cells.Count;
                 previousWidth = 0;
-                lines.Add(new());
-                nextWidth = measure(text.Substring(i, length)).X;
+                nextWidth = measure(textSpan.Slice(i, length)).X;
             }
             // A zero-width mark has no independent hover rectangle.
             if (nextWidth > previousWidth)
-                lines[^1].Add(new Cell(i, new(previousWidth, 0), new(nextWidth, glyphHeight)));
+                cells.Add(new Cell(i, new(previousWidth, 0), new(nextWidth, glyphHeight)));
             previousWidth = nextWidth;
             i += length;
         }
+        var lastCount = cells.Count - lineCellStart;
+        lineRanges.Add((lineCellStart, lastCount, lastCount > 0 ? cells[^1].Max.X : 0f));
 
-        var cells = new List<Cell>();
-        var contentHeight = glyphHeight + (lines.Count - 1) * lineAdvance;
+        var contentHeight = glyphHeight + (lineRanges.Count - 1) * lineAdvance;
         var vertical = Math.Clamp(alignment / 3, 0, 2);
+        var horizontal = Math.Clamp(alignment % 3, 0, 2);
         var y = Math.Max(0, height - contentHeight) * vertical / 2f;
-        foreach (var line in lines)
+        for (var l = 0; l < lineRanges.Count; l++)
         {
-            var lineWidth = line.Count > 0 ? line[^1].Max.X : 0;
-            var x = Math.Max(0, width - lineWidth) * Math.Clamp(alignment % 3, 0, 2) / 2f;
-            foreach (var cell in line)
-                cells.Add(cell with { Min = cell.Min + new Vector2(x, y), Max = cell.Max + new Vector2(x, y) });
+            var (start, count, lineWidth) = lineRanges[l];
+            var x = horizontal == 0 ? 0f : Math.Max(0, width - lineWidth) * horizontal / 2f;
+            if (x != 0f || y != 0f)
+            {
+                var offset = new Vector2(x, y);
+                for (var c = start; c < start + count; c++)
+                {
+                    var cell = cells[c];
+                    cells[c] = new Cell(cell.Index, cell.Min + offset, cell.Max + offset);
+                }
+            }
             y += lineAdvance;
         }
         return new NativeTextLayout(cells);

@@ -233,13 +233,25 @@ public sealed class GamepadNavigator : IDisposable
     /// <summary>Call every frame after native hover and before the popups draw.</summary>
     public void Draw()
     {
+        if (PollReplayKey())
+            ReplayCurrentOrLatestLine();
+
+        // Fast path when controller features are disabled and no quick-replay button is bound:
+        // avoid polling all 15+ gamepad inputs every frame.
+        if (!Active && !config.ControllerEnabled && config.ControllerQuickReplayButton == GamepadButtons.None)
+        {
+            previous = GamepadButtons.None;
+            if (backlog.Open)
+                backlog.Draw(controllerActive: false);
+            else
+                backlog.DrawReplayNoticeOverlay();
+            return;
+        }
+
         var now = DateTime.UtcNow;
         var raw = ReadButtons();
         var pressed = raw & ~previous;
         previous = raw;
-
-        if (PollReplayKey())
-            ReplayCurrentOrLatestLine();
 
         if (!config.ControllerEnabled)
         {

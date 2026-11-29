@@ -54,6 +54,8 @@ public sealed unsafe class NativeTextHover : IDisposable
     private readonly HashSet<nint> frameVisited = new();
     private readonly HashSet<nint> frameSeen = new();
     private readonly List<nint> staleKeys = new();
+    private readonly List<(int PanelIndex, string Name, nint Address)> frameChatPanels = new(4);
+    private readonly List<(string Name, nint Address, uint DepthLayer)> frameBubbles = new(4);
     private static readonly string[] DialogueAddons = ["Talk", "_BattleTalk"];
     private Vector2 lastMouse = new(-10000);
     private DateTime lastError;
@@ -234,6 +236,15 @@ public sealed unsafe class NativeTextHover : IDisposable
                 ReadSpeechBubbles(hoveredDepthLayer: null, hoveredName: null, next, visited, seen, ignoreMouse: false);
                 ReadChat(null, next, visited, seen, ignoreMouse: false);
             }
+            if (next.Count > 1)
+            {
+                next.Sort(static (a, b) =>
+                {
+                    var areaA = (a.Max.X - a.Min.X) * (a.Max.Y - a.Min.Y);
+                    var areaB = (b.Max.X - b.Min.X) * (b.Max.Y - b.Min.Y);
+                    return areaA.CompareTo(areaB);
+                });
+            }
             regions = next.Count == 0 ? [] : next.ToArray();
             HasControllerScanSnapshot = ControllerScan;
             if (cache.Count > 0)
@@ -377,10 +388,10 @@ public sealed unsafe class NativeTextHover : IDisposable
     private void ReadSpeechBubbles(uint? hoveredDepthLayer, string? hoveredName, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
     {
         if (!config.NativeSpeechBubbleHover) return;
-        var bubbles = GameUiInterop.GetVisibleSpeechBubbleAddons();
-        for (var i = 0; i < bubbles.Count; i++)
+        GameUiInterop.CollectVisibleSpeechBubbleAddons(frameBubbles);
+        for (var i = 0; i < frameBubbles.Count; i++)
         {
-            var (name, addr, depthLayer) = bubbles[i];
+            var (name, addr, depthLayer) = frameBubbles[i];
             if (!GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(depthLayer, hoveredDepthLayer, hoveredName))
                 continue;
             ReadAddon((AtkUnitBase*)addr, name, next, visited, seen, ignoreMouse);
@@ -414,10 +425,10 @@ public sealed unsafe class NativeTextHover : IDisposable
             || (hovered != null && hovered->HostId == chatLog->Id));
         AddonChatLogPanel* target = null;
         var targetName = string.Empty;
-        var panels = GameUiInterop.GetVisibleChatPanels();
-        for (var i = 0; i < panels.Count; i++)
+        GameUiInterop.CollectVisibleChatPanels(frameChatPanels);
+        for (var i = 0; i < frameChatPanels.Count; i++)
         {
-            var (panelIndex, panelName, panelAddr) = panels[i];
+            var (panelIndex, panelName, panelAddr) = frameChatPanels[i];
             var panel = (AddonChatLogPanel*)panelAddr;
             if (panel == null) continue;
             var attached = chatLog != null && panel->HostId == chatLog->Id;
@@ -464,9 +475,10 @@ public sealed unsafe class NativeTextHover : IDisposable
             VisitNode(manager->NodeList[i], name, componentDepth, treeDepth: 0, next, visited, seen, ignoreMouse);
     }
 
-    private void VisitNode(AtkResNode* node, string name, int componentDepth, int treeDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
+    private void VisitNode(AtkResNode* node, string name, int componentDepth, int treeDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse, bool checkAncestors = true)
     {
-        if (node == null || treeDepth > 32 || visited.Count >= 4096 || !visited.Add((nint)node) || !Visible(node)) return;
+        if (node == null || treeDepth > 32 || visited.Count >= 4096 || !visited.Add((nint)node)) return;
+        if (checkAncestors ? !Visible(node) : !VisibleSelf(node)) return;
         if (node->Type == NodeType.Text)
         {
             ReadText((AtkTextNode*)node, name, next, seen, ignoreMouse);
@@ -485,10 +497,10 @@ public sealed unsafe class NativeTextHover : IDisposable
         {
             var steps = 0;
             for (var child = firstChild; child != null && visited.Count < 4096 && ++steps <= 1024; child = child->NextSiblingNode)
-                VisitNode(child, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse);
+                VisitNode(child, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse, checkAncestors: false);
             steps = 0;
             for (var child = firstChild->PrevSiblingNode; child != null && visited.Count < 4096 && ++steps <= 1024; child = child->PrevSiblingNode)
-                VisitNode(child, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse);
+                VisitNode(child, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse, checkAncestors: false);
         }
     }
 
@@ -545,7 +557,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                 {
                     var layout = NativeTextLayout.Build(text, style.Width, style.Height, (int)node->AlignmentType,
                         glyphHeight, advance, (style.Flags & TextFlags.WordWrap) != 0,
-                        prefix => Measure(node, Encoding.UTF8.GetBytes(prefix)));
+                        (ReadOnlySpan<char> prefix) => MeasureUtf16(node, prefix));
                     parts = [new Part(new RichBlock().Add(text), layout)];
                 }
             }
@@ -577,15 +589,30 @@ public sealed unsafe class NativeTextHover : IDisposable
         _ => config.NativeOtherTextHover,
     };
 
+    private static bool VisibleSelf(AtkResNode* node) =>
+        node->IsVisible() && !node->IsDrawDisabled && node->Color.A != 0 && Math.Abs(node->Rotation) <= 0.001f;
+
     private static bool Visible(AtkResNode* node)
     {
         var depth = 0;
         for (var current = node; current != null; current = current->ParentNode)
         {
             // Axis-aligned targets cannot faithfully cover rotated native text, and zero-alpha nodes are faded out.
-            if (++depth > 64 || !current->IsVisible() || current->IsDrawDisabled || current->Color.A == 0 || Math.Abs(current->Rotation) > 0.001f) return false;
+            if (++depth > 64 || !VisibleSelf(current)) return false;
         }
         return true;
+    }
+
+    private static Vector2 MeasureUtf16(AtkTextNode* node, ReadOnlySpan<char> text)
+    {
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
+        Span<byte> bytes = maxBytes < 1024 ? stackalloc byte[maxBytes + 1] : new byte[maxBytes + 1];
+        var written = Encoding.UTF8.GetBytes(text, bytes);
+        bytes[written] = 0;
+        ushort width = 0, height = 0;
+        fixed (byte* pointer = bytes)
+            node->GetTextDrawSize(&width, &height, pointer);
+        return new Vector2(width, height);
     }
 
     private static Vector2 Measure(AtkTextNode* node, ReadOnlySpan<byte> text)
@@ -640,8 +667,11 @@ public sealed unsafe class NativeTextHover : IDisposable
         // The detector creates no window/item and never captures clicks. Plugin windows
         // and nested dictionary popups retain priority over native text behind them.
         var blocked = ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow) || popups.ContainsMouse(mouse);
-        foreach (var region in regions.OrderBy(r => (r.Max.X - r.Min.X) * (r.Max.Y - r.Min.Y)))
+        // regions is pre-sorted smallest-area-first on Framework.Update (zero per-frame LINQ sort allocations).
+        var snapshot = regions;
+        for (var i = 0; i < snapshot.Length; i++)
         {
+            var region = snapshot[i];
             if (SuppressAddonHover?.Invoke(region.Addon) == true)
                 continue;
             var origin = region.Min + viewport.Pos;

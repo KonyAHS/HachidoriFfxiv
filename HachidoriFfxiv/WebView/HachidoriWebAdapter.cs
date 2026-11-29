@@ -15,7 +15,7 @@ namespace HachidoriFfxiv.WebView;
 /// Connects <see cref="HachidoriWebBridge"/> to the live/offline <see cref="HachidoriService"/>,
 /// <see cref="MediaMiner"/>, <see cref="StatsTracker"/> and <see cref="Configuration"/>.
 /// </summary>
-public sealed class HachidoriWebAdapter : IHachidoriWebBackend
+public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
 {
     private readonly Configuration config;
     private readonly HachidoriService service;
@@ -23,6 +23,12 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend
     private readonly Func<MediaMiner?> getMedia;
     private readonly Func<StatsTracker?> getStats;
     private readonly Func<bool> npcAvailable;
+    private readonly object offlineCacheGate = new();
+    private readonly Dictionary<string, LinkedListNode<(string Key, JsonObject Value)>> offlineLookupMap = new(StringComparer.Ordinal);
+    private readonly LinkedList<(string Key, JsonObject Value)> offlineLookupOrder = new();
+    private readonly Dictionary<string, LinkedListNode<(string Key, JsonObject Value)>> offlineSegmentMap = new(StringComparer.Ordinal);
+    private readonly LinkedList<(string Key, JsonObject Value)> offlineSegmentOrder = new();
+    private long offlineCacheGeneration = -1;
 
     public HachidoriWebAdapter(
         Configuration config,
@@ -38,6 +44,108 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend
         this.getMedia = getMedia;
         this.getStats = getStats;
         this.npcAvailable = npcAvailable;
+        service.CacheCleared += ClearOfflineCache;
+    }
+
+    public void ClearOfflineCache()
+    {
+        lock (offlineCacheGate)
+        {
+            offlineLookupMap.Clear();
+            offlineLookupOrder.Clear();
+            offlineSegmentMap.Clear();
+            offlineSegmentOrder.Clear();
+            offlineCacheGeneration = -1;
+        }
+    }
+
+    public void TrimCaches()
+    {
+        var lookupCap = Math.Clamp(config.LookupCacheSize, 0, 2048);
+        var segmentCap = Math.Clamp(config.SegmentCacheSize, 0, 512);
+        lock (offlineCacheGate)
+        {
+            TrimLruLocked(offlineLookupMap, offlineLookupOrder, lookupCap);
+            TrimLruLocked(offlineSegmentMap, offlineSegmentOrder, segmentCap);
+        }
+    }
+
+    private static void TrimLruLocked(
+        Dictionary<string, LinkedListNode<(string Key, JsonObject Value)>> map,
+        LinkedList<(string Key, JsonObject Value)> order,
+        int cap)
+    {
+        if (cap <= 0)
+        {
+            map.Clear();
+            order.Clear();
+            return;
+        }
+        while (map.Count > cap && order.Last is { } tail)
+        {
+            order.RemoveLast();
+            map.Remove(tail.Value.Key);
+        }
+    }
+
+    private JsonObject? TryGetOfflineCached(bool isSegment, long generation, string key)
+    {
+        lock (offlineCacheGate)
+        {
+            if (offlineCacheGeneration != generation)
+            {
+                offlineLookupMap.Clear();
+                offlineLookupOrder.Clear();
+                offlineSegmentMap.Clear();
+                offlineSegmentOrder.Clear();
+                offlineCacheGeneration = generation;
+                return null;
+            }
+            var map = isSegment ? offlineSegmentMap : offlineLookupMap;
+            var order = isSegment ? offlineSegmentOrder : offlineLookupOrder;
+            if (!map.TryGetValue(key, out var node))
+                return null;
+            if (node != order.First)
+            {
+                order.Remove(node);
+                order.AddFirst(node);
+            }
+            return (JsonObject)node.Value.Value.DeepClone();
+        }
+    }
+
+    private void PutOfflineCached(bool isSegment, long generation, string key, JsonObject value, int cap)
+    {
+        if (cap <= 0)
+            return;
+        var stored = (JsonObject)value.DeepClone();
+        lock (offlineCacheGate)
+        {
+            if (offlineCacheGeneration != generation)
+            {
+                offlineLookupMap.Clear();
+                offlineLookupOrder.Clear();
+                offlineSegmentMap.Clear();
+                offlineSegmentOrder.Clear();
+                offlineCacheGeneration = generation;
+            }
+            var map = isSegment ? offlineSegmentMap : offlineLookupMap;
+            var order = isSegment ? offlineSegmentOrder : offlineLookupOrder;
+            if (map.TryGetValue(key, out var existing))
+            {
+                existing.Value = (key, stored);
+                if (existing != order.First)
+                {
+                    order.Remove(existing);
+                    order.AddFirst(existing);
+                }
+            }
+            else
+            {
+                map[key] = order.AddFirst((key, stored));
+            }
+            TrimLruLocked(map, order, cap);
+        }
     }
 
     public static WebBridgeOptions OptionsFrom(Configuration c) => new()
@@ -196,9 +304,45 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend
         {
             return type switch
             {
-                "hd_lookup" => await Task.Run(() => offline!.Loaded().Lookup(message), ct).ConfigureAwait(false),
-                "hd_kanji" => await Task.Run(() => offline!.Loaded().Kanji(message), ct).ConfigureAwait(false),
-                "hd_segment" => await Task.Run(() => offline!.Loaded().Segment(message), ct).ConfigureAwait(false),
+                "hd_lookup" => await Task.Run(() =>
+                {
+                    var loaded = offline!.Loaded();
+                    var cap = Math.Clamp(config.LookupCacheSize, 0, 2048);
+                    if (cap <= 0)
+                        return loaded.Lookup(message);
+                    var key = $"l\u0001{message["text"]}\u0001{message["maxResults"]}\u0001{message["scanLength"]}\u0001{message["options"]?.ToJsonString()}";
+                    if (TryGetOfflineCached(isSegment: false, loaded.Generation, key) is { } cached)
+                        return cached;
+                    var fresh = loaded.Lookup(message);
+                    PutOfflineCached(isSegment: false, loaded.Generation, key, fresh, cap);
+                    return fresh;
+                }, ct).ConfigureAwait(false),
+                "hd_kanji" => await Task.Run(() =>
+                {
+                    var loaded = offline!.Loaded();
+                    var cap = Math.Clamp(config.LookupCacheSize, 0, 2048);
+                    if (cap <= 0)
+                        return loaded.Kanji(message);
+                    var key = $"k\u0001{message["character"]}";
+                    if (TryGetOfflineCached(isSegment: false, loaded.Generation, key) is { } cached)
+                        return cached;
+                    var fresh = loaded.Kanji(message);
+                    PutOfflineCached(isSegment: false, loaded.Generation, key, fresh, cap);
+                    return fresh;
+                }, ct).ConfigureAwait(false),
+                "hd_segment" => await Task.Run(() =>
+                {
+                    var loaded = offline!.Loaded();
+                    var cap = Math.Clamp(config.SegmentCacheSize, 0, 512);
+                    if (cap <= 0)
+                        return loaded.Segment(message);
+                    var key = $"s\u0001{message["scanLength"]}\u0001{message["options"]?.ToJsonString()}\u0001{message["chunks"]?.ToJsonString()}";
+                    if (TryGetOfflineCached(isSegment: true, loaded.Generation, key) is { } cached)
+                        return cached;
+                    var fresh = loaded.Segment(message);
+                    PutOfflineCached(isSegment: true, loaded.Generation, key, fresh, cap);
+                    return fresh;
+                }, ct).ConfigureAwait(false),
                 "hd_styles" => await Task.Run(() =>
                 {
                     var loaded = offline!.Loaded();
@@ -342,4 +486,10 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend
             ".bmp" => "image/bmp",
             _ => "application/octet-stream",
         };
+
+    public void Dispose()
+    {
+        service.CacheCleared -= ClearOfflineCache;
+        ClearOfflineCache();
+    }
 }

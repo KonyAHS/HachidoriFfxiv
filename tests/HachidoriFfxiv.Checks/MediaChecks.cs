@@ -30,6 +30,15 @@ static class MediaChecks
         check(old.All(v => v == 0) && ring.Read(ring.Written - 10, ring.Written).All(v => v == 0.1f),
             "audio ring forgets samples older than its capacity");
 
+        // Long silent gap (e.g. 10 min AFK/muted) must clear buffer in O(capacity) and preserve subsequent samples.
+        var longGapRing = new AudioRing(rate, 2);
+        var tGap = Stopwatch.GetTimestamp();
+        longGapRing.Write(Enumerable.Repeat(0.75f, 480).ToArray(), tGap);
+        longGapRing.Write(Enumerable.Repeat(0.25f, 480).ToArray(), tGap + Stopwatch.Frequency * 600);
+        var afterGap = longGapRing.Read(longGapRing.Written - 960, longGapRing.Written);
+        check(afterGap.Take(480).All(v => v == 0f) && afterGap.Skip(480).All(v => v == 0.25f),
+            "audio ring handles multi-minute silent gaps cleanly without stale audio or stalls");
+
         // ------------------------------------------------------- voice detection
         var music = Tone(2, 0.05f, 220);
         var voiced = Mix(Tone(2, 0.05f, 220), Tone(2, 0.3f, 180));

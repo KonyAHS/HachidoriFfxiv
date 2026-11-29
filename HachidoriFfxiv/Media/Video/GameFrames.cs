@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Textures;
@@ -29,6 +33,7 @@ public sealed class GameFrames : IDisposable
 
     private readonly object gate = new();
     private Task<IDalamudTextureWrap>? viewport;
+    private TaskCompletionSource<IDalamudTextureWrap>? oneShotWaiter;
     private long lastFrameTicks;
     private long retryAfter;
     private bool readingFrame;
@@ -46,39 +51,120 @@ public sealed class GameFrames : IDisposable
     /// <summary>Optional predicate checking whether a scheduled line is still open on screen.</summary>
     public Func<long, bool>? IsLineStillOpen { get; set; }
 
+    /// <summary>Releases animation buffers immediately when animated capture is disabled (e.g. switching High -> Low).</summary>
+    public void ApplyPerformanceSettings()
+    {
+        if (!config.CaptureGif)
+        {
+            lock (gate)
+            {
+                frames.Clear();
+                pendingLines.Clear();
+            }
+        }
+        if (!config.CaptureScreenshot && !config.CaptureGif && !config.BlurVoicedDialogue)
+            Release();
+        else if (!config.CaptureGif && !config.BlurVoicedDialogue)
+            ReleaseContinuousViewport();
+    }
+
     /// <summary>Call from UiBuilder.Draw: starts the viewport copy and samples GIF frames.</summary>
     public void Draw()
     {
-        var wanted = config.CaptureScreenshot || config.CaptureGif || config.BlurVoicedDialogue;
+        var needsContinuous = config.CaptureGif || config.BlurVoicedDialogue;
+        var wanted = needsContinuous || config.CaptureScreenshot;
         if (!wanted)
         {
             Release();
             return;
         }
 
-        if (viewport is null && Stopwatch.GetTimestamp() < retryAfter)
-            return;
-        viewport ??= DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(new ImGuiViewportTextureArgs
+        if (!config.CaptureGif)
         {
-            ViewportId = ImGui.GetMainViewport().ID,
-            TakeBeforeImGuiRender = true,
-            AutoUpdate = true,
-            KeepTransparency = false,
-        }, "Hachidori game frame");
-
-        if (viewport.IsFaulted)
-        {
-            Error = $"Screen capture is unavailable: {viewport.Exception?.GetBaseException().Message}";
-            viewport = null;
-            retryAfter = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 10;
-            return;
+            lock (gate)
+            {
+                if (frames.Count > 0) frames.Clear();
+                if (pendingLines.Count > 0) pendingLines.Clear();
+            }
         }
 
-        if (viewport.IsCompletedSuccessfully)
-            Error = null;
-
         var now = Stopwatch.GetTimestamp();
-        if (config.CaptureScreenshot && config.CacheLineScreenshots && config.MaxCachedScreenshots > 0 && viewport.IsCompletedSuccessfully && !capturingLineShot)
+        if (needsContinuous)
+        {
+            if (viewport is null && now < retryAfter)
+                return;
+            viewport ??= DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(new ImGuiViewportTextureArgs
+            {
+                ViewportId = ImGui.GetMainViewport().ID,
+                TakeBeforeImGuiRender = true,
+                AutoUpdate = true,
+                KeepTransparency = false,
+            }, "Hachidori game frame");
+
+            if (viewport.IsFaulted)
+            {
+                Error = $"Screen capture is unavailable: {viewport.Exception?.GetBaseException().Message}";
+                viewport = null;
+                retryAfter = now + Stopwatch.Frequency * 10;
+                return;
+            }
+
+            if (viewport.IsCompletedSuccessfully)
+                Error = null;
+        }
+        else
+        {
+            // Screenshot-only mode (e.g. Low preset): avoid per-frame GPU backbuffer copies.
+            // Release any continuous AutoUpdate texture and take one-shot captures only when needed.
+            if (viewport is not null)
+                ReleaseContinuousViewport();
+
+            TaskCompletionSource<IDalamudTextureWrap>? pendingShot;
+            lock (gate)
+            {
+                pendingShot = oneShotWaiter;
+                oneShotWaiter = null;
+            }
+            if (pendingShot is not null)
+            {
+                try
+                {
+                    var task = DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(new ImGuiViewportTextureArgs
+                    {
+                        ViewportId = ImGui.GetMainViewport().ID,
+                        TakeBeforeImGuiRender = true,
+                        AutoUpdate = false,
+                        KeepTransparency = false,
+                    }, "Hachidori one-shot screenshot");
+                    _ = task.ContinueWith(t =>
+                    {
+                        if (t.IsCompletedSuccessfully)
+                        {
+                            Error = null;
+                            pendingShot.TrySetResult(t.Result);
+                        }
+                        else if (t.IsCanceled)
+                        {
+                            pendingShot.TrySetCanceled();
+                        }
+                        else
+                        {
+                            var ex = t.Exception?.GetBaseException() ?? new InvalidOperationException("One-shot screenshot capture failed.");
+                            Error = $"Screen capture is unavailable: {ex.Message}";
+                            pendingShot.TrySetException(ex);
+                        }
+                    }, TaskScheduler.Default);
+                }
+                catch (Exception ex)
+                {
+                    Error = $"Screen capture is unavailable: {ex.Message}";
+                    pendingShot.TrySetException(ex);
+                }
+            }
+        }
+
+        if (config.CaptureScreenshot && config.CacheLineScreenshots && config.MaxCachedScreenshots > 0
+            && (!needsContinuous || viewport is { IsCompletedSuccessfully: true }) && !capturingLineShot)
         {
             long? shotLineId = null;
             lock (gate)
@@ -96,7 +182,7 @@ public sealed class GameFrames : IDisposable
             }
         }
 
-        if (!config.CaptureGif || !viewport.IsCompletedSuccessfully || readingFrame)
+        if (!config.CaptureGif || viewport is not { IsCompletedSuccessfully: true } || readingFrame)
             return;
         var interval = Stopwatch.Frequency / Math.Clamp(config.GifFps, 2, 24);
         if (now - lastFrameTicks < interval)
@@ -180,23 +266,116 @@ public sealed class GameFrames : IDisposable
     /// object heap, which makes the garbage collector pause the game. Rows only move towards the
     /// start, so converting front to back never overwrites a pixel before it is read.
     /// </summary>
-    internal static GifFrame ToRgba(int width, int height, int pitch, int dxgiFormat, byte[] data)
+    internal static unsafe GifFrame ToRgba(int width, int height, int pitch, int dxgiFormat, byte[] data)
     {
         // 87/91: B8G8R8A8 (UNORM/SRGB); 28/29: R8G8B8A8.
         var bgra = dxgiFormat is 87 or 88 or 91 or 93;
-        var red = bgra ? 2 : 0;
-        var blue = bgra ? 0 : 2;
-        for (var y = 0; y < height; y++)
+        var rowBytes = width * 4;
+        fixed (byte* basePtr = data)
         {
-            var src = y * pitch;
-            var dst = y * width * 4;
-            for (var x = 0; x < width; x++, src += 4, dst += 4)
+            if (bgra && Avx2.IsSupported)
             {
-                byte r = data[src + red], g = data[src + 1], b = data[src + blue];
-                data[dst] = r;
-                data[dst + 1] = g;
-                data[dst + 2] = b;
-                data[dst + 3] = 255;
+                var shuffle256 = Vector256.Create(
+                    (byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15,
+                    2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+                var alpha256 = Vector256.Create(0xFF000000u).AsByte();
+                var shuffle128 = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+                var alpha128 = Vector128.Create(0xFF000000u).AsByte();
+
+                for (var y = 0; y < height; y++)
+                {
+                    var s = basePtr + (nuint)(y * pitch);
+                    var d = basePtr + (nuint)(y * rowBytes);
+                    var off = 0;
+                    var lim32 = rowBytes - 32;
+                    for (; off <= lim32; off += 32)
+                    {
+                        var v = Avx.LoadVector256(s + off);
+                        Avx.Store(d + off, Avx2.Or(Avx2.Shuffle(v, shuffle256), alpha256));
+                    }
+                    var lim16 = rowBytes - 16;
+                    for (; off <= lim16; off += 16)
+                    {
+                        var v = Sse2.LoadVector128(s + off);
+                        Sse2.Store(d + off, Sse2.Or(Ssse3.Shuffle(v, shuffle128), alpha128));
+                    }
+                    for (; off < rowBytes; off += 4)
+                    {
+                        byte r = s[off + 2], g = s[off + 1], b = s[off];
+                        d[off] = r;
+                        d[off + 1] = g;
+                        d[off + 2] = b;
+                        d[off + 3] = 255;
+                    }
+                }
+            }
+            else if (bgra && Ssse3.IsSupported)
+            {
+                var shuffle128 = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+                var alpha128 = Vector128.Create(0xFF000000u).AsByte();
+                for (var y = 0; y < height; y++)
+                {
+                    var s = basePtr + (nuint)(y * pitch);
+                    var d = basePtr + (nuint)(y * rowBytes);
+                    var off = 0;
+                    var lim16 = rowBytes - 16;
+                    for (; off <= lim16; off += 16)
+                    {
+                        var v = Sse2.LoadVector128(s + off);
+                        Sse2.Store(d + off, Sse2.Or(Ssse3.Shuffle(v, shuffle128), alpha128));
+                    }
+                    for (; off < rowBytes; off += 4)
+                    {
+                        byte r = s[off + 2], g = s[off + 1], b = s[off];
+                        d[off] = r;
+                        d[off + 1] = g;
+                        d[off + 2] = b;
+                        d[off + 3] = 255;
+                    }
+                }
+            }
+            else if (!bgra && Avx2.IsSupported)
+            {
+                var alpha256 = Vector256.Create(0xFF000000u).AsByte();
+                var alpha128 = Vector128.Create(0xFF000000u).AsByte();
+                for (var y = 0; y < height; y++)
+                {
+                    var s = basePtr + (nuint)(y * pitch);
+                    var d = basePtr + (nuint)(y * rowBytes);
+                    var off = 0;
+                    var lim32 = rowBytes - 32;
+                    for (; off <= lim32; off += 32)
+                        Avx.Store(d + off, Avx2.Or(Avx.LoadVector256(s + off), alpha256));
+                    var lim16 = rowBytes - 16;
+                    for (; off <= lim16; off += 16)
+                        Sse2.Store(d + off, Sse2.Or(Sse2.LoadVector128(s + off), alpha128));
+                    for (; off < rowBytes; off += 4)
+                    {
+                        byte r = s[off], g = s[off + 1], b = s[off + 2];
+                        d[off] = r;
+                        d[off + 1] = g;
+                        d[off + 2] = b;
+                        d[off + 3] = 255;
+                    }
+                }
+            }
+            else
+            {
+                var red = bgra ? 2 : 0;
+                var blue = bgra ? 0 : 2;
+                for (var y = 0; y < height; y++)
+                {
+                    var src = y * pitch;
+                    var dst = y * rowBytes;
+                    for (var x = 0; x < width; x++, src += 4, dst += 4)
+                    {
+                        byte r = data[src + red], g = data[src + 1], b = data[src + blue];
+                        data[dst] = r;
+                        data[dst + 1] = g;
+                        data[dst + 2] = b;
+                        data[dst + 3] = 255;
+                    }
+                }
             }
         }
 
@@ -249,9 +428,26 @@ public sealed class GameFrames : IDisposable
     /// <summary>A JPEG of the current game picture, at most the configured width.</summary>
     public async Task<byte[]> ScreenshotAsync()
     {
-        if (viewport is null || !viewport.IsCompletedSuccessfully)
+        IDalamudTextureWrap source;
+        IDalamudTextureWrap? ownedOneShot = null;
+        if (viewport is { IsCompletedSuccessfully: true } live)
+        {
+            source = live.Result;
+        }
+        else if (!config.CaptureGif && !config.BlurVoicedDialogue && config.CaptureScreenshot)
+        {
+            // Screenshot-only mode (e.g. Low preset): request a single pre-ImGui snapshot on the next draw frame.
+            TaskCompletionSource<IDalamudTextureWrap> tcs;
+            lock (gate)
+                tcs = oneShotWaiter ??= new TaskCompletionSource<IDalamudTextureWrap>(TaskCreationOptions.RunContinuationsAsynchronously);
+            ownedOneShot = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            source = ownedOneShot;
+        }
+        else
+        {
             throw new InvalidOperationException(Error ?? "The game picture is not ready yet.");
-        var source = viewport.Result;
+        }
+
         var maxWidth = Math.Clamp(config.ScreenshotMaxWidth, 480, 3840);
         IDalamudTextureWrap? scaled = null;
         try
@@ -275,20 +471,30 @@ public sealed class GameFrames : IDisposable
         finally
         {
             scaled?.Dispose();
+            ownedOneShot?.Dispose();
         }
     }
 
-    private void Release()
+    private void ReleaseContinuousViewport()
     {
         if (viewport is { IsCompletedSuccessfully: true })
             viewport.Result.Dispose();
         viewport = null;
+    }
+
+    private void Release()
+    {
+        ReleaseContinuousViewport();
+        TaskCompletionSource<IDalamudTextureWrap>? pending;
         lock (gate)
         {
+            pending = oneShotWaiter;
+            oneShotWaiter = null;
             frames.Clear();
             pendingLines.Clear();
             pendingLineShot = null;
         }
+        pending?.TrySetCanceled();
     }
 
     public void Dispose() => Release();
