@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting & Common Fixes
+    url: https://github.com/KonyAHS/HachidoriFfxiv/blob/main/docs/TROUBLESHOOTING.md
+    about: Check common setup, WebView2, audio, Linux/Steam Deck, and hover fixes first.
+  - name: Feature & Setup Documentation
+    url: https://github.com/KonyAHS/HachidoriFfxiv/blob/main/docs/FEATURES.md
+    about: Read detailed guides on popups, Freeze Frame, Anki presets, controller mode, and GSM.
+  - name: Report a Security Vulnerability
+    url: https://github.com/KonyAHS/HachidoriFfxiv/security/advisories/new
+    about: Privately report a security vulnerability instead of opening a public issue.

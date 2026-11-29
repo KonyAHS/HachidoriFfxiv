@@ -1,0 +1,99 @@
+name: Bug Report
+description: Report a bug, crash, hover/lookup issue, or Anki mining problem in Hachidori for FFXIV.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug!
+        Before opening an issue, please check [Troubleshooting & Limits](https://github.com/KonyAHS/HachidoriFfxiv/blob/main/docs/TROUBLESHOOTING.md) and search existing issues.
+
+  - type: input
+    id: plugin_version
+    attributes:
+      label: Plugin Version
+      description: Found in `/xlplugins` or `/hachidori diag` (e.g. `2.1.0`).
+      placeholder: "2.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System / Platform
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (Wine / Proton)
+        - Steam Deck (SteamOS)
+        - macOS (XIV on Mac)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: dictionary_source
+    attributes:
+      label: Dictionary Source & Mode
+      description: Which setup mode are you using in `/hachidori` → Setup?
+      options:
+        - Built-in Dictionaries
+        - Hachidori Browser Extension (Live)
+        - Hachidori Browser Extension (Offline Sync)
+        - Keep GSM
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: popup_renderer
+    attributes:
+      label: Popup Renderer
+      options:
+        - Hachidori Web (WebView2)
+        - ImGui
+        - Not sure
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Describe the bug clearly, including what you expected to happen versus what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps to trigger the issue in-game.
+      placeholder: |
+        1. Open dialogue / chat / tooltip in FFXIV
+        2. Hold scan key and hover '...'
+        3. Click '...'
+        4. Observe error or unexpected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics & Logs (`/hachidori diag` / `/hachidori logs`)
+      description: |
+        Paste the output of `/hachidori diag` and any relevant excerpts from `/hachidori logs` (or drag-and-drop the exported log file here).
+        Please review exported logs before attaching to ensure no personal information or API keys are included.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission Checklist
+      options:
+        - label: I checked [Troubleshooting & Limits](https://github.com/KonyAHS/HachidoriFfxiv/blob/main/docs/TROUBLESHOOTING.md) and searched existing issues.
+          required: true
+        - label: I reviewed any attached logs or screenshots to make sure no personal API keys or sensitive data are included.
+          required: true

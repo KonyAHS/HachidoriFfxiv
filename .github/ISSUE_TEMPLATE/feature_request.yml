@@ -1,0 +1,51 @@
+name: Feature Request
+description: Suggest a new feature, workflow improvement, or enhancement for Hachidori for FFXIV.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing your idea! Please search existing issues first to see if something similar has already been suggested.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Hachidori for FFXIV does this relate to?
+      options:
+        - Native Hover & Popups
+        - Anki Mining & Game Media
+        - Controller & Touchpad Mode
+        - Immersion Stats
+        - Built-in / Offline Dictionaries
+        - FFXIV Custom Dictionary
+        - GSM Integration
+        - Performance / Compatibility
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What reading, lookup, or mining workflow friction does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this feature to work.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Alternatives & Additional Context
+      description: Any workarounds you currently use, screenshots, mockups, or references to other tools (optional).
+    validations:
+      required: false
