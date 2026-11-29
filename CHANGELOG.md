@@ -4,6 +4,29 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.1.0
+
+Major feature and usability release introducing a guided Setup & Settings overhaul, Chrome-free Built-in Dictionaries with Yomitan and GSM settings import, voiced dialogue blur for listening practice, overhead speech bubble hover, a Performance presets tab, and 36 immersion achievements.
+
+### Setup Overhaul, Built-in Dictionaries & Standalone Anki Mining
+- **Guided Setup tab, Settings Search & Connection Doctor (#21, #22):** Redesigned `/hachidori` with a **Setup** onboarding tab (**Dictionary Source** picker, **Mining Style** presets — *Keep GSM*, *Lightweight*, *Full Media* — and one-click **Connection Doctor**), live cross-tab **Settings Search**, and contextual tab filtering that hides irrelevant options.
+- **Standalone Built-in Dictionaries (no Chrome required) (#21):** Import Yomitan `.zip` dictionaries directly into `hdw_native.dll` via file picker or path, toggle/reorder/remove local dictionaries in **Connection**, and install **JMdict (EN)** or the **FFXIV Custom Dictionary** in one click.
+- **Unified Anki Card Mapping & Dry-Run Preview (#21):** Adds live AnkiConnect deck, note type, and field dropdowns with one-click presets (**Lapis**, **JPMN**, **Senren**, **Kaishi**, **Smart Auto-Map**), inline SVG pitch-accent graphs (`{pitch-accent-graphs}` / `{pitch-accent-graphs-jj}`), offline `overwrite` duplicate updates, and **Dry-Run Preview** to inspect a sample card before adding a note.
+- **One-click managed FFmpeg download (Windows) (#21):** Downloads and extracts `ffmpeg.exe` directly into the plugin config folder from **Mining → Card Media** or **Connection Doctor** for AVIF/WebP animated clips.
+
+### Yomitan & GameSentenceMiner (GSM) Import
+- **Import Yomitan settings JSON (`Import Yomitan settings…`):** Imports Yomitan Settings backups (*Settings → Backup → Export Settings*) from **Setup**, **Connection**, or **Mining → Anki Card Mapping** to copy your Anki deck, note type, field templates (translating Yomitan and JPMN/Lapis Handlebars markers), duplicate/tag settings, scan preferences, and dictionary priority order — with multi-profile switching.
+- **Dedicated GSM tab & full GSM Anki field mapping:** Promotes **GSM** to an always-visible settings tab with **Import Settings from GSM** (auto-detecting `%AppData%\GameSentenceMiner\config.json` or browsing to a portable install) to copy GSM's Anki note type, fields, media/translation targets, AI provider/keys/prompts, AnkiConnect URL, and FFmpeg path alongside the live WebSocket bridge.
+
+### Listening Practice & Overhead Speech Bubbles
+- **Voiced dialogue blur & voice-finished indicator (`/hachidori blur`, #23):** Renders a click-through frosted-glass blur over native voiced dialogue (`Talk`, `TalkSubtitle`, and optionally `_BattleTalk`, synced with the Reader overlay) with hover reveal, reveal-after-voice, adjustable blur strength and scrim opacity, automatic exemption for non-spoken audio tracks (such as Dragonspeak), custom excluded speakers, and a default green check pip when a voiced line finishes. Also adds **Hide screen tint while active** in controller mode.
+- **Native hover for overhead speech bubbles:** Discovers visible `_MiniTalk` and `Balloon` speech-bubble addons and scans their text nodes with UI depth-layer checks so bubbles behind foreground windows (ChatLog, Journal, tooltips) do not hijack hover, configurable via **Popup → Hover & Scanning → Speech bubbles**.
+
+### Performance Controls, Immersion Achievements & Docs
+- **Performance tab, presets & on-demand clip encoding (#21):** Adds a dedicated **Performance** tab with **Low / Steam Deck**, **Balanced**, and **High / Instant** presets, live estimated RAM/VRAM footprint and cache counts, **Clear All Caches Now**, granular cache/buffer limits (Advanced), and defaults animated clips to **on-demand encoding** (`EagerEncodeClips = false`) to eliminate background FFmpeg CPU spikes during cutscenes.
+- **Expanded Immersion Achievements (36 milestones across 5 categories):** Expands `/hachidori stats` achievements across *Reading Milestones*, *Dialogue & NPCs*, *Kanji & Vocabulary*, *Anki Mining*, and *Streaks & Habits*, evaluated retroactively from all-time history.
+- **Refreshed screenshots & documentation:** Refreshed README screenshots in WebP and updated feature, performance, compatibility, troubleshooting, and FFXIV dictionary guides to cover all new tabs and workflows.
+
 ## v2.0.5
 
 Quick dialogue voice replay, controller dialogue backlog, durable build-stamped diagnostics, consistent Anki template resolution, and expanded FFXIV raid dictionary coverage.

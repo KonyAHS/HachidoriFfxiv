@@ -43,10 +43,9 @@ Dictionary revision `2026.11.24.1` (game snapshot **7.58**) contains
 
 ## Import
 
-1. Download [`FFXIV-Hachidori-JP-EN.zip`](https://github.com/KonyAHS/HachidoriFfxiv/releases/latest/download/FFXIV-Hachidori-JP-EN.zip)
-   (you can also open this link from inside FFXIV via `/hachidori config` → **Quick Guide** or **Connection**).
-2. In Hachidori (or Yomitan), open **Settings → Dictionaries** and import
-   `FFXIV-Hachidori-JP-EN.zip`.
+1. **Built-in Dictionaries (one-click):** In FFXIV, open `/hachidori` → **Setup** (or **Connection**) and click **Install FFXIV Dictionary** to download and import it automatically.
+2. **Hachidori Browser Extension / Yomitan:** Download [`FFXIV-Hachidori-JP-EN.zip`](https://github.com/KonyAHS/HachidoriFfxiv/releases/latest/download/FFXIV-Hachidori-JP-EN.zip)
+   (you can also open this link from inside FFXIV via `/hachidori` → **Setup**), then in Hachidori (or Yomitan) open **Settings → Dictionaries** and import `FFXIV-Hachidori-JP-EN.zip`.
 3. Enable **FFXIV Hachidori JP–EN** and place it above your general dictionaries
    if you prefer FFXIV meanings first. Keep your general dictionaries enabled.
 4. Try `ヤ・シュトラ`, `ラマチ`, `ゼノス`, `クリ目`, `取り抜け`, `頭割り`,

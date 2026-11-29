@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
-    <Version>2.0.5</Version>
+    <Version>2.1.0</Version>
     <Author>Hachidori for FFXIV contributors</Author>
     <RepoUrl>https://github.com/KonyAHS/HachidoriFfxiv</RepoUrl>
     <IconUrl>https://raw.githubusercontent.com/KonyAHS/HachidoriFfxiv/main/assets/hachidori-icon.png</IconUrl>
@@ -11,7 +11,7 @@
     <PathMap>$(MSBuildProjectDirectory)=/_/HachidoriFfxiv</PathMap>
     <Name>Hachidori for FFXIV</Name>
     <Punchline>Yomitan-style Japanese popup dictionary for FFXIV, powered by Hachidori / hoshidicts.</Punchline>
-    <Description>Hover native Japanese dialogue, battle talk and chat for nested dictionary popups, pitch accent, frequencies and Anki mining. Includes an optional reader overlay and search window. Requires Hachidori sharing through the Hachidori Relay Anki add-on.</Description>
+    <Description>Hover native Japanese dialogue, subtitles, battle talk, speech bubbles, chat, and frozen tooltips for Hachidori popups, audio, immersion stats, and one-click Anki mining with game media. Works standalone with built-in Yomitan dictionaries or linked with the Hachidori browser extension.</Description>
     <Tags>japanese;dictionary;yomitan;anki;language learning</Tags>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

@@ -11,14 +11,34 @@ Figures come from the plugin's default settings and one Windows 11 session with 
 | Part | Memory | CPU / GPU | Runs when | How to reduce it |
 | --- | --- | --- | --- | --- |
 | Text capture & hover lookups | A few MB | Tiny per frame; text is re-read only when it changes | Always | — |
-| Popup window (WebView2, Windows) | ~300 MB private, in separate processes (*measured*) | 0% when idle (*measured*) | From plugin load | Use the built-in renderer instead |
-| Voice line recording | ~23 MB (2-minute buffer) | One light background thread | **Voice line** on | Shorter buffer, or turn off |
-| Screenshots | One full-resolution copy of the game image in VRAM | One GPU copy per frame | **Screenshot** or **Animation** on | Turn off both |
-| Animated clips | ~56 MB of frames | Screen sampling 12 times a second; an encode per dialogue line | **Animation** on | Smaller, shorter, lower FPS, or off |
-| Offline mode | Dictionary files mapped from disk, not copied into RAM | Only on lookups | Chrome is not linked | — |
+| Popup window (WebView2, Windows) | ~300 MB private, in separate processes (*measured*) | 0% when idle (*measured*) | From plugin load | Switch **Popup renderer** to **Built-in** |
+| Voice line recording | ~23 MB (2-minute buffer) | One light background thread | **Sentence audio** includes game voice | Shorter buffer in **Performance**, or turn off |
+| Screenshots & voiced blur | One full-resolution copy of the game image in VRAM | One GPU copy per frame | **Screenshot**, **Animation**, or **Voiced blur** on | Turn them off |
+| Animated clips | ~56 MB live ring + cached raw frames (on-demand) | Screen sampling 12×/s; FFmpeg runs only when mining (default) | **Visual capture** set to an animation format | Smaller, shorter, lower FPS, or **Screenshot only** |
+| Offline / Built-in dictionaries | Dictionary files mapped from disk, not copied into RAM | Only on lookups | Built-in mode or Chrome not linked | — |
 | Immersion stats | Small | Saves every 15 s, off the game thread | Always | — |
 
-With everything on at default settings, expect an estimated **100–150 MB more in the game process** plus **~300 MB in WebView2's own processes**. On Linux, Steam Deck and macOS the WebView2 part does not exist.
+With everything on at default settings, expect an estimated **100–150 MB more in the game process** plus **~300 MB in WebView2's own processes** (open `/hachidori` → **Performance** to see your live estimated footprint and cache usage). On Linux, Steam Deck and macOS the WebView2 part does not exist.
+
+---
+
+## Premade Presets
+
+Open `/hachidori` → **Performance → Performance Presets** to switch hardware baselines in one click:
+
+| Setting | Low / Steam Deck | Balanced *(default)* | High / Instant |
+| --- | --- | --- | --- |
+| **Popup renderer** | Built-in | WebView2 *(if supported)* | WebView2 *(if supported)* |
+| **Animated clips** | Off | On (720 px, 12 FPS, 3 s) | On (960 px, 15 FPS, 4 s) |
+| **Clip encoding** | On-demand | On-demand (Low CPU) | Pre-encode every line |
+| **Voice ring buffer** | 45 s (~9 MB) | 120 s (~23 MB) | 240 s (~46 MB) |
+| **Lookup / Segment / Audio caches** | 128 / 64 / 16 | 512 / 128 / 64 | 1024 / 256 / 128 |
+| **Line screenshot / Voice replay caches** | 8 / 8 | 24 / 24 | 60 / 60 |
+| **Cached animated clips** | 2 | 4 | 20 |
+| **Parallel FFmpeg encodes** | 1 | 1 | 2 |
+| **History size** | 50 | 100 | 250 |
+
+Turn on **Show advanced** in **Performance** to tune any cache or buffer limit individually (setting a cache to `0` disables it), or click **Clear All Caches Now** to flush memory immediately.
 
 ---
 
@@ -42,14 +62,14 @@ On Windows, popups are drawn by a real Microsoft Edge WebView2 instance (the sam
 - *Measured:* ~300 MB private memory (~470 MB working set, which double-counts shared pages). Used 0 ms of CPU over 10 idle seconds. The overlay is hidden when no popup is open.
 - Starts with the plugin and stays running. Turning it off hides it straight away, but the processes only exit when the plugin reloads or the game closes.
 
-**Built-in renderer instead:** In **Popup**, turn on **Show advanced** and turn off **Render popups with Hachidori Web (WebView2)**, then reload the plugin. Popups are then drawn with Dalamud's own UI, with no extra processes. You lose exact theme layout, custom CSS and theme scripts (see the [Feature Guide](FEATURES.md#popups--themes-webview2--imgui-fallback)). This renderer is always used on Linux, Steam Deck and macOS.
+**Built-in renderer instead:** In **Popup → Look, Renderer & Size** or **Performance → Quick Performance Controls**, switch **Popup renderer** to **Built-in (Themed)** or **Built-in (Minimal)**, then reload the plugin. Popups are then drawn with Dalamud's own UI, with no extra processes. You lose exact theme layout, custom CSS and theme scripts (see the [Feature Guide](FEATURES.md#popups--themes-webview2--imgui-fallback)). This renderer is always used on Linux, Steam Deck and macOS.
 
 ### Voice line recording
 
 Records the last stretch of game audio so a voice line can be cut out when you mine a card.
 
 - Stored as mono 48 kHz audio at **~11.5 MB per minute** of buffer.
-- Default buffer is 2 minutes, **~23 MB**. **Voice ring buffer (s)** under **Mining → Show advanced** sets it from 30 s to 5 min (**~6–58 MB**).
+- Default buffer is 2 minutes, **~23 MB**. **Voice ring buffer (s)** under **Performance → Cache Sizes & Buffer Limits (Advanced)** sets it from 30 s to 5 min (**~6–58 MB**).
 - The buffer has a fixed size and never grows. A shorter buffer means you cannot mine lines that played longer ago.
 
 ### Animated clips
@@ -57,17 +77,17 @@ Records the last stretch of game audio so a voice line can be cut out when you m
 The plugin keeps recent screen frames so each dialogue line can become a short animated clip.
 
 - Each frame is stored uncompressed: width × height × 4 bytes. At the default 720 px wide on a 16:9 screen, that is **~1.2 MB per frame**.
-- It keeps the clip length plus one second. Defaults (3 s at 12 FPS) mean ~48 frames, **~56 MB**.
+- The live ring keeps the clip length plus one second. Defaults (3 s at 12 FPS) mean ~48 frames, **~56 MB**.
 - The highest settings (1280 px, 24 FPS, 8 s) mean ~216 frames of ~3.7 MB, **about 800 MB**. Raise **Animation width**, **FPS** and **length** with care.
-- Finished clips are compressed straight away. Only the last 6 lines' clips are kept, as small files.
+- By default (**On-demand when mining**), recent lines (4 by default, configurable via **Cached animated clips**) keep raw frames ready in RAM and only run FFmpeg when you mine. Switching to **Pre-encode every line** compresses clips right away so cached clips stay tiny at the cost of background FFmpeg CPU.
 
-### Offline mode
+### Offline & built-in dictionaries
 
-Offline dictionaries are memory-mapped: Windows reads pages from disk when a lookup touches them, and can drop them under memory pressure. A large dictionary collection does not become an equal amount of RAM. Dictionaries load on the first offline lookup, not at startup, and stay unloaded while Chrome is linked.
+Built-in and synced offline dictionaries are memory-mapped: Windows reads pages from disk when a lookup touches them, and can drop them under memory pressure. A large dictionary collection does not become an equal amount of RAM. Dictionaries load on the first local lookup, not at startup, and stay unloaded while Chrome is linked.
 
 ### Everything else
 
-Lookup results are cached (up to 512 lookups), as are word splits and pronunciation audio. Line history keeps 100 lines by default (**History size** in **Reader**). Stats keep capped lists (500 mined cards, 200 recent dialogue lines) and grow slowly with days played. *Measured:* 80 KB on disk. Together these stay in the low tens of MB.
+Lookup results (512 by default), word segments (128), pronunciation audio (64), line screenshots (24), voice replays (24), and line history (100) are all capped and configurable under **Performance → Cache Sizes & Buffer Limits (Advanced)**. Stats keep capped lists (500 mined cards, 200 recent dialogue lines) and grow slowly with days played. *Measured:* 80 KB on disk. Together these stay in the low tens of MB.
 
 ---
 
@@ -83,7 +103,7 @@ Lookup results are cached (up to 512 lookups), as are word splits and pronunciat
 
 ## GPU
 
-- **Screenshot or Animation on:** the plugin keeps a copy of the game image from before plugin windows are drawn, so cards show no popups. The copy is refreshed each frame. It costs one full-resolution texture in VRAM (**~15 MB at 1440p, ~33 MB at 4K**) and a texture copy per frame. Both are freed when Screenshot and Animation are both off.
+- **Screenshot, Animation, or Voiced dialogue blur on:** the plugin keeps a copy of the game image from before plugin windows are drawn, so cards show no popups and voiced blur samples the live scene cleanly. The copy is refreshed each frame. It costs one full-resolution texture in VRAM (**~15 MB at 1440p, ~33 MB at 4K**) and a texture copy per frame. Both are freed when all three are off.
 - **Animation on:** the image is also scaled down and read back to system memory 12 times a second (at the default FPS).
 - **WebView2 popups** use their own GPU process. It only draws while a popup is visible.
 
@@ -94,9 +114,10 @@ Lookup results are cached (up to 512 lookups), as are word splits and pronunciat
 | Item | Size | Notes |
 | --- | --- | --- |
 | Plugin + offline engine | ~6 MB | Plugin DLL plus `hdw_native.dll` |
-| Offline dictionaries | Same as in Hachidori | *Measured:* 18 dictionaries ≈ 620 MB. Only changed dictionaries are downloaded on each sync. |
+| Offline / Built-in dictionaries | Same as in Hachidori / Yomitan | *Measured:* 18 dictionaries ≈ 620 MB. Only changed dictionaries are downloaded on each sync. |
 | WebView2 data | ~140 MB (*measured*) | Browser cache and profile in the plugin config folder |
 | Hachidori Web bundle | ~5 MB | Cached copy of Hachidori's popup UI |
+| Managed FFmpeg *(optional, Windows)* | ~130 MB | Only present if you click **Download FFmpeg** (`bin/ffmpeg.exe`) |
 | Stats | Tens to hundreds of KB | Saved every 15 s when changed. Optional CSV/SQLite exports append as you read. |
 
 All of it lives under `%AppData%\XIVLauncher\pluginConfigs\HachidoriFfxiv`. Screenshots, audio and clips are not saved there. They go straight to Anki through AnkiConnect. FFmpeg uses one short-lived temporary file per encode.
@@ -107,8 +128,9 @@ All of it lives under `%AppData%\XIVLauncher\pluginConfigs\HachidoriFfxiv`. Scre
 
 By default all traffic stays on your machine (`127.0.0.1`): Hachidori Relay in Anki, AnkiConnect, and a local TTS server if you set one up. Traffic leaves your machine only when:
 
-- **Hachidori Web bundle sync** downloads Hachidori's popup UI from GitHub, if no matching browser extension is installed. Turn off **Auto-sync Hachidori Web when Hachidori updates** (Popup, Show advanced) to stop this.
-- **Pronunciation audio** sources in your Hachidori settings point to online servers.
+- **Hachidori Web bundle sync** downloads Hachidori's popup UI from GitHub, if no matching browser extension is installed. Turn off **Auto-sync Hachidori Web when Hachidori updates** (**Popup → Look, Renderer & Size → Show advanced**) to stop this.
+- **One-click downloads** you trigger explicitly: **Install JMdict (EN)**, **Install FFXIV Dictionary**, or **Download FFmpeg** (Windows).
+- **Pronunciation audio** sources point to online servers (e.g., JapanesePod101 or your configured Hachidori audio sources).
 - **Sentence translation** uses a cloud provider (Gemini, Groq, OpenAI-compatible, Z.ai, DeepL). Only the sentence and nearby dialogue are sent, and only when you mine.
 - **The GSM text feed** is off by default. When on, it listens on a local port (`6677`).
 
@@ -116,8 +138,10 @@ By default all traffic stays on your machine (`127.0.0.1`): Hachidori Relay in A
 
 ## Lighter Setups
 
-**Low RAM (8–16 GB):** Use the built-in popup renderer (saves ~300 MB), keep animation at default size or turn it off, and shorten the voice buffer to 30–60 s.
+**One-click presets:** Open `/hachidori` → **Performance** and pick **Low / Steam Deck**, or choose **Lightweight** / **Keep GSM** in **Setup**.
 
-**Weak CPU / Steam Deck:** Turn off **Animation**, or set it to GIF at 8 FPS and 480 px. Keep the voice buffer short. Offline mode is cheap to run and avoids keeping Chrome open, which usually saves more than it costs.
+**Low RAM (8–16 GB):** Switch **Popup renderer** to **Built-in** (saves ~300 MB), keep animation on **Screenshot only** or default size with on-demand encoding, and shorten the voice buffer to 30–60 s.
 
-**Lookups only, no mining:** Turn off **Screenshot**, **Voice line** and **Animation** in **Mining**. What remains is text capture, the popup and stats, which cost very little on their own.
+**Weak CPU / Steam Deck:** Use the **Low / Steam Deck** preset (disables animations and WebView2, shrinks caches). If you still want animations, set GIF at 8 FPS and 480 px with **On-demand when mining**. Built-in / offline dictionaries avoid keeping Chrome open, which usually saves more than they cost.
+
+**Lookups only, no mining:** Set **Visual capture** and **Sentence audio** to **Off** in **Mining → Card Media**. What remains is text capture, the popup and stats, which cost very little on their own.

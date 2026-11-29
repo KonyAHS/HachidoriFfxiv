@@ -4,21 +4,26 @@
 
 | Symptom | What to check |
 | --- | --- |
-| **No host connected** | Keep Anki and Chrome running, verify **Sharing through Anki** in Hachidori **Settings → Sharing**, then run `/hachidori reconnect`. Update Hachidori and Hachidori Relay if outdated. |
-| **Popups using ImGui instead of Hachidori Web** | Automatic on Linux, Steam Deck, and macOS (WebView2 + DirectComposition is Windows-only). On Windows, check **Popup → Appearance** in `/hachidori config`, verify **Microsoft Edge WebView2 Runtime** is installed, and click **Sync Hachidori Web now**. |
-| **No popup on hover** | Check your **Scan key** in **Popup**, verify FFXIV's text language is Japanese, and enable **Show native hover targets (debug)** under **Popup → Advanced**. |
+| **No host connected** | Check **Setup → Connection Doctor** for the exact failing hop. If using **Hachidori Browser Extension**, keep Anki and Chrome running, verify **Sharing through Anki** in Hachidori **Settings → Sharing**, and run `/hachidori reconnect`. Or switch **Dictionary Source** to **Built-in Dictionaries** in **Setup** to run without Chrome. |
+| **Popups using ImGui instead of Hachidori Web** | Automatic on Linux, Steam Deck, and macOS (WebView2 + DirectComposition is Windows-only). On Windows, check **Popup → Look, Renderer & Size** in `/hachidori`, verify **Popup renderer** is set to **Hachidori Web (WebView2)** and **Microsoft Edge WebView2 Runtime** is installed, then click **Sync Web UI**. |
+| **No popup on hover** | Check your **Scan key** in **Popup → Hover & Scanning**, verify FFXIV's text language is Japanese, and enable **Show hover target boxes (debug)** under **Popup → Hover & Scanning → Show advanced**. |
+| **Speech bubbles not hovering** | Enable **Speech bubbles** in **Popup → Hover & Scanning**. Bubbles hidden behind foreground windows (such as ChatLog, Journal, or tooltips) are intentionally ignored so they don't hijack hover. |
+| **Voiced dialogue blur not working / blurring dragons** | Toggle with `/hachidori blur` or check **Reader → Voiced Dialogue & Listening**. Run `/hachidori diag` to verify voice detection is active. Non-spoken audio (e.g., Dragonspeak) is skipped when **Except non-spoken audio** is on; add specific NPC names to **Excluded speakers** under **Show advanced**. |
 | **Tooltip vanishes before hovering** | Press `Ctrl + Shift + F` (or run `/hachidori freeze`) while the tooltip is open to scan it in Freeze Frame. |
-| **No chat popup** | Enable **Include chat** in **Popup** and **Chat** in **Reader & Text**. Lines with inline icons can offset hover positions slightly. |
-| **No pronunciation audio / MP3 fails on Linux/macOS** | Check audio API port `19633` and Hachidori audio sources. On Linux/Steam Deck/macOS, Wine's Media Foundation often lacks MP3/AAC codecs — install host `ffmpeg` (or set its path in **Mining → Advanced**) or prefer Ogg/Opus sources. |
-| **Voice recording on Linux / macOS / older Win 10** | Linux/Steam Deck and Windows 10 older than 2004 fall back to system-output loopback (lower other apps' audio for cleaner clips). On macOS, CoreAudio lacks built-in loopback — use **TTS** in **Mining** or a virtual loopback driver. |
-| **Offline mode not answering** | Check **Connection** for warnings, then open Chrome with Hachidori once and click **Sync now**. |
+| **No chat popup** | Enable **Include chat** in **Popup → Hover & Scanning** and **Chat** in **Reader → Captured Text & Player Name**. Lines with inline icons can offset hover positions slightly. |
+| **No pronunciation audio / MP3 fails on Linux/macOS** | Check audio API port `19633` and Hachidori audio sources. On Linux/Steam Deck/macOS, Wine's Media Foundation often lacks MP3/AAC codecs — install host `ffmpeg` (or set its path in **Mining → Card Media → Show advanced**) or prefer Ogg/Opus sources. |
+| **Voice recording on Linux / macOS / older Win 10** | Linux/Steam Deck and Windows 10 older than 2004 fall back to system-output loopback (lower other apps' audio for cleaner clips). On macOS, CoreAudio lacks built-in loopback — use **TTS** in **Mining → Card Media** or a virtual loopback driver. |
+| **Built-in or Offline dictionaries not answering** | Check **Setup → Connection Doctor** and **Connection** for warnings. In **Built-in Dictionaries** mode, ensure at least one dictionary is imported and enabled; in **Hachidori Browser Extension** mode, open Chrome with Hachidori once and click **Sync Now**. |
+| **Yomitan settings import fails ("too large")** | Export Settings JSON from **Yomitan → Settings → Backup → Export Settings** (not a Dictionary Collection database dump). Import dictionary `.zip` files separately via **Import Yomitan `.zip`…**. |
+| **High RAM or CPU spikes during cutscenes** | Open `/hachidori` → **Performance**, choose **Balanced** (uses on-demand clip encoding) or **Low / Steam Deck**, or click **Clear All Caches Now**. |
 | **Controller still moves the game** | Enable **"Enable plugin gamepad input"** in Dalamud settings. |
-| **GSM not connecting** | Check the **GSM** tab for a port-in-use warning and pick another port. |
+| **GSM not connecting** | Check the **GSM** tab for a port-in-use warning and pick another port (`6677`, `2333`, `9001`, or custom). |
 | **Old development build** | Disable any old local dev copy before installing the release build. `/hoshi` stays available as an alias and `Hoshidori.json` migrates automatically when possible. |
 
 ## Exporting Diagnostics
 
-Run `/hachidori logs` in-game to export a redacted diagnostic log locally. Review the file before attaching it to a [GitHub issue](https://github.com/KonyAHS/HachidoriFfxiv/issues).
+- Run `/hachidori diag` (alias `/hachidori health`) in-game for a one-command health summary of UI capture, speech bubbles, voiced blur, voice detection, WebView2, relay state, and MSQ index.
+- Run `/hachidori logs` in-game to export a redacted diagnostic log locally (it also prints the path to the durable session log that survives crashes). Review the file before attaching it to a [GitHub issue](https://github.com/KonyAHS/HachidoriFfxiv/issues).
 
 ## Scope & Privacy
 

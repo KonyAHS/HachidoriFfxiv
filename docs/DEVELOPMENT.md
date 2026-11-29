@@ -24,8 +24,11 @@ below. `native/compat/hdw_libcxx_sort.hpp` reproduces Emscripten's libc++
 newer Emscripten changes those algorithms, tied results will differ in the
 parity check until the header follows.
 
-The offline checks in `-Verify` run without a host. To compare offline answers
-with live Hachidori (Anki with the Relay and Chrome with Hachidori sharing):
+The offline checks in `-Verify` run without a host (regression checks in
+`tests/HachidoriFfxiv.Checks`, architectural hygiene checks in
+`tests/HachidoriFfxiv.ArchCheck`, and release-notes validation via
+`scripts/release-notes.ps1`). To compare offline answers with live Hachidori
+(Anki with the Relay and Chrome with Hachidori sharing):
 
 ```powershell
 dotnet run -c Release --project tests/HachidoriFfxiv.Parity
