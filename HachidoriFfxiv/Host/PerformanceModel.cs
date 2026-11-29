@@ -161,19 +161,31 @@ public static class PerformanceModel
         int audioCacheSize,
         int maxCachedScreenshots,
         int maxCachedReplayAudio,
-        int maxCachedClips)
+        int maxCachedClips,
+        bool? captureGif = null,
+        int? maxConcurrentEncodes = null,
+        int? gifWidth = null,
+        int? gifFps = null,
+        int? gifSeconds = null)
     {
         if (!useWebViewPopup
             && !eagerEncodeClips
+            && captureGif != true
             && voiceBufferSeconds <= 60
             && lookupCacheSize <= 128
-            && maxCachedScreenshots <= 10)
+            && maxCachedScreenshots <= 10
+            && (maxConcurrentEncodes is null || maxConcurrentEncodes <= 1))
             return PerformancePreset.Low;
 
         if (eagerEncodeClips
             && voiceBufferSeconds >= 200
             && lookupCacheSize >= 1024
-            && maxCachedClips >= 16)
+            && maxCachedClips >= 16
+            && (maxConcurrentEncodes is null || maxConcurrentEncodes >= 2)
+            && (captureGif != true || (
+                (gifWidth is null || gifWidth >= 960)
+                && (gifFps is null || gifFps >= 15)
+                && (gifSeconds is null || gifSeconds >= 4))))
             return PerformancePreset.High;
 
         if (!eagerEncodeClips
@@ -183,7 +195,12 @@ public static class PerformanceModel
             && audioCacheSize == 64
             && maxCachedScreenshots == 24
             && maxCachedReplayAudio == 24
-            && maxCachedClips == 4)
+            && maxCachedClips == 4
+            && (maxConcurrentEncodes is null || maxConcurrentEncodes == 1)
+            && (captureGif != true || (
+                (gifWidth is null || gifWidth == 720)
+                && (gifFps is null || gifFps == 12)
+                && (gifSeconds is null || gifSeconds == 3))))
             return PerformancePreset.Balanced;
 
         return PerformancePreset.Custom;
@@ -208,7 +225,11 @@ public static class PerformanceModel
         int maxCachedReplayAudio,
         int lookupCacheSize,
         int segmentCacheSize,
-        int audioCacheSize)
+        int audioCacheSize,
+        int maxConcurrentEncodes = 1,
+        double encodedClipBaselineMb = 0.35,
+        int screenshotMaxWidth = 1600,
+        float screenshotQuality = 0.85f)
     {
         var webViewMb = platformSupportsWebView2 && useWebViewPopup && followTheme ? 300 : 0;
         var voiceMb = recordVoiceLines
@@ -219,22 +240,50 @@ public static class PerformanceModel
         if (captureGif)
         {
             var width = Math.Clamp(gifWidth, 160, 1280);
-            var height = Math.Max(2, (int)Math.Round(width * 9.0 / 16.0));
+            // Match GameFrames.SampleAsync even-height rounding (& ~1).
+            var height = Math.Max(2, (int)Math.Round(width * 9.0 / 16.0) & ~1);
             var frameBytes = width * (double)height * 4.0;
             var fps = Math.Clamp(gifFps, 2, 24);
             var secs = Math.Clamp(gifSeconds, 1, 10);
             var ringFrames = (secs + 1) * fps;
-            var cachedRawClips = eagerEncodeClips ? 0 : Math.Clamp(maxCachedClips, 0, 40);
-            var rawClipFrames = cachedRawClips * secs * fps;
-            var encodedClipMb = eagerEncodeClips ? Math.Clamp(maxCachedClips, 0, 40) * 0.4 : 0;
+            var clampedClips = Math.Clamp(maxCachedClips, 0, 40);
+            var clampedEncodes = Math.Clamp(maxConcurrentEncodes, 1, 4);
+
+            // On-demand keeps up to maxCachedClips raw RGBA clips until mined.
+            // Eager pre-encoding releases RawFrames once encoded, but holds up to
+            // min(maxCachedClips, maxConcurrentEncodes) in-flight raw clips while FFmpeg runs.
+            var rawClips = eagerEncodeClips
+                ? Math.Min(clampedClips, clampedEncodes)
+                : clampedClips;
+            var rawClipFrames = rawClips * secs * fps;
+
+            var encodedClipMb = 0.0;
+            if (eagerEncodeClips && clampedClips > rawClips)
+            {
+                const double baselinePixelFrames = 720.0 * 404.0 * 12.0 * 3.0;
+                var pixelFrames = width * (double)height * fps * secs;
+                var scale = Math.Pow(Math.Max(0.05, pixelFrames / baselinePixelFrames), 0.85);
+                var perClipMb = Math.Max(0.05, encodedClipBaselineMb) * scale;
+                encodedClipMb = (clampedClips - rawClips) * perClipMb;
+            }
+
             animMb = (int)Math.Ceiling(((ringFrames + rawClipFrames) * frameBytes) / (1024.0 * 1024.0) + encodedClipMb);
         }
 
-        var shotsMb = captureScreenshot && cacheLineScreenshots
-            ? Math.Clamp(maxCachedScreenshots, 0, 100) * 0.25
-            : 0;
+        var shotsMb = 0.0;
+        if (captureScreenshot && cacheLineScreenshots)
+        {
+            var clampedShotW = Math.Clamp(screenshotMaxWidth, 480, 3840);
+            var clampedShotQ = Math.Clamp(screenshotQuality, 0.4f, 1.0f);
+            var widthScale = Math.Pow(clampedShotW / 1600.0, 1.6);
+            var qualityScale = clampedShotQ <= 0.85f
+                ? 0.5 + 0.5 * (clampedShotQ - 0.4) / 0.45
+                : 1.0 + 1.2 * (clampedShotQ - 0.85) / 0.15;
+            shotsMb = Math.Clamp(maxCachedScreenshots, 0, 100) * (0.25 * widthScale * qualityScale);
+        }
+        // Cached replay clips are Ogg Opus (~48–64 kbps mono): ~50 KB average for a ~6–8 s line.
         var replayMb = cacheReplayAudio
-            ? Math.Clamp(maxCachedReplayAudio, 0, 100) * 0.08
+            ? Math.Clamp(maxCachedReplayAudio, 0, 100) * 0.05
             : 0;
         var lineCachesMb = (int)Math.Ceiling(shotsMb + replayMb);
 

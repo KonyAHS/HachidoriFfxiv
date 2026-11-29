@@ -120,10 +120,19 @@ public static class AnimationEncoder
             using (var input = process.StandardInput.BaseStream)
             {
                 var row = width * 4;
+                var fullFrameBytes = height * row;
                 foreach (var frame in frames)
                 {
-                    for (var y = 0; y < height; y++)
-                        await input.WriteAsync(frame.Rgba.AsMemory(y * frame.Width * 4, row), ct).ConfigureAwait(false);
+                    if (frame.Width == width)
+                    {
+                        // Fast path: rows are contiguous (even width matches), send entire frame in 1 write.
+                        await input.WriteAsync(frame.Rgba.AsMemory(0, fullFrameBytes), ct).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        for (var y = 0; y < height; y++)
+                            await input.WriteAsync(frame.Rgba.AsMemory(y * frame.Width * 4, row), ct).ConfigureAwait(false);
+                    }
                 }
             }
 

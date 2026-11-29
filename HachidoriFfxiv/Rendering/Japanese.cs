@@ -22,10 +22,25 @@ public static class Japanese
 
     private static string ToHiragana(string text)
     {
-        var sb = new StringBuilder(text.Length);
-        foreach (var c in text)
-            sb.Append(c is >= 'ァ' and <= 'ヶ' ? (char)(c - 0x60) : c);
-        return sb.ToString();
+        var hasKatakana = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] is >= 'ァ' and <= 'ヶ')
+            {
+                hasKatakana = true;
+                break;
+            }
+        }
+        if (!hasKatakana)
+            return text;
+        return string.Create(text.Length, text, static (dst, src) =>
+        {
+            for (var i = 0; i < src.Length; i++)
+            {
+                var c = src[i];
+                dst[i] = c is >= 'ァ' and <= 'ヶ' ? (char)(c - 0x60) : c;
+            }
+        });
     }
 
     /// <summary>Yomitan's distributeFurigana: ruby only over the kanji runs of a headword.</summary>
@@ -34,43 +49,111 @@ public static class Japanese
         if (string.IsNullOrEmpty(reading) || reading == expression)
             return [new FuriganaSegment(expression, string.Empty)];
 
-        var groups = new List<(bool Kana, string Text)>();
+        var groups = new List<(bool Kana, string Text, string? Hiragana)>(4);
+        var start = 0;
+        var currentKana = false;
+        var anyNonKana = false;
         for (var i = 0; i < expression.Length;)
         {
             var cp = CodePointAt(expression, i);
             var len = cp > 0xFFFF ? 2 : 1;
             var kana = IsKana(cp);
-            if (groups.Count > 0 && groups[^1].Kana == kana)
-                groups[^1] = (kana, groups[^1].Text + expression.Substring(i, len));
-            else
-                groups.Add((kana, expression.Substring(i, len)));
+            if (!kana) anyNonKana = true;
+            if (i == 0)
+            {
+                currentKana = kana;
+            }
+            else if (kana != currentKana)
+            {
+                var sub = expression.Substring(start, i - start);
+                groups.Add((currentKana, sub, currentKana ? ToHiragana(sub) : null));
+                start = i;
+                currentKana = kana;
+            }
             i += len;
         }
+        if (start < expression.Length)
+        {
+            var sub = start == 0 ? expression : expression.Substring(start);
+            groups.Add((currentKana, sub, currentKana ? ToHiragana(sub) : null));
+        }
 
-        if (groups.All(g => g.Kana))
+        if (!anyNonKana)
             return [new FuriganaSegment(expression, string.Empty)];
 
-        var pattern = "^" + string.Concat(groups.Select(g => g.Kana ? Regex.Escape(ToHiragana(g.Text)) : "(.+?)")) + "$";
-        var match = Regex.Match(ToHiragana(reading), pattern);
-        if (!match.Success)
+        // Single non-kana group (e.g. pure kanji compound "冒険者"): no regex/matching needed!
+        if (groups.Count == 1)
             return [new FuriganaSegment(expression, reading)];
 
-        var result = new List<FuriganaSegment>();
-        var groupIndex = 1;
-        foreach (var group in groups)
+        var readingHira = ToHiragana(reading);
+        Span<(int Start, int Length)> captures = groups.Count <= 16
+            ? stackalloc (int, int)[groups.Count]
+            : new (int, int)[groups.Count];
+
+        if (!MatchFuriganaGroups(groups, 0, readingHira, 0, captures))
+            return [new FuriganaSegment(expression, reading)];
+
+        var result = new List<FuriganaSegment>(groups.Count);
+        for (var g = 0; g < groups.Count; g++)
         {
-            if (group.Kana)
+            var grp = groups[g];
+            if (grp.Kana)
             {
-                result.Add(new FuriganaSegment(group.Text, string.Empty));
+                result.Add(new FuriganaSegment(grp.Text, string.Empty));
             }
             else
             {
-                var captured = match.Groups[groupIndex++];
-                result.Add(new FuriganaSegment(group.Text, reading.Substring(captured.Index, captured.Length)));
+                var (capStart, capLen) = captures[g];
+                result.Add(new FuriganaSegment(grp.Text, reading.Substring(capStart, capLen)));
             }
         }
-
         return result;
+    }
+
+    // Exact non-greedy (.+?) matcher matching ^...$ over kana literals and non-kana captures.
+    private static bool MatchFuriganaGroups(
+        List<(bool Kana, string Text, string? Hiragana)> groups,
+        int groupIdx,
+        string readingHira,
+        int readPos,
+        Span<(int Start, int Length)> captures)
+    {
+        if (groupIdx == groups.Count)
+            return readPos == readingHira.Length;
+
+        var grp = groups[groupIdx];
+        if (grp.Kana)
+        {
+            var lit = grp.Hiragana!;
+            if (readPos + lit.Length > readingHira.Length
+                || string.CompareOrdinal(readingHira, readPos, lit, 0, lit.Length) != 0)
+                return false;
+            return MatchFuriganaGroups(groups, groupIdx + 1, readingHira, readPos + lit.Length, captures);
+        }
+
+        // Last group is non-kana: must consume all remaining characters (at least 1).
+        if (groupIdx == groups.Count - 1)
+        {
+            var rem = readingHira.Length - readPos;
+            if (rem < 1) return false;
+            captures[groupIdx] = (readPos, rem);
+            return true;
+        }
+
+        // Non-greedy: try shortest match (>= 1 char) first, jumping directly to next kana literal occurrences.
+        var nextLit = groups[groupIdx + 1].Hiragana!;
+        var searchFrom = readPos + 1;
+        while (searchFrom + nextLit.Length <= readingHira.Length)
+        {
+            var idx = readingHira.IndexOf(nextLit, searchFrom, StringComparison.Ordinal);
+            if (idx < 0)
+                return false;
+            captures[groupIdx] = (readPos, idx - readPos);
+            if (MatchFuriganaGroups(groups, groupIdx + 2, readingHira, idx + nextLit.Length, captures))
+                return true;
+            searchFrom = idx + 1;
+        }
+        return false;
     }
 
     private const string SmallKana = "ぁぃぅぇぉゃゅょゎゕゖァィゥェォャュョヮヵヶ";

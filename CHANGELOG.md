@@ -4,6 +4,19 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.1.1
+
+Performance optimization sweep across the Low / Steam Deck and High / Instant extremes, accurate performance preset memory estimation, configurable Voice / BGM audio mixing for mined cards, and comprehensive diagnostic log exports.
+
+### Performance Sweep (Low & High Extremes)
+- **Low / Steam Deck & per-frame optimizations (#24):** Releases the persistent `AutoUpdate` GPU backbuffer copy when animations and voiced blur are off (using one-shot captures for screenshots), shuts down `msedgewebview2.exe` off-thread immediately when switching to Built-in / Low (~300 MB reclaimed without reload), replaces FIFO caches with O(1) bounded LRU caches that trim immediately on preset/limit changes without wiping warm entries, eliminates per-frame GC allocations across `LineTimeline`, `RichText`, `EntryView`, `PopupManager`, `GamepadNavigator`, `NativeTextHover`, `NameKana`, and `Japanese.DistributeFurigana`, and fixes an O(gap) AFK silent-gap clearing stall in `AudioRing`.
+- **High / Instant & media encoding pipeline optimizations (#25):** Adds generation-aware bounded LRU caches for offline WebView2 RPCs (`HachidoriWebAdapter`), zero-allocation WebView2 idle checks and immutable rect snapshots, AVX2/SSSE3 SIMD `GameFrames.ToRgba` packing (~5.5× faster at 960p), single-write FFmpeg frame piping (540× fewer syscalls per clip), an event-driven encode pool honoring `MaxConcurrentEncodes` with bounded queued raw frames, SIMD audio DSP, and a 2.8–5.5× faster built-in `GifEncoder`.
+- **Accurate performance preset memory estimation & switching (#26):** Accounts for in-flight raw RGBA clips during eager encoding (`min(MaxCachedClips, MaxConcurrentEncodes)`), scales encoded clip estimates by format (AVIF / WebP / GIF) and dimensions, matches `GameFrames` even-height rounding (`& ~1`), scales screenshot cache estimates by width/quality, displays live per-preset MB estimates on all three preset tiles, restores `CaptureGif` and `FollowHachidoriTheme` cleanly when switching back from Low / Minimal, and wires immediate performance updates to advanced sliders.
+
+### Voice / BGM Audio Mixing & Detailed Diagnostics
+- **Configurable Voice / BGM mix on mined voice cards:** Lets you keep FFXIV's live in-game audio mix (`Same as in-game`), extract clean voice + clean OST from game files at a custom BGM level (`Clean voice + custom BGM level`), or extract pure dry dialogue voice (`Clean voice only`), and adds live in-game BGM / Voice slider matching for clean SCD fallbacks and TTS OST mixing.
+- **Detailed diagnostic log exports (schema v2):** Expands `/hachidori logs` and **Export Debug Log** with per-frame timing & slow-frame hitch telemetry (`PerfTelemetry`), GC & ThreadPool health, cache hit/miss/eviction metrics, live buffer footprints vs configured caps, UI addon interop health, a dedicated warnings/errors ring that survives debug traffic, and rotating session log files on disk (`DiagnosticReport`).
+
 ## v2.1.0
 
 Major feature and usability release introducing a guided Setup & Settings overhaul, Chrome-free Built-in Dictionaries with Yomitan and GSM settings import, voiced dialogue blur for listening practice, overhead speech bubble hover, a Performance presets tab, and 36 immersion achievements.

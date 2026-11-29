@@ -37,6 +37,7 @@ public sealed class LocalEngine : IDisposable
     public const string PersonalDictionaryTitle = "Hachidori Custom Dictionary";
     private const string KanjiWordFrequencyDictionary = "Bee's Ultimate Kanji Dictionary";
     private static readonly string[] FrequencyOrders = ["auto", "ascending", "descending", "disabled"];
+    private static readonly CompareInfo EnUsCompare = CultureInfo.GetCultureInfo("en-US").CompareInfo;
     private const int MaxLookupTextBytes = 4 * 1024;
 
     private readonly NativeEngine native;
@@ -156,11 +157,18 @@ public sealed class LocalEngine : IDisposable
     // not word ranks (#724).
     private static void WithoutKanjiWordFrequencies(JsonArray results)
     {
-        foreach (var term in results.Select(r => r?["term"]).OfType<JsonObject>())
+        for (var r = 0; r < results.Count; r++)
         {
+            if (results[r]?["term"] is not JsonObject term) continue;
             if (term["frequencies"] is not JsonArray frequencies) continue;
-            var index = frequencies.ToList().FindIndex(g => Text(g?["dictionary"]) == KanjiWordFrequencyDictionary);
-            if (index != -1) frequencies.RemoveAt(index);
+            for (var i = 0; i < frequencies.Count; i++)
+            {
+                if (Text(frequencies[i]?["dictionary"]) == KanjiWordFrequencyDictionary)
+                {
+                    frequencies.RemoveAt(i);
+                    break;
+                }
+            }
         }
     }
 
@@ -197,23 +205,73 @@ public sealed class LocalEngine : IDisposable
 
     public static JsonArray ExpandDefinitionTags(string definitionTags, IReadOnlyDictionary<string, JsonObject>? bank)
     {
-        var tags = new List<(string Name, string Category, double Order, double Score, string Notes)>();
-        foreach (var name in ParseTagList(definitionTags).Distinct())
+        if (string.IsNullOrEmpty(definitionTags))
+            return new JsonArray();
+
+        List<(string Name, string Category, double Order, double Score, string Notes)>? tags = null;
+        HashSet<string>? seen = null;
+        var pos = 0;
+        var len = definitionTags.Length;
+        while (pos < len)
         {
+            while (pos < len && definitionTags[pos] == ' ') pos++;
+            if (pos >= len) break;
+            var start = pos;
+            while (pos < len && definitionTags[pos] != ' ') pos++;
+            var name = definitionTags.Substring(start, pos - start);
+            if (tags is not null)
+            {
+                if (tags.Count <= 16)
+                {
+                    var dup = false;
+                    for (var k = 0; k < tags.Count; k++)
+                    {
+                        if (string.Equals(tags[k].Name, name, StringComparison.Ordinal))
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (dup) continue;
+                }
+                else
+                {
+                    if (seen is null)
+                    {
+                        seen = new HashSet<string>(tags.Count + 4, StringComparer.Ordinal);
+                        for (var k = 0; k < tags.Count; k++) seen.Add(tags[k].Name);
+                    }
+                    if (!seen.Add(name))
+                        continue;
+                }
+            }
             var colon = name.IndexOf(':');
             JsonObject? entry = null;
             bank?.TryGetValue(colon < 0 ? name : name[..colon], out entry);
             var category = Text(entry?["category"]);
-            tags.Add((name, category.Length > 0 ? category : "default", Number(entry?["order"]), Number(entry?["score"]), Text(entry?["notes"])));
+            (tags ??= new(4)).Add((name, category.Length > 0 ? category : "default", Number(entry?["order"]), Number(entry?["score"]), Text(entry?["notes"])));
         }
-        var collator = CultureInfo.GetCultureInfo("en-US").CompareInfo;
-        tags.Sort((left, right) => left.Order != right.Order
-            ? left.Order.CompareTo(right.Order)
-            : collator.Compare(left.Name, right.Name, CompareOptions.None));
-        return new JsonArray(tags.Select(t => (JsonNode)new JsonObject
+
+        if (tags is null || tags.Count == 0)
+            return new JsonArray();
+
+        if (tags.Count > 1)
         {
-            ["name"] = t.Name, ["category"] = t.Category, ["order"] = t.Order, ["score"] = t.Score, ["notes"] = t.Notes,
-        }).ToArray());
+            tags.Sort(static (left, right) => left.Order != right.Order
+                ? left.Order.CompareTo(right.Order)
+                : EnUsCompare.Compare(left.Name, right.Name, CompareOptions.None));
+        }
+
+        var nodes = new JsonNode?[tags.Count];
+        for (var i = 0; i < tags.Count; i++)
+        {
+            var t = tags[i];
+            nodes[i] = new JsonObject
+            {
+                ["name"] = t.Name, ["category"] = t.Category, ["order"] = t.Order, ["score"] = t.Score, ["notes"] = t.Notes,
+            };
+        }
+        return new JsonArray(nodes);
     }
 
     // Yomitan's _splitField: tag lists split on U+0020 only.

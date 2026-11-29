@@ -53,6 +53,8 @@ public sealed class HachidoriLink : IDisposable
     public int? PeerProtocolVersion { get; private set; }
     public int DictionaryCount { get; private set; }
     public string[] HostCapabilities { get; private set; } = [];
+    public int PendingRequestCount => pending.Count;
+    public int ReconnectAttempts => attempt;
 
     public bool HasCapability(string capability) =>
         Array.Exists(HostCapabilities, c => string.Equals(c, capability, StringComparison.Ordinal));
@@ -125,6 +127,7 @@ public sealed class HachidoriLink : IDisposable
 
         try
         {
+            PerfTelemetry.Increment("relay.requests");
             await SendAsync(frame.ToJsonString(), requestToken).ConfigureAwait(false);
             var response = await tcs.Task.ConfigureAwait(false);
             if (response is JsonObject obj)
@@ -135,17 +138,25 @@ public sealed class HachidoriLink : IDisposable
                     throw new HachidoriException(errText);
             }
 
-            DiagnosticLog.Write("relay", $"{type}: reply received", DiagLevel.Debug, op, DiagnosticLog.MsSince(started));
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp($"relay.{type}", elapsed, ok: true);
+            DiagnosticLog.Write("relay", $"{type}: reply received", DiagLevel.Debug, op, Math.Round(elapsed, 1));
             return response;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && !lifetime.IsCancellationRequested)
         {
-            DiagnosticLog.Write("relay", $"{type}: response timed out", DiagLevel.Warn, op, DiagnosticLog.MsSince(started));
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.Increment("relay.timeouts");
+            PerfTelemetry.RecordOp($"relay.{type}", elapsed, ok: false);
+            DiagnosticLog.Write("relay", $"{type}: response timed out", DiagLevel.Warn, op, Math.Round(elapsed, 1));
             throw new HachidoriException("Hachidori did not reply in time. Try again; check the host before retrying an Anki save.");
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Write("relay", $"{type}: {ex.GetType().Name}: {ex.Message}", DiagLevel.Warn, op, DiagnosticLog.MsSince(started));
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.Increment("relay.errors");
+            PerfTelemetry.RecordOp($"relay.{type}", elapsed, ok: false);
+            DiagnosticLog.Write("relay", $"{type}: {ex.GetType().Name}: {ex.Message}", DiagLevel.Warn, op, Math.Round(elapsed, 1));
             throw;
         }
         finally

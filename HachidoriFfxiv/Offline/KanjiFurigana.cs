@@ -78,6 +78,7 @@ public sealed class KanjiFurigana
         public bool IsKana { get; } = isKana;
         public string Text { get; set; } = text;
         public string? NormalizedText { get; set; }
+        public List<string>? CodePointList { get; set; }
     }
 
     private static List<FuriganaSegment>? DistributeFurigana(string expression, string reading,
@@ -85,15 +86,33 @@ public sealed class KanjiFurigana
     {
         if (reading.Length == 0 || reading == expression)
             return [new FuriganaSegment(expression, string.Empty)];
-        var groups = new List<Group>();
-        foreach (var character in CodePoints(expression))
+        var groups = new List<Group>(4);
+        var start = 0;
+        var currentKana = false;
+        for (var i = 0; i < expression.Length;)
         {
-            var isKana = IsKana(character);
-            if (groups.Count > 0 && groups[^1].IsKana == isKana) groups[^1].Text += character;
-            else groups.Add(new Group(isKana, character));
+            var step = char.IsHighSurrogate(expression[i]) && i + 1 < expression.Length && char.IsLowSurrogate(expression[i + 1]) ? 2 : 1;
+            var isKana = step == 1 && expression[i] is >= '぀' and <= 'ヿ';
+            if (i == 0)
+            {
+                currentKana = isKana;
+            }
+            else if (isKana != currentKana)
+            {
+                groups.Add(new Group(currentKana, expression.Substring(start, i - start)));
+                start = i;
+                currentKana = isKana;
+            }
+            i += step;
         }
-        foreach (var group in groups)
-            if (group.IsKana) group.NormalizedText = ToHiragana(group.Text);
+        if (start < expression.Length)
+            groups.Add(new Group(currentKana, expression.Substring(start)));
+
+        for (var g = 0; g < groups.Count; g++)
+        {
+            if (groups[g].IsKana)
+                groups[g].NormalizedText = ToHiragana(groups[g].Text);
+        }
         return SegmentizeFurigana(reading, ToHiragana(reading), groups, 0, readings);
     }
 
@@ -122,10 +141,14 @@ public sealed class KanjiFurigana
             return null;
         }
 
+        List<string>? groupCodePoints = null;
+        if (readings is not null)
+            groupCodePoints = group.CodePointList ??= SplitCodePoints(group.Text);
+
         List<FuriganaSegment>? result = null;
         for (var index = reading.Length; index >= group.Text.Length; index--)
         {
-            var segments = readings is null || ReadKanjiRun(CodePoints(group.Text).ToList(), Substring(normalizedReading, 0, index), readings) is not null
+            var segments = readings is null || ReadKanjiRun(groupCodePoints!, Substring(normalizedReading, 0, index), readings) is not null
                 ? SegmentizeFurigana(Substring(reading, index), Substring(normalizedReading, index), groups, groupStart + 1, readings)
                 : null;
             if (segments is not null)
@@ -161,11 +184,16 @@ public sealed class KanjiFurigana
     private static IReadOnlyList<FuriganaSegment> SplitKanjiRuns(List<FuriganaSegment> segments,
         Func<string, IReadOnlySet<string>> readings, Kanwa kanwa)
     {
-        var split = new List<FuriganaSegment>();
+        var split = new List<FuriganaSegment>(segments.Count);
         foreach (var segment in segments)
         {
-            var characters = CodePoints(segment.Text).ToList();
-            if (characters.Count < 2 || segment.Reading.Length == 0)
+            if (segment.Reading.Length == 0 || segment.Text.Length < 2)
+            {
+                split.Add(segment);
+                continue;
+            }
+            var characters = SplitCodePoints(segment.Text);
+            if (characters.Count < 2)
             {
                 split.Add(segment);
                 continue;
@@ -392,12 +420,44 @@ public sealed class KanjiFurigana
 
     internal static string ToHiragana(string text)
     {
-        var builder = new StringBuilder(text.Length);
-        foreach (var c in text) builder.Append(c is >= 'ァ' and <= 'ヶ' ? (char)(c - 0x60) : c);
-        return builder.ToString();
+        var hasKatakana = false;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] is >= 'ァ' and <= 'ヶ')
+            {
+                hasKatakana = true;
+                break;
+            }
+        }
+        if (!hasKatakana)
+            return text;
+        return string.Create(text.Length, text, static (dst, src) =>
+        {
+            for (var i = 0; i < src.Length; i++)
+            {
+                var c = src[i];
+                dst[i] = c is >= 'ァ' and <= 'ヶ' ? (char)(c - 0x60) : c;
+            }
+        });
     }
 
-    private static bool IsKana(string character) => character.Length == 1 && character[0] is >= '぀' and <= 'ヿ';
+    private static List<string> SplitCodePoints(string text)
+    {
+        var list = new List<string>(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                list.Add(text.Substring(i, 2));
+                i++;
+            }
+            else
+            {
+                list.Add(text.Substring(i, 1));
+            }
+        }
+        return list;
+    }
 
     private static IEnumerable<string> CodePoints(string text)
     {

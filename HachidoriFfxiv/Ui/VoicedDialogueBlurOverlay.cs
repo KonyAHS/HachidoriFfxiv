@@ -31,6 +31,7 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
     // 40 taps arranged in 4 golden-rotated concentric rings so horizontal/vertical kanji strokes
     // melt smoothly into the dialogue box's own color without grid ghosting.
     private static readonly Vector2[] BlurOffsets = BuildBlurKernel();
+    private static readonly uint[] BlurTints = BuildBlurTints(BlurOffsets.Length);
 
     private readonly Configuration config;
     private readonly MediaMiner media;
@@ -271,17 +272,15 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
             var invW = 1f / vpSize.X;
             var invH = 1f / vpSize.Y;
 
+            var scaleX = radius * invW;
+            var scaleY = radius * invH;
             for (var i = 0; i < BlurOffsets.Length; i++)
             {
                 var offset = BlurOffsets[i];
-                var dUv = new Vector2(offset.X * radius * invW, offset.Y * radius * invH);
+                var dUv = new Vector2(offset.X * scaleX, offset.Y * scaleY);
                 var sampleMin = Vector2.Clamp(uvMin + dUv, Vector2.Zero, Vector2.One);
                 var sampleMax = Vector2.Clamp(uvMax + dUv, Vector2.Zero, Vector2.One);
-
-                // Porter-Duff progressive average: sample i blended at alpha 1/(i+1) yields exact equal-weight blur.
-                var alphaByte = i == 0 ? 255u : (uint)Math.Clamp((int)MathF.Round(255f / (i + 1)), 1, 255);
-                var tint = (alphaByte << 24) | 0x00FFFFFFu;
-                draw.AddImageRounded(viewportTex.Handle, min, max, sampleMin, sampleMax, tint, rounding);
+                draw.AddImageRounded(viewportTex.Handle, min, max, sampleMin, sampleMax, BlurTints[i], rounding);
             }
 
             // Softly blend the dialogue box's own clean interior background color over the blur
@@ -311,6 +310,18 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
             var rgb = target.Addon == "Talk" ? 0x00BFD0DCu : 0x0024201Cu; // ABGR: warm parchment #DCD0BF vs dark neutral
             draw.AddRectFilled(min, max, (fallbackAlpha << 24) | rgb, rounding);
         }
+    }
+
+    private static uint[] BuildBlurTints(int count)
+    {
+        // Porter-Duff progressive average: sample i blended at alpha 1/(i+1) yields exact equal-weight blur.
+        var tints = new uint[count];
+        for (var i = 0; i < count; i++)
+        {
+            var alphaByte = i == 0 ? 255u : (uint)Math.Clamp((int)MathF.Round(255f / (i + 1)), 1, 255);
+            tints[i] = (alphaByte << 24) | 0x00FFFFFFu;
+        }
+        return tints;
     }
 
     private static Vector2[] BuildBlurKernel()

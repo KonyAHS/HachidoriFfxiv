@@ -29,6 +29,8 @@ public sealed class EntryView
     private readonly Configuration config;
     private readonly PopupTheme theme = PopupTheme.Current;
     private readonly Dictionary<int, float> sectionHeights = new();
+    private readonly List<string> pitchMorae;
+    private readonly List<(PitchInfo Pitch, string Label, string Dictionary)> pitchItems;
 
     public EntryView(LookupResult result, Configuration config, bool isKanji)
     {
@@ -37,6 +39,29 @@ public sealed class EntryView
         IsKanji = isKanji;
         Headword = BuildHeadword(result.Term);
         Meta = BuildMeta();
+        if (!isKanji && result.Term.Pitches.Count > 0)
+        {
+            var reading = result.Term.Reading.Length > 0 ? result.Term.Reading : result.Term.Expression;
+            pitchMorae = Japanese.Morae(reading);
+            pitchItems = new List<(PitchInfo, string, string)>();
+            if (pitchMorae.Count > 0)
+            {
+                var seen = new HashSet<(int Position, string Pattern)>();
+                foreach (var group in result.Term.Pitches)
+                {
+                    foreach (var pitch in group.Pitches)
+                    {
+                        if (seen.Add((pitch.Position, pitch.Pattern)))
+                            pitchItems.Add((pitch, $"[{Japanese.DownstepLabel(pitch)}]", group.Dictionary));
+                    }
+                }
+            }
+        }
+        else
+        {
+            pitchMorae = [];
+            pitchItems = [];
+        }
         foreach (var group in result.Term.Glossaries)
         {
             var header = new RichBlock { MarginTopEm = 0.25f };
@@ -282,61 +307,62 @@ public sealed class EntryView
 
     private void DrawPitch(float width)
     {
-        var reading = Result.Term.Reading.Length > 0 ? Result.Term.Reading : Result.Term.Expression;
-        var morae = Japanese.Morae(reading);
-        if (morae.Count == 0)
+        if (pitchMorae.Count == 0 || pitchItems.Count == 0)
             return;
-        var shown = new HashSet<string>();
         var font = ImGui.GetFont();
         var size = ImGui.GetFontSize();
         var (labelFont, labelSize) = RichText.Sized(size * 0.8f);
         var drawList = ImGui.GetWindowDrawList();
         var textColor = ImGui.GetColorU32(ImGuiCol.Text);
+        var disabledColor = ImGui.GetColorU32(ImGuiCol.TextDisabled);
         var pitchColor = CssColor.ToAbgr(theme.PitchLine);
         var x0 = ImGui.GetCursorScreenPos().X;
         var lineStart = true;
-        foreach (var group in Result.Term.Pitches)
+
+        Span<float> widths = pitchMorae.Count <= 32 ? stackalloc float[pitchMorae.Count] : new float[pitchMorae.Count];
+        var moraeWidth = 0f;
+        for (var i = 0; i < pitchMorae.Count; i++)
         {
-            foreach (var pitch in group.Pitches)
+            var w = RichText.Measure(font, size, pitchMorae[i]);
+            widths[i] = w;
+            moraeWidth += w;
+        }
+
+        for (var p = 0; p < pitchItems.Count; p++)
+        {
+            var (pitch, label, dictionary) = pitchItems[p];
+            var total = moraeWidth + RichText.Measure(labelFont, labelSize, label) + size * 0.8f;
+            if (!lineStart && ImGui.GetCursorScreenPos().X + total > x0 + width)
+                ImGui.NewLine();
+            var pos = ImGui.GetCursorScreenPos();
+            var top = pos.Y + 3f;
+            var x = pos.X;
+            for (var i = 0; i < pitchMorae.Count; i++)
             {
-                var key = $"{pitch.Position}|{pitch.Pattern}";
-                if (!shown.Add(key))
-                    continue;
-                var label = $"[{Japanese.DownstepLabel(pitch)}]";
-                var widths = morae.Select(m => RichText.Measure(font, size, m)).ToList();
-                var total = widths.Sum() + RichText.Measure(labelFont, labelSize, label) + size * 0.8f;
-                if (!lineStart && ImGui.GetCursorScreenPos().X + total > x0 + width)
-                    ImGui.NewLine();
-                var pos = ImGui.GetCursorScreenPos();
-                var top = pos.Y + 3f;
-                var x = pos.X;
-                for (var i = 0; i < morae.Count; i++)
+                var high = Japanese.IsMoraHigh(i, pitch);
+                drawList.AddText(font, size, new Vector2(x, top + 2), textColor, pitchMorae[i]);
+                if (high)
                 {
-                    var high = Japanese.IsMoraHigh(i, pitch);
-                    drawList.AddText(font, size, new Vector2(x, top + 2), textColor, morae[i]);
-                    if (high)
-                    {
-                        drawList.AddLine(new Vector2(x, top), new Vector2(x + widths[i], top), pitchColor, 2f);
-                        if (!Japanese.IsMoraHigh(i + 1, pitch))
-                            drawList.AddLine(new Vector2(x + widths[i], top), new Vector2(x + widths[i], top + size * 0.45f), pitchColor, 2f);
-                    }
-
-                    if (pitch.Nasal.Contains(i + 1))
-                        drawList.AddCircle(new Vector2(x + widths[i] - 2, top + 4), 2.5f, pitchColor);
-                    x += widths[i];
+                    drawList.AddLine(new Vector2(x, top), new Vector2(x + widths[i], top), pitchColor, 2f);
+                    if (!Japanese.IsMoraHigh(i + 1, pitch))
+                        drawList.AddLine(new Vector2(x + widths[i], top), new Vector2(x + widths[i], top + size * 0.45f), pitchColor, 2f);
                 }
 
-                drawList.AddText(labelFont, labelSize, new Vector2(x + size * 0.2f, top + 2 + size * 0.15f), ImGui.GetColorU32(ImGuiCol.TextDisabled), label);
-                ImGui.Dummy(new Vector2(total, size * 1.35f));
-                if (ImGui.IsItemHovered() && group.Dictionary.Length > 0)
-                {
-                    using (DalamudServices.PluginInterface.UiBuilder.DefaultFontHandle.Push())
-                        ImGui.SetTooltip(group.Dictionary);
-                }
-
-                ImGui.SameLine();
-                lineStart = false;
+                if (pitch.Nasal.Length > 0 && pitch.Nasal.Contains(i + 1))
+                    drawList.AddCircle(new Vector2(x + widths[i] - 2, top + 4), 2.5f, pitchColor);
+                x += widths[i];
             }
+
+            drawList.AddText(labelFont, labelSize, new Vector2(x + size * 0.2f, top + 2 + size * 0.15f), disabledColor, label);
+            ImGui.Dummy(new Vector2(total, size * 1.35f));
+            if (ImGui.IsItemHovered() && dictionary.Length > 0)
+            {
+                using (DalamudServices.PluginInterface.UiBuilder.DefaultFontHandle.Push())
+                    ImGui.SetTooltip(dictionary);
+            }
+
+            ImGui.SameLine();
+            lineStart = false;
         }
 
         if (!lineStart)

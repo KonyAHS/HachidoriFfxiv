@@ -39,6 +39,21 @@ public sealed class DictionaryImages : IDisposable
     private readonly Queue<string> order = new();
     public DictionaryImages(HachidoriService service) => this.service = service;
 
+    public (int Total, int Textures, int Vectors, int Errors) CacheStats()
+    {
+        int textures = 0, vectors = 0, errors = 0;
+        foreach (var slot in cache.Values)
+        {
+            lock (slot.Gate)
+            {
+                if (slot.Texture is not null) textures++;
+                else if (slot.Vector is not null) vectors++;
+                else if (slot.Error is not null) errors++;
+            }
+        }
+        return (cache.Count, textures, vectors, errors);
+    }
+
     public void Draw(DictionaryImage image, long generation, float width)
     {
         var key = $"{generation}\u0001{image.Dictionary}\u0001{image.Path}";

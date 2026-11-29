@@ -122,6 +122,9 @@ public sealed class RichBlock
         public float X;
         public float W;
         public float Size;
+        public float RubyWidth;
+        public ImFontPtr RubyFont;
+        public float RubySize;
     }
 
     /// <summary>Consecutive glyphs of one run on one line, drawn with a single AddText.</summary>
@@ -130,9 +133,12 @@ public sealed class RichBlock
         public int Run;
         public int Line;
         public float X;
+        public float Width;
         public float Size;
+        public ImFontPtr Font;
         public int CharStart;
         public int CharEnd;
+        public string Text;
     }
 }
 
@@ -144,8 +150,9 @@ public static unsafe class RichText
     private const float LineSpacing = 1.3f;
     private const float RubyScale = 0.5f;
     private const float ChipPadEm = 0.35f;
+    private readonly record struct CachedRung(ImFontPtr Font, float Scale, float LogScale);
     private static readonly Dictionary<(nint Font, int Codepoint), float> Advances = new();
-    private static Dictionary<nint, SizedFontRung[]> ladders = new();
+    private static Dictionary<nint, CachedRung[]> ladders = new();
     private static int ladderVersion;
 
     public static uint DefaultLinkColor => 0xFFF5B06A; // ABGR: soft blue
@@ -222,14 +229,23 @@ public static unsafe class RichText
                 break;
         }
 
-        ladders = next;
         if (same)
             return;
+
+        var built = new Dictionary<nint, CachedRung[]>(next.Count);
+        foreach (var (font, rungs) in next)
+        {
+            var cached = new CachedRung[rungs.Length];
+            for (var i = 0; i < rungs.Length; i++)
+                cached[i] = new CachedRung(rungs[i].Font, rungs[i].Scale, MathF.Log(rungs[i].Scale));
+            built[font] = cached;
+        }
+        ladders = built;
         ladderVersion++;
         Advances.Clear();
     }
 
-    private static bool SameRungs(SizedFontRung[] a, SizedFontRung[] b)
+    private static bool SameRungs(SizedFontRung[] a, CachedRung[] b)
     {
         if (a.Length != b.Length)
             return false;
@@ -249,15 +265,20 @@ public static unsafe class RichText
     public static (ImFontPtr Font, float Size) Sized(float size)
     {
         var font = ImGui.GetFont();
-        if (!ladders.TryGetValue((nint)font.Handle, out var rungs))
+        if (!ladders.TryGetValue((nint)font.Handle, out var rungs) || rungs.Length == 0)
             return (font, size);
         var baseSize = ImGui.GetFontSize();
         var wanted = MathF.Log(size / baseSize);
         var best = rungs[0];
-        foreach (var rung in rungs)
+        var bestDist = MathF.Abs(best.LogScale - wanted);
+        for (var i = 1; i < rungs.Length; i++)
         {
-            if (MathF.Abs(MathF.Log(rung.Scale) - wanted) < MathF.Abs(MathF.Log(best.Scale) - wanted))
-                best = rung;
+            var d = MathF.Abs(rungs[i].LogScale - wanted);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = rungs[i];
+            }
         }
 
         return (best.Font, baseSize * best.Scale);
@@ -329,45 +350,38 @@ public static unsafe class RichText
         }
 
         // Text.
-        var scan = block.ScanText;
-        foreach (var seg in layout.Segments)
+        var segments = layout.Segments;
+        for (var s = 0; s < segments.Count; s++)
         {
+            var seg = segments[s];
             var run = block.Runs[seg.Run];
             var line = layout.Lines[seg.Line];
             var y = origin.Y + line.Top + line.RubyHeight + (line.Height - line.RubyHeight - seg.Size) * 0.6f;
             var pos = new Vector2(origin.X + seg.X + (run.Chip ? seg.Size * ChipPadEm : 0), y);
             var color = run.Color != 0 ? (run.Chip ? run.Color : ReadableColor(run.Color)) : run.Link ? ReadableColor(LinkColor) : textColor;
-            var text = scan.Substring(seg.CharStart, seg.CharEnd - seg.CharStart);
-            var segFont = Sized(seg.Size).Font;
-            drawList.AddText(segFont, seg.Size, pos, color, text);
+            drawList.AddText(seg.Font, seg.Size, pos, color, seg.Text);
             if (run.Bold)
-                drawList.AddText(segFont, seg.Size, pos + new Vector2(MathF.Max(1f, MathF.Round(seg.Size / 28f)), 0), color, text);
+                drawList.AddText(seg.Font, seg.Size, pos + new Vector2(MathF.Max(1f, MathF.Round(seg.Size / 28f)), 0), color, seg.Text);
             if (run.Underline || run.Strike)
             {
-                var w = 0f;
-                foreach (var g in layout.Glyphs)
-                {
-                    if (g.CharIndex >= seg.CharStart && g.CharIndex < seg.CharEnd)
-                        w += g.W;
-                }
-
                 var ly = run.Strike ? y + seg.Size * 0.55f : y + seg.Size * 1.02f;
-                drawList.AddLine(new Vector2(pos.X, ly), new Vector2(pos.X + w, ly), color, MathF.Max(1f, seg.Size / 18f));
+                drawList.AddLine(new Vector2(pos.X, ly), new Vector2(pos.X + seg.Width, ly), color, MathF.Max(1f, seg.Size / 18f));
             }
         }
 
         // Ruby (furigana).
-        foreach (var deco in layout.Decorations)
+        var decos = layout.Decorations;
+        for (var d = 0; d < decos.Count; d++)
         {
+            var deco = decos[d];
             var run = block.Runs[deco.Run];
             if (string.IsNullOrEmpty(run.Ruby))
                 continue;
             var line = layout.Lines[deco.Line];
-            var (rubyFont, rubySize) = Sized(deco.Size * RubyScale);
-            var rubyWidth = Measure(rubyFont, rubySize, run.Ruby);
-            var x = origin.X + deco.X + (deco.W - rubyWidth) * 0.5f;
+            var x = origin.X + deco.X + (deco.W - deco.RubyWidth) * 0.5f;
             var baseTop = origin.Y + line.Top + line.RubyHeight + (line.Height - line.RubyHeight - deco.Size) * 0.6f;
-            drawList.AddText(rubyFont, rubySize, new Vector2(x, baseTop - rubySize * 1.05f), ReadableColor(run.RubyColor != 0 ? run.RubyColor : run.Color) is var ruby && ruby != 0 ? ruby : textColor, run.Ruby);
+            drawList.AddText(deco.RubyFont, deco.RubySize, new Vector2(x, baseTop - deco.RubySize * 1.05f),
+                ReadableColor(run.RubyColor != 0 ? run.RubyColor : run.Color) is var ruby && ruby != 0 ? ruby : textColor, run.Ruby);
         }
 
         var size = new Vector2(width, layout.Height + block.MarginTopEm * baseSize);
@@ -570,7 +584,24 @@ public static unsafe class RichText
             var text = run.Text;
             if (unit.Atomic)
             {
-                layout.Decorations.Add(new RichBlock.Decoration { Run = unit.Run, Line = lineIndex, X = x, W = unit.W, Size = size });
+                ImFontPtr rubyFont = default;
+                float rubySize = 0f, rubyWidth = 0f;
+                if (!string.IsNullOrEmpty(run.Ruby))
+                {
+                    (rubyFont, rubySize) = Sized(size * RubyScale);
+                    rubyWidth = Measure(rubyFont, rubySize, run.Ruby);
+                }
+                layout.Decorations.Add(new RichBlock.Decoration
+                {
+                    Run = unit.Run,
+                    Line = lineIndex,
+                    X = x,
+                    W = unit.W,
+                    Size = size,
+                    RubyFont = rubyFont,
+                    RubySize = rubySize,
+                    RubyWidth = rubyWidth,
+                });
                 // Ruby/chip glyphs share the unit's width evenly for hit testing.
                 var count = 0;
                 for (var i = unit.Start; i < unit.End; i += char.IsHighSurrogate(text[i]) && i + 1 < unit.End ? 2 : 1)
@@ -632,6 +663,7 @@ public static unsafe class RichText
         layout.Height = top;
 
         // Segments: consecutive glyphs of the same run on the same line.
+        var scanText = block.ScanText;
         RichBlock.Segment? current = null;
         var runOf = new int[offset + 1];
         for (var r = 0; r < block.Runs.Count; r++)
@@ -640,17 +672,24 @@ public static unsafe class RichText
                 runOf[runOffsets[r] + i] = r;
         }
 
+        void AddFinalizedSegment(RichBlock.Segment seg)
+        {
+            seg.Text = scanText.Substring(seg.CharStart, seg.CharEnd - seg.CharStart);
+            seg.Font = Sized(seg.Size).Font;
+            layout.Segments.Add(seg);
+        }
+
         foreach (var glyph in layout.Glyphs)
         {
             var run = runOf[glyph.CharIndex];
             if (current is { } c && c.Run == run && c.Line == glyph.Line && c.CharEnd == glyph.CharIndex)
             {
-                current = c with { CharEnd = glyph.CharIndex + glyph.Length };
+                current = c with { CharEnd = glyph.CharIndex + glyph.Length, Width = c.Width + glyph.W };
                 continue;
             }
 
             if (current is { } done)
-                layout.Segments.Add(done);
+                AddFinalizedSegment(done);
             current = new RichBlock.Segment
             {
                 Run = run,
@@ -660,14 +699,16 @@ public static unsafe class RichText
                     : block.Runs[run].Ruby is not null
                         ? CenteredRubyBaseX(layout, block.Runs[run], run, glyph.Line, glyph.X, glyph.Size)
                         : glyph.X,
+                Width = glyph.W,
                 Size = glyph.Size,
                 CharStart = glyph.CharIndex,
                 CharEnd = glyph.CharIndex + glyph.Length,
+                Text = string.Empty,
             };
         }
 
         if (current is { } last)
-            layout.Segments.Add(last);
+            AddFinalizedSegment(last);
         return layout;
     }
 

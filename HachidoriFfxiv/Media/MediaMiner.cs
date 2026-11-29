@@ -59,6 +59,10 @@ public sealed class MediaMiner : IDisposable
     /// <summary>Whether anything beyond Hachidori's own note needs AnkiConnect.</summary>
     public bool AttachesMedia => config.RecordVoiceLines || Tts.Enabled || config.CaptureGif || config.TranslationEnabled;
 
+    private bool NeedsBgmTracking =>
+        (Tts.Enabled && config.TtsInjectOst)
+        || (config.RecordVoiceLines && config.VoiceBgmMixMode != VoiceBgmMixMode.VoiceOnly);
+
     private void OnVoicePlayed(VoicePlaybackEvent voice) => Timeline.OnVoicePlayed(voice);
 
     private void OnLineScreenshot(long lineId, byte[] jpeg) => Timeline.SetScreenshot(lineId, jpeg);
@@ -69,7 +73,7 @@ public sealed class MediaMiner : IDisposable
         BgmSnapshot? bgm = null;
         if (line.Source is LineSource.Talk or LineSource.BattleTalk)
         {
-            if (Tts.Enabled && config.TtsInjectOst)
+            if (NeedsBgmTracking)
                 bgm = Bgm.CaptureNow(now);
             Frames.OnLineStarted(now, line.Id);
         }
@@ -83,7 +87,7 @@ public sealed class MediaMiner : IDisposable
         Frames.Draw();
         Timeline.OnWindows(capture.TalkVisible, capture.BattleTalkVisible, now);
         Voices.Update(now);
-        if (Tts.Enabled && config.TtsInjectOst)
+        if (NeedsBgmTracking || config.RecordVoiceLines)
             Bgm.Update(now);
         var wantedBuffer = Math.Clamp(config.VoiceBufferSeconds, 30, 300);
         if (config.RecordVoiceLines && (recorder is null || recorderBufferSeconds != wantedBuffer))
@@ -244,6 +248,8 @@ public sealed class MediaMiner : IDisposable
     /// <summary>Adds the sentence audio and GIF to a note Hachidori just added. Returns a short summary.</summary>
     public async Task<string> AttachAsync(long noteId, string sentence, string? screenshotFile, long? lineId = null)
     {
+        var op = DiagnosticLog.NewOp("attach");
+        var started = DiagnosticLog.Now();
         var span = Timeline.Resolve(lineId, sentence);
         var notes = new List<string>();
         var warnings = new List<string>();
@@ -261,10 +267,17 @@ public sealed class MediaMiner : IDisposable
         try { translation = await translationTask.ConfigureAwait(false); }
         catch (Exception ex) { warnings.Add($"translation: {ex.Message}"); }
         if (audio is null && gif is null && translation is null)
+        {
+            var elapsedEmpty = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("media.attach", elapsedEmpty, ok: warnings.Count == 0);
+            if (warnings.Count > 0)
+                DiagnosticLog.Write("media", $"Attach skipped ({string.Join("; ", warnings)})", DiagLevel.Warn, op, Math.Round(elapsedEmpty, 1));
             return warnings.Count > 0 ? string.Join("; ", warnings) : string.Empty;
+        }
 
         var fields = await Anki.FieldsAsync(noteId).ConfigureAwait(false);
         var updates = new Dictionary<string, string>();
+        long totalBytes = 0;
         if (audio is { } a)
         {
             var field = MediaFields.SentenceAudioField(fields, config.SentenceAudioField);
@@ -278,6 +291,7 @@ public sealed class MediaMiner : IDisposable
                 var current = fields.First(f => f.Name == field).Value;
                 updates[field] = current.Trim().Length == 0 ? $"[sound:{file}]" : $"{current}[sound:{file}]";
                 notes.Add(a.Kind);
+                totalBytes += a.Data.Length;
             }
         }
 
@@ -296,6 +310,7 @@ public sealed class MediaMiner : IDisposable
                 var current = updates.TryGetValue(field, out var pending) ? pending : fields.First(f => f.Name == field).Value;
                 updates[field] = MediaFields.WithGif(current, file, screenshotFile);
                 notes.Add($"{anim.Ext.ToUpperInvariant()} ({anim.Data.Length / 1024} KB)");
+                totalBytes += anim.Data.Length;
             }
         }
 
@@ -315,6 +330,10 @@ public sealed class MediaMiner : IDisposable
 
         if (updates.Count > 0)
             await Anki.UpdateFieldsAsync(noteId, updates).ConfigureAwait(false);
+        var elapsed = PerfTelemetry.ElapsedMs(started);
+        PerfTelemetry.RecordOp("media.attach", elapsed, ok: warnings.Count == 0, bytes: totalBytes);
+        DiagnosticLog.Write("media", $"Attach finished (audio={audio is not null}, anim={gif?.Ext ?? "none"}, translation={translation is not null}, warnings={warnings.Count})",
+            warnings.Count > 0 ? DiagLevel.Warn : DiagLevel.Info, op, Math.Round(elapsed, 1));
         var summary = notes.Count > 0 ? $"Added {string.Join(" and ", notes)}." : string.Empty;
         return warnings.Count > 0 ? $"{summary} Skipped {string.Join("; ", warnings)}.".Trim() : summary;
     }
@@ -322,9 +341,10 @@ public sealed class MediaMiner : IDisposable
     /// <summary>The game's voice for the line, else TTS for the sentence (optionally mixed with clean OST), as (bytes, extension, description).</summary>
     private async Task<(byte[] Data, string Ext, string Kind)?> SentenceAudioAsync(LineSpan? span, string sentence)
     {
-        if (config.RecordVoiceLines && recorder is { Running: true } rec && span is not null)
+        if (config.RecordVoiceLines && span is not null
+            && (recorder is { Running: true } || Voices.HooksActive || Timeline.VoiceOf(span) is not null))
         {
-            var clip = await Task.Run(() => VoiceClipAsync(rec, span)).ConfigureAwait(false);
+            var clip = await Task.Run(() => VoiceClipAsync(recorder, span)).ConfigureAwait(false);
             if (clip is not null)
                 return (clip, "ogg", "voice line");
         }
@@ -365,29 +385,40 @@ public sealed class MediaMiner : IDisposable
             {
                 DiagnosticLog.Write("ost", "Skipped OST mix into TTS: no active BGM track detected.");
             }
-            else if (config.TtsOstRespectMute && bgmSnapshot.Muted)
+            else if ((config.TtsOstRespectMute || config.TtsOstMatchInGameMix) && bgmSnapshot.Muted)
             {
                 DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: game BGM is muted ({bgmSnapshot.DisplayName}).");
             }
             else
             {
-                const int outputRate = 48000;
-                var (_, _, _, totalSamples) = AudioClips.PrepareTtsForOst(samples, rate, outputRate);
-                var ostStartSeconds = Math.Max(0.0, bgmSnapshot.ElapsedSeconds - AudioClips.OstPreRollSeconds);
-                var ostSlice = await Task.Run(() => Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, totalSamples, outputRate)).ConfigureAwait(false);
-                if (ostSlice is null)
+                var ostVolume = config.TtsOstMatchInGameMix
+                    ? AudioClips.ComputeInGameOstLevel(bgmSnapshot.MusicVolume, bgmSnapshot.VoiceVolume, bgmSnapshot.Muted)
+                    : config.TtsOstVolume;
+                if (ostVolume <= 0.001f)
                 {
-                    DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: failed to extract slice from {bgmSnapshot.FilePath} @ {ostStartSeconds:0.0}s.");
+                    DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: effective OST level is 0 ({bgmSnapshot.DisplayName}).");
                 }
                 else
                 {
-                    var (mixed, mixedOst) = AudioClips.MixTtsWithOst(samples, rate, ostSlice, config.TtsOstVolume, outputRate);
-                    if (mixedOst)
+                    const int outputRate = 48000;
+                    var prepared = AudioClips.PrepareTtsForOst(samples, rate, outputRate);
+                    var ostStartSeconds = Math.Max(0.0, bgmSnapshot.ElapsedSeconds - AudioClips.OstPreRollSeconds);
+                    var ostSlice = await Task.Run(() => Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, prepared.TotalSamples, outputRate)).ConfigureAwait(false);
+                    if (ostSlice is null)
                     {
-                        DiagnosticLog.Write("ost", $"Mixed {bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s ({(bgmSnapshot.FromEngineClock ? "engine" : "wall")} clock) into TTS ({mixed.Length / (double)outputRate:0.0}s).");
-                        return (AudioClips.EncodeOpus(mixed, outputRate, bitrate: 64000), "ogg", true, bgmSnapshot);
+                        DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: failed to extract slice from {bgmSnapshot.FilePath} @ {ostStartSeconds:0.0}s.");
                     }
-                    DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: extracted OST slice was silent ({bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s).");
+                    else
+                    {
+                        var (mixed, mixedOst) = AudioClips.MixPreparedTtsWithOst(samples, rate, prepared, ostSlice, ostVolume, outputRate);
+                        if (mixedOst)
+                        {
+                            var sourceTag = config.TtsOstMatchInGameMix ? $"in-game {ostVolume:0.00}" : $"custom {ostVolume:0.00}";
+                            DiagnosticLog.Write("ost", $"Mixed {bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s ({(bgmSnapshot.FromEngineClock ? "engine" : "wall")} clock, {sourceTag}) into TTS ({mixed.Length / (double)outputRate:0.0}s).");
+                            return (AudioClips.EncodeOpus(mixed, outputRate, bitrate: 64000), "ogg", true, bgmSnapshot);
+                        }
+                        DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: extracted OST slice was silent ({bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s).");
+                    }
                 }
             }
         }
@@ -398,13 +429,9 @@ public sealed class MediaMiner : IDisposable
         return (speech, AudioClips.Extension(speech) ?? "mp3", false, null);
     }
 
-    /// <summary>The line's audio from the game recording, or null when the line was not voiced.</summary>
-    private async Task<byte[]?> VoiceClipAsync(GameAudioRecorder rec, LineSpan span)
+    /// <summary>The line's audio from the game recording or clean SCD extraction, or null when the line was not voiced.</summary>
+    private async Task<byte[]?> VoiceClipAsync(GameAudioRecorder? rec, LineSpan span)
     {
-        var ring = rec.Ring;
-        if (ring.Written == 0)
-            return null;
-
         // Primary path: authoritative native voice playback events (LoadSoundFile + PlaySpecificSound hooks
         // and SoundManager active-pool companion, matching TextToTalk / Echokraut).
         var detectedVoice = Timeline.VoiceOf(span);
@@ -412,7 +439,7 @@ public sealed class MediaMiner : IDisposable
         {
             // If mined right after the line appeared, wait briefly for a delayed voice onset while the line stays open.
             var waitUntil = span.Start + (long)(1.8 * Stopwatch.Frequency);
-            while (detectedVoice is null && rec.Running && Timeline.EndOf(span) is null && Stopwatch.GetTimestamp() < waitUntil)
+            while (detectedVoice is null && Timeline.EndOf(span) is null && Stopwatch.GetTimestamp() < waitUntil)
             {
                 await Task.Delay(80).ConfigureAwait(false);
                 detectedVoice = Timeline.VoiceOf(span);
@@ -430,7 +457,11 @@ public sealed class MediaMiner : IDisposable
         if (detectedVoice is not null)
             return await RecordConfirmedVoiceAsync(rec, span, detectedVoice).ConfigureAwait(false);
 
+        if (rec is not { Running: true } || rec.Ring.Written == 0)
+            return null;
+
         // Fallback when native sound hooks are unavailable: RMS voice-over-background detector.
+        var ring = rec.Ring;
         var rate = ring.SampleRate;
         var frameSize = rate / AudioClips.FramesPerSecond;
         var start = ring.IndexAt(span.Start) - rate * 3 / 10;
@@ -486,12 +517,37 @@ public sealed class MediaMiner : IDisposable
     }
 
     /// <summary>
-    /// Cuts a game-audio clip for a line confirmed voiced by FFXIV's sound engine, using exact
-    /// voice start time and SCD duration / SoundManager stop time so consecutive voiced lines
-    /// or loud BGM never trigger a false fallback to TTS.
+    /// Builds a voice clip for a line confirmed voiced by FFXIV's sound engine, respecting
+    /// <see cref="Configuration.VoiceBgmMixMode"/> (live in-game mix, clean SCD voice + custom OST level,
+    /// or clean SCD voice only).
     /// </summary>
-    private async Task<byte[]?> RecordConfirmedVoiceAsync(GameAudioRecorder rec, LineSpan span, VoicePlaybackEvent voice)
+    private async Task<byte[]?> RecordConfirmedVoiceAsync(GameAudioRecorder? rec, LineSpan span, VoicePlaybackEvent voice)
     {
+        var mixMode = config.VoiceBgmMixMode;
+        if (mixMode == VoiceBgmMixMode.VoiceOnly)
+        {
+            var dry = TryExtractCleanVoiceFromScd(voice, "Voice-only card mix");
+            if (dry is not null)
+                return dry;
+        }
+        else if (mixMode == VoiceBgmMixMode.CustomOstMix)
+        {
+            var bgmSnapshot = span.Bgm ?? Bgm.CurrentAt(voice.StartTicks);
+            var custom = TryExtractVoiceFromScdWithOst(
+                voice,
+                bgmSnapshot,
+                config.VoiceOstVolume,
+                config.VoiceOstRespectMute,
+                "Custom voice + BGM card mix");
+            if (custom is not null)
+                return custom;
+        }
+
+        if (rec is not { Running: true } || rec.Ring.Written == 0)
+        {
+            return TryExtractScdFallbackForMode(voice, span, "Loopback unavailable");
+        }
+
         var ring = rec.Ring;
         var rate = ring.SampleRate;
         var voiceStartIdx = ring.IndexAt(voice.StartTicks);
@@ -553,7 +609,7 @@ public sealed class MediaMiner : IDisposable
 
         if (finalEnd <= from)
         {
-            var cleanScd = TryExtractCleanVoiceFromScd(voice, "Loopback buffer aged out");
+            var cleanScd = TryExtractScdFallbackForMode(voice, span, "Loopback buffer aged out");
             if (cleanScd is not null)
                 return cleanScd;
             DiagnosticLog.Write("voice", $"No loopback audio window available for {voice.DisplayName} (evicted or ended before start); falling back to TTS.");
@@ -562,12 +618,12 @@ public sealed class MediaMiner : IDisposable
 
         // If the plugin played pronunciation audio while this voice line was being captured,
         // process/system loopback will contain that pronunciation mixed over the game voice.
-        // Extract the clean voice directly from FFXIV's .scd file instead.
+        // Reconstruct cleanly from FFXIV's .scd files (matching in-game OST ratio in MatchInGame mode).
         var clipFromTicks = voice.StartTicks + (long)((from - voiceStartIdx) * (double)Stopwatch.Frequency / rate);
         var clipEndTicks = voice.StartTicks + (long)((finalEnd - voiceStartIdx) * (double)Stopwatch.Frequency / rate);
         if (PluginAudio.Overlaps(clipFromTicks, clipEndTicks))
         {
-            var cleanScd = TryExtractCleanVoiceFromScd(voice, "Plugin pronunciation overlapped loopback");
+            var cleanScd = TryExtractScdFallbackForMode(voice, span, "Plugin pronunciation overlapped loopback");
             if (cleanScd is not null)
                 return cleanScd;
             DiagnosticLog.Write("voice", $"Plugin pronunciation overlapped loopback for {voice.DisplayName}, and direct SCD decode was unavailable; using loopback clip.");
@@ -585,6 +641,72 @@ public sealed class MediaMiner : IDisposable
 
         DiagnosticLog.Write("voice", $"Recorded game voice {voice.DisplayName} ({clip.Length / (double)rate:0.0}s, scdDur={(voice.DurationSeconds is { } d ? $"{d:0.0}s" : "n/a")}).");
         return AudioClips.EncodeOpus(AudioClips.Normalize(clip), rate);
+    }
+
+    private byte[]? TryExtractScdFallbackForMode(VoicePlaybackEvent voice, LineSpan span, string reason)
+    {
+        if (config.VoiceBgmMixMode == VoiceBgmMixMode.VoiceOnly)
+            return TryExtractCleanVoiceFromScd(voice, reason);
+
+        var bgmSnapshot = span.Bgm ?? Bgm.CurrentAt(voice.StartTicks);
+        if (config.VoiceBgmMixMode == VoiceBgmMixMode.CustomOstMix)
+            return TryExtractVoiceFromScdWithOst(voice, bgmSnapshot, config.VoiceOstVolume, config.VoiceOstRespectMute, reason);
+
+        var inGameOstLevel = bgmSnapshot is not null
+            ? AudioClips.ComputeInGameOstLevel(bgmSnapshot.MusicVolume, bgmSnapshot.VoiceVolume, bgmSnapshot.Muted)
+            : 0f;
+        return TryExtractVoiceFromScdWithOst(voice, bgmSnapshot, inGameOstLevel, respectMute: true, reason);
+    }
+
+    private byte[]? TryExtractVoiceFromScdWithOst(
+        VoicePlaybackEvent voice,
+        BgmSnapshot? bgmSnapshot,
+        float ostVolume,
+        bool respectMute,
+        string reason)
+    {
+        try
+        {
+            var scd = DalamudServices.DataManager?.GetFile<Lumina.Data.Files.ScdFile>(voice.FilePath);
+            if (scd is null)
+                return null;
+            var decoded = ScdVoiceExtractor.TryDecode(scd);
+            if (decoded is not { } audio || audio.Samples.Length == 0)
+                return null;
+
+            const int outputRate = 48000;
+            var samples48k = AudioClips.Resample(audio.Samples, audio.SampleRate, outputRate);
+            var peak = 0f;
+            foreach (var s in samples48k)
+                peak = Math.Max(peak, Math.Abs(s));
+            if (peak <= 1e-4f)
+                return null;
+
+            if (ostVolume > 0.001f && bgmSnapshot is not null && !(respectMute && bgmSnapshot.Muted))
+            {
+                var prepared = AudioClips.PrepareVoiceForOst(audio.Samples, audio.SampleRate, outputRate);
+                var delta = Math.Max(0.0, (voice.StartTicks - bgmSnapshot.CapturedAtTicks) / (double)Stopwatch.Frequency);
+                var ostStartSeconds = Math.Max(0.0, bgmSnapshot.ElapsedSeconds + delta - AudioClips.OstPreRollSeconds);
+                var ostSlice = Bgm.ExtractSlice(bgmSnapshot, ostStartSeconds, prepared.TotalSamples, outputRate);
+                if (ostSlice is not null)
+                {
+                    var (mixed, mixedOst) = AudioClips.MixPreparedVoiceWithOst(audio.Samples, audio.SampleRate, prepared, ostSlice, ostVolume, outputRate);
+                    if (mixedOst)
+                    {
+                        DiagnosticLog.Write("voice", $"{reason} for {voice.DisplayName}; mixed clean SCD voice + {bgmSnapshot.DisplayName} @ {ostStartSeconds:0.0}s (ostLevel={ostVolume:0.00}, {mixed.Length / (double)outputRate:0.0}s).");
+                        return AudioClips.EncodeOpus(mixed, outputRate, bitrate: 64000);
+                    }
+                }
+            }
+
+            DiagnosticLog.Write("voice", $"{reason} for {voice.DisplayName}; extracted clean voice directly from SCD ({samples48k.Length / (double)outputRate:0.0}s).");
+            return AudioClips.EncodeOpus(AudioClips.Normalize(samples48k), outputRate);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Write("voice", $"Clean SCD voice+OST extraction failed for {voice.DisplayName}: {ex.Message}");
+            return null;
+        }
     }
 
     private static byte[]? TryExtractCleanVoiceFromScd(VoicePlaybackEvent voice, string reason)
@@ -655,6 +777,7 @@ public sealed class MediaMiner : IDisposable
 
     // Bounded background encode pool; effective concurrency respects config.MaxConcurrentEncodes.
     private readonly object encodeGate = new();
+    private readonly Queue<TaskCompletionSource> encodeWaiters = new();
     private int activeEncodes;
 
     public (int Clips, long ClipBytes) ClipCacheStats()
@@ -666,6 +789,45 @@ public sealed class MediaMiner : IDisposable
                 bytes += c.ApproximateBytes();
             return (clips.Count, bytes);
         }
+    }
+
+    public (int Total, int Encoded, int Raw, int InFlight, long TotalBytes, long EncodedBytes, long RawBytes, int ActiveEncodes, int QueuedEncodes) ClipQueueStats()
+    {
+        int total, encoded = 0, raw = 0, inFlight = 0;
+        long totalBytes = 0, encodedBytes = 0, rawBytes = 0;
+        lock (clips)
+        {
+            total = clips.Count;
+            foreach (var c in clips)
+            {
+                if (c.Encoded is { IsCompletedSuccessfully: true })
+                {
+                    encoded++;
+                    var len = c.Encoded.Result.Data.Length;
+                    encodedBytes += len;
+                    totalBytes += len;
+                }
+                else
+                {
+                    if (c.Encoded is { IsCompleted: false }) inFlight++;
+                    if (c.RawFrames is { Count: > 0 } rf)
+                    {
+                        raw++;
+                        long len = 0;
+                        foreach (var f in rf) len += f.Rgba.Length;
+                        rawBytes += len;
+                        totalBytes += len;
+                    }
+                }
+            }
+        }
+        int active, queued;
+        lock (encodeGate)
+        {
+            active = activeEncodes;
+            queued = encodeWaiters.Count;
+        }
+        return (total, encoded, raw, inFlight, totalBytes, encodedBytes, rawBytes, active, queued);
     }
 
     /// <summary>Clears cached screenshots, replay audio, buffered frames, and clips immediately.</summary>
@@ -684,8 +846,10 @@ public sealed class MediaMiner : IDisposable
     /// <summary>Enforces updated cache caps from <see cref="Configuration"/> immediately.</summary>
     public void ApplyPerformanceSettings()
     {
+        capture.TrimHistory();
         Timeline.TrimMediaCaches();
-        var cap = Math.Clamp(config.MaxCachedClips, 0, 40);
+        Frames.ApplyPerformanceSettings();
+        var cap = config.CaptureGif ? Math.Clamp(config.MaxCachedClips, 0, 40) : 0;
         lock (clips)
         {
             while (clips.Count > cap)
@@ -695,6 +859,7 @@ public sealed class MediaMiner : IDisposable
                 CancelClip(evicted);
             }
         }
+        WakeEncodeWaiters();
     }
 
     /// <summary>
@@ -711,16 +876,19 @@ public sealed class MediaMiner : IDisposable
         CachedClipEntry entry;
         if (config.EagerEncodeClips)
         {
+            PerfTelemetry.Increment("media.clips.queued_eager");
             var cts = new CancellationTokenSource();
             entry = new CachedClipEntry
             {
                 Start = start,
+                RawFrames = frames,
                 Cancel = cts,
-                Encoded = Task.Run(() => EncodeClipAsync(frames, cts.Token)),
             };
+            entry.Encoded = Task.Run(() => EncodeClipAsync(entry, frames, cts.Token));
         }
         else
         {
+            PerfTelemetry.Increment("media.clips.cached_raw");
             entry = new CachedClipEntry
             {
                 Start = start,
@@ -730,6 +898,30 @@ public sealed class MediaMiner : IDisposable
 
         lock (clips)
         {
+            // In eager mode (High preset), cap concurrent raw uncompressed clip frames waiting for FFmpeg
+            // so rapid-fire cutscenes cannot snowball LOH memory while encodes are backlogged.
+            if (config.EagerEncodeClips)
+            {
+                var maxQueuedRaw = Math.Max(3, Math.Clamp(config.MaxConcurrentEncodes, 1, 4) + 2);
+                var queuedRaw = 0;
+                for (var node = clips.Last; node is not null;)
+                {
+                    var prev = node.Previous;
+                    if (node.Value.RawFrames is not null)
+                    {
+                        queuedRaw++;
+                        if (queuedRaw >= maxQueuedRaw)
+                        {
+                            // Cancel the oldest still-unencoded eager clip so its ~120 MB raw frames free immediately.
+                            PerfTelemetry.Increment("media.clips.evicted_raw");
+                            CancelClip(node.Value);
+                            clips.Remove(node);
+                        }
+                    }
+                    node = prev;
+                }
+            }
+
             clips.AddLast(entry);
             while (clips.Count > cap)
             {
@@ -745,6 +937,7 @@ public sealed class MediaMiner : IDisposable
         entry.RawFrames = null;
         if (entry.Cancel is not { } cts)
             return;
+        PerfTelemetry.Increment("media.clips.canceled");
         try { cts.Cancel(); } catch (ObjectDisposedException) { }
         if (entry.Encoded is { } encoded)
             _ = encoded.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
@@ -752,38 +945,97 @@ public sealed class MediaMiner : IDisposable
             cts.Dispose();
     }
 
-    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(List<GifFrame> frames, CancellationToken ct)
+    private void WakeEncodeWaiters()
     {
-        while (true)
+        var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+        lock (encodeGate)
         {
-            ct.ThrowIfCancellationRequested();
-            var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+            while (activeEncodes < limit && encodeWaiters.Count > 0)
+            {
+                var waiter = encodeWaiters.Dequeue();
+                if (waiter.TrySetResult())
+                    activeEncodes++;
+            }
+        }
+    }
+
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(CachedClipEntry entry, List<GifFrame> frames, CancellationToken ct)
+    {
+        try
+        {
+            TaskCompletionSource? waiter = null;
             lock (encodeGate)
             {
+                ct.ThrowIfCancellationRequested();
+                var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
                 if (activeEncodes < limit)
                 {
                     activeEncodes++;
-                    break;
+                }
+                else
+                {
+                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    encodeWaiters.Enqueue(waiter);
                 }
             }
-            await Task.Delay(50, ct).ConfigureAwait(false);
-        }
-        try
-        {
-            return await EncodeAsync(frames, ct).ConfigureAwait(false);
+
+            if (waiter is not null)
+            {
+                using var reg = ct.Register(static s => ((TaskCompletionSource)s!).TrySetCanceled(), waiter);
+                await waiter.Task.ConfigureAwait(false);
+            }
+
+            try
+            {
+                return await EncodeAsync(frames, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (encodeGate)
+                {
+                    activeEncodes = Math.Max(0, activeEncodes - 1);
+                    var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+                    while (activeEncodes < limit && encodeWaiters.Count > 0)
+                    {
+                        var next = encodeWaiters.Dequeue();
+                        if (next.TrySetResult())
+                            activeEncodes++;
+                    }
+                }
+            }
         }
         finally
         {
-            lock (encodeGate)
-                activeEncodes = Math.Max(0, activeEncodes - 1);
+            // Release raw uncompressed frames immediately once encoded, failed, or canceled.
+            entry.RawFrames = null;
         }
     }
 
     private async Task<(byte[] Data, string Ext, string? Note)> EncodeAsync(IReadOnlyList<GifFrame> frames, CancellationToken ct = default)
     {
+        var started = DiagnosticLog.Now();
         var ffmpeg = config.AnimationFormat != AnimationFormat.Gif ? FfmpegPath : null;
-        return await AnimationEncoder.EncodeAsync(frames, Math.Clamp(config.GifFps, 2, 24), config.AnimationFormat, ffmpeg,
-            Math.Clamp(config.AvifCrf, 10, 55), Math.Clamp(config.WebpQuality, 30, 100), ct).ConfigureAwait(false);
+        try
+        {
+            var result = await AnimationEncoder.EncodeAsync(frames, Math.Clamp(config.GifFps, 2, 24), config.AnimationFormat, ffmpeg,
+                Math.Clamp(config.AvifCrf, 10, 55), Math.Clamp(config.WebpQuality, 30, 100), ct).ConfigureAwait(false);
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("media.clip_encode", elapsed, ok: true, bytes: result.Data.Length);
+            PerfTelemetry.Increment("media.clips.encoded");
+            DiagnosticLog.Write("media", $"Encoded {frames.Count} frames ({frames[0].Width}x{frames[0].Height}) -> {result.Extension} ({result.Data.Length / 1024} KB){(result.Note is not null ? $"; note={result.Note}" : "")}",
+                result.Note is not null ? DiagLevel.Warn : DiagLevel.Debug, ms: Math.Round(elapsed, 1));
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            PerfTelemetry.RecordOp("media.clip_encode", PerfTelemetry.ElapsedMs(started), ok: false);
+            PerfTelemetry.Increment("media.clips.failed");
+            throw;
+        }
     }
 
     /// <summary>FFmpeg for AVIF, looked up once per configured path.</summary>
@@ -822,9 +1074,7 @@ public sealed class MediaMiner : IDisposable
                     {
                         var cts = new CancellationTokenSource();
                         entry.Cancel = cts;
-                        entry.Encoded = Task.Run(() => EncodeClipAsync(raw, cts.Token));
-                        // Release raw uncompressed frames once the encode completes.
-                        _ = entry.Encoded.ContinueWith(_ => entry.RawFrames = null, TaskScheduler.Default);
+                        entry.Encoded = Task.Run(() => EncodeClipAsync(entry, raw, cts.Token));
                     }
                     encoded = entry.Encoded;
                 }

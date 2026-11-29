@@ -22,6 +22,8 @@ public sealed class LineSpan
     public byte[]? ReplayAudio { get; set; }
     /// <summary>True if <see cref="ReplayAudio"/> was synthesized via TTS rather than extracted/recorded from game voice.</summary>
     public bool ReplayAudioIsTts { get; set; }
+    /// <summary>Cached whitespace-stripped text for fast <see cref="LineTimeline.Find"/> lookups.</summary>
+    internal string? NormalizedText { get; set; }
 }
 
 /// <summary>
@@ -39,11 +41,20 @@ public sealed class LineTimeline
     private readonly List<VoicePlaybackEvent> recentVoices = new();
     private readonly HashSet<VoicePlaybackEvent> claimedVoices = new();
     private readonly object gate = new();
+    private volatile int openSpanCount;
+    private volatile bool hasOpenTalk;
+    private volatile bool hasOpenBattleTalk;
 
     public LineTimeline(Func<int>? maxScreenshots = null, Func<int>? maxReplayAudio = null)
     {
         screenshotLimit = maxScreenshots ?? (() => MaxCachedScreenshots);
         replayAudioLimit = maxReplayAudio ?? (() => MaxCachedReplayAudio);
+    }
+
+    public (int Spans, int OpenSpans, int RecentVoices) TimelineStats()
+    {
+        lock (gate)
+            return (spans.Count, openSpanCount, recentVoices.Count);
     }
 
     public (int Screenshots, long ScreenshotBytes, int ReplayAudios, long ReplayAudioBytes) CacheStats()
@@ -118,11 +129,20 @@ public sealed class LineTimeline
         lock (gate)
         {
             LineSpan? previousOpen = null;
-            foreach (var open in spans.Where(s => s.End is null))
+            if (openSpanCount > 0)
             {
-                if (open.Line.Source == line.Source)
-                    previousOpen = open;
-                open.End = now;
+                for (var i = 0; i < spans.Count; i++)
+                {
+                    var open = spans[i];
+                    if (open.End is not null)
+                        continue;
+                    if (open.Line.Source == line.Source)
+                        previousOpen = open;
+                    open.End = now;
+                }
+                openSpanCount = 0;
+                hasOpenTalk = false;
+                hasOpenBattleTalk = false;
             }
 
             // 1. Claim an unclaimed voice that fired right before this line appeared.
@@ -150,9 +170,32 @@ public sealed class LineTimeline
                 voice = prevVoice;
             }
 
-            spans.Add(new LineSpan { Line = line, Start = now, Bgm = bgm, Voice = voice });
+            spans.Add(new LineSpan
+            {
+                Line = line,
+                Start = now,
+                Bgm = bgm,
+                Voice = voice,
+                NormalizedText = Normalize(line.Text),
+            });
+            openSpanCount++;
+            if (isBattle) hasOpenBattleTalk = true;
+            else hasOpenTalk = true;
             if (spans.Count > 200)
-                spans.RemoveRange(0, spans.Count - 200);
+            {
+                var removeCount = spans.Count - 200;
+                for (var i = 0; i < removeCount; i++)
+                {
+                    if (spans[i].End is null)
+                        openSpanCount = Math.Max(0, openSpanCount - 1);
+                }
+                spans.RemoveRange(0, removeCount);
+                if (openSpanCount == 0)
+                {
+                    hasOpenTalk = false;
+                    hasOpenBattleTalk = false;
+                }
+            }
         }
     }
 
@@ -199,14 +242,39 @@ public sealed class LineTimeline
     /// <summary>Called each frame: a closed dialogue window ends its line.</summary>
     public void OnWindows(bool talkVisible, bool battleTalkVisible, long now)
     {
+        if (openSpanCount == 0)
+            return;
+        // Fast path: nothing open is transitioning to closed on this frame.
+        if ((!hasOpenTalk || talkVisible) && (!hasOpenBattleTalk || battleTalkVisible))
+            return;
         lock (gate)
         {
-            foreach (var open in spans.Where(s => s.End is null))
+            if (openSpanCount == 0)
+                return;
+            var remaining = 0;
+            var openTalk = false;
+            var openBattle = false;
+            for (var i = spans.Count - 1; i >= 0; i--)
             {
-                var visible = open.Line.Source == LineSource.Talk ? talkVisible : battleTalkVisible;
+                var open = spans[i];
+                if (open.End is not null)
+                    continue;
+                var isTalk = open.Line.Source == LineSource.Talk;
+                var visible = isTalk ? talkVisible : battleTalkVisible;
                 if (!visible)
+                {
                     open.End = now;
+                }
+                else
+                {
+                    remaining++;
+                    if (isTalk) openTalk = true;
+                    else openBattle = true;
+                }
             }
+            openSpanCount = remaining;
+            hasOpenTalk = openTalk;
+            hasOpenBattleTalk = openBattle;
         }
     }
 
@@ -364,24 +432,35 @@ public sealed class LineTimeline
             return null;
         lock (gate)
         {
+            LineSpan? partial = null;
             for (var i = spans.Count - 1; i >= 0; i--)
             {
-                var text = Normalize(spans[i].Line.Text);
-                if (text == wanted)
-                    return spans[i];
+                var span = spans[i];
+                var text = span.NormalizedText ??= Normalize(span.Line.Text);
+                if (string.Equals(text, wanted, StringComparison.Ordinal))
+                    return span;
+                if (partial is null && text.Length > 0
+                    && (text.Contains(wanted, StringComparison.Ordinal) || wanted.Contains(text, StringComparison.Ordinal)))
+                    partial = span;
             }
-
-            for (var i = spans.Count - 1; i >= 0; i--)
-            {
-                var text = Normalize(spans[i].Line.Text);
-                if (text.Length > 0 && (text.Contains(wanted, StringComparison.Ordinal) || wanted.Contains(text, StringComparison.Ordinal)))
-                    return spans[i];
-            }
+            return partial;
         }
-
-        return null;
     }
 
-    private static string Normalize(string text) =>
-        new(text.Where(c => !char.IsWhiteSpace(c) && c != '　').ToArray());
+    private static string Normalize(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+        Span<char> buffer = text.Length <= 512 ? stackalloc char[text.Length] : new char[text.Length];
+        var count = 0;
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (!char.IsWhiteSpace(c) && c != '　')
+                buffer[count++] = c;
+        }
+        if (count == text.Length)
+            return text;
+        return count == 0 ? string.Empty : new string(buffer[..count]);
+    }
 }

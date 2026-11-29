@@ -155,15 +155,15 @@ public sealed partial class ConfigWindow
 
     private void DrawLookupCacheSizeControl() =>
         NumberInt("Lookup cache", () => config.LookupCacheSize, v => { config.LookupCacheSize = v; }, 0, 2048, Defaults.LookupCacheSize,
-            "Max dictionary lookups cached in memory (0 disables).", deferSave: () => Changed(true));
+            "Max dictionary lookups cached in memory (0 disables).", deferSave: ApplyPerformanceChange);
 
     private void DrawSegmentCacheSizeControl() =>
         NumberInt("Word segment cache", () => config.SegmentCacheSize, v => { config.SegmentCacheSize = v; }, 0, 512, Defaults.SegmentCacheSize,
-            "Max tokenized sentences cached in memory (0 disables).", deferSave: () => Changed(true));
+            "Max tokenized sentences cached in memory (0 disables).", deferSave: ApplyPerformanceChange);
 
     private void DrawAudioCacheSizeControl() =>
         NumberInt("Pronunciation audio cache", () => config.AudioCacheSize, v => { config.AudioCacheSize = v; }, 0, 256, Defaults.AudioCacheSize,
-            "Max fetched word pronunciations kept in RAM (0 disables).", deferSave: () => Changed(true));
+            "Max fetched word pronunciations kept in RAM (0 disables).", deferSave: ApplyPerformanceChange);
 
     private void DrawCacheLineScreenshotsControl()
     {
@@ -205,7 +205,7 @@ public sealed partial class ConfigWindow
     private void DrawMaxConcurrentEncodesControl() =>
         NumberInt("Parallel FFmpeg encodes", () => config.MaxConcurrentEncodes, v => config.MaxConcurrentEncodes = v, 1, 4, Defaults.MaxConcurrentEncodes,
             "Maximum FFmpeg processes allowed to encode clips simultaneously.",
-            deferSave: () => { config.PerformancePreset = PerformancePresets.Detect(config); config.Save(); });
+            deferSave: ApplyPerformanceChange);
 
     // -------------------------------------------------------------- individual controls (shared by tabs & search!)
 
@@ -494,13 +494,13 @@ public sealed partial class ConfigWindow
     }
 
     private void DrawGifWidthControl() =>
-        NumberInt("Animation width", () => config.GifWidth, v => config.GifWidth = v, 320, 1280, Defaults.GifWidth, deferSave: config.Save);
+        NumberInt("Animation width", () => config.GifWidth, v => config.GifWidth = v, 320, 1280, Defaults.GifWidth, deferSave: ApplyPerformanceChange);
 
     private void DrawGifFpsControl() =>
-        NumberInt("Animation FPS", () => config.GifFps, v => config.GifFps = v, 4, 24, Defaults.GifFps, deferSave: config.Save);
+        NumberInt("Animation FPS", () => config.GifFps, v => config.GifFps = v, 4, 24, Defaults.GifFps, deferSave: ApplyPerformanceChange);
 
     private void DrawGifSecondsControl() =>
-        NumberInt("Animation length (s)", () => config.GifSeconds, v => config.GifSeconds = v, 1, 8, Defaults.GifSeconds, deferSave: config.Save);
+        NumberInt("Animation length (s)", () => config.GifSeconds, v => config.GifSeconds = v, 1, 8, Defaults.GifSeconds, deferSave: ApplyPerformanceChange);
 
     private void DrawAvifCrfControl() =>
         NumberInt("AVIF quality (CRF, lower is better)", () => config.AvifCrf, v => config.AvifCrf = v, 18, 50, Defaults.AvifCrf, deferSave: config.Save);
@@ -520,7 +520,52 @@ public sealed partial class ConfigWindow
     private void DrawVoiceRecordToggleControl()
     {
         Toggle("Voice line from the game", config.RecordVoiceLines, v => config.RecordVoiceLines = v);
-        HelpMarker("Records only FFXIV's own sound and cuts out the line you mined. Lower the BGM volume in game for cleaner clips.");
+        HelpMarker("Records only FFXIV's own sound and cuts out the line you mined. Lower the BGM volume in game for cleaner clips, or customize the Voice / BGM mix under Show advanced.");
+    }
+
+    private void DrawVoiceBgmMixModeControl()
+    {
+        var choices = new[]
+        {
+            "Same as in-game (live mix)",
+            "Clean voice + custom BGM level",
+            "Clean voice only (no BGM)",
+        };
+        var idx = (int)config.VoiceBgmMixMode;
+        if (idx < 0 || idx >= choices.Length)
+            idx = 0;
+        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+        if (ImGui.Combo("Voice / BGM mix", ref idx, choices, choices.Length))
+        {
+            config.VoiceBgmMixMode = (VoiceBgmMixMode)idx;
+            config.Save();
+        }
+        HelpMarker(
+            "Same as in-game: records FFXIV's live mixed output (voice, BGM, and SFX at your in-game sliders), and matches your in-game BGM/Voice sliders if pronunciation overlap forces clean SCD extraction.\n" +
+            "Clean voice + custom BGM level: extracts clean voice and clean OST directly from FFXIV files (no SFX or UI clicks) and mixes them at your custom BGM level below.\n" +
+            "Clean voice only: extracts pure dialogue voice from FFXIV files with no BGM or SFX.");
+    }
+
+    private void DrawVoiceOstVolumeControl() =>
+        NumberFloat("Voice card BGM level", () => config.VoiceOstVolume, v => config.VoiceOstVolume = v, 0.05f, 1.0f, Defaults.VoiceOstVolume, "%.2f",
+            help: "Target loudness of the clean OST relative to the game voice line (0.28 = subtle background music, 0.50 = louder), independent of your in-game BGM slider.",
+            deferSave: config.Save);
+
+    private void DrawVoiceOstRespectMuteControl()
+    {
+        Toggle("Skip BGM when muted in-game##voice-ost-mute", config.VoiceOstRespectMute, v => config.VoiceOstRespectMute = v);
+        HelpMarker("When on, leaves voiced cards dry if FFXIV's BGM slider is muted or at zero. Turn off to still include the scene's OST on cards even when you mute BGM in-game.");
+    }
+
+    private void DrawInGameMixStatus()
+    {
+        var (musicVol, voiceVol, muted) = media.Bgm.InGameMixLevels;
+        var equiv = AudioClips.ComputeInGameOstLevel(musicVol, voiceVol, muted);
+        var voicePct = (int)MathF.Round(voiceVol * 100f);
+        var bgmText = muted ? "muted" : $"{(int)MathF.Round(musicVol * 100f)}% (equiv. OST {equiv:0.00})";
+        var snap = media.Bgm.CurrentAt(System.Diagnostics.Stopwatch.GetTimestamp());
+        var trackSuffix = snap is not null ? $" · {snap.DisplayName}" : string.Empty;
+        ImGui.TextDisabled($"In-game sliders: Voice {voicePct}% · BGM {bgmText}{trackSuffix}");
     }
 
     private void DrawVoiceRatioControl() =>
@@ -532,7 +577,7 @@ public sealed partial class ConfigWindow
         NumberInt("Longest voice line (s)", () => config.MaxLineSeconds, v => config.MaxLineSeconds = v, 5, 60, Defaults.MaxLineSeconds, deferSave: config.Save);
 
     private void DrawVoiceBufferSecondsControl() =>
-        NumberInt("Voice ring buffer (s)", () => config.VoiceBufferSeconds, v => config.VoiceBufferSeconds = v, 30, 300, Defaults.VoiceBufferSeconds, "How many seconds of game audio are kept in memory.", deferSave: config.Save);
+        NumberInt("Voice ring buffer (s)", () => config.VoiceBufferSeconds, v => config.VoiceBufferSeconds = v, 30, 300, Defaults.VoiceBufferSeconds, "How many seconds of game audio are kept in memory.", deferSave: ApplyPerformanceChange);
 
     private void DrawTtsModeControl()
     {
@@ -578,6 +623,23 @@ public sealed partial class ConfigWindow
     private void DrawTtsOstVolumeControl() =>
         NumberFloat("OST background level", () => config.TtsOstVolume, v => config.TtsOstVolume = v, 0.05f, 1.0f, Defaults.TtsOstVolume, "%.2f",
             help: "Target loudness of the OST relative to the TTS voice (0.28 = subtle background music, 0.50 = louder).", deferSave: config.Save);
+
+    private void DrawTtsOstMatchInGameControl()
+    {
+        Toggle("Match in-game BGM / Voice sliders for TTS OST", config.TtsOstMatchInGameMix, v => config.TtsOstMatchInGameMix = v);
+        HelpMarker("Derives the TTS OST background level from your live FFXIV BGM and Voice volume sliders instead of using a fixed custom level (automatically skips OST when BGM is muted).");
+    }
+
+    private void DrawTtsOstInGameSummary()
+    {
+        var (musicVol, voiceVol, muted) = media.Bgm.InGameMixLevels;
+        var equiv = AudioClips.ComputeInGameOstLevel(musicVol, voiceVol, muted);
+        var voicePct = (int)MathF.Round(voiceVol * 100f);
+        if (muted || equiv <= 0.001f)
+            ImGui.TextColored(AccentAmber, $"OST level follows in-game sliders (Voice {voicePct}% · BGM muted → skipped)");
+        else
+            ImGui.TextDisabled($"OST level follows in-game sliders (Voice {voicePct}% · BGM {(int)MathF.Round(musicVol * 100f)}% → {equiv:0.00})");
+    }
 
     private void DrawTtsOstRespectMuteControl()
     {

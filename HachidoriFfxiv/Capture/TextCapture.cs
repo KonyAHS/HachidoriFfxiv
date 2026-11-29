@@ -68,31 +68,55 @@ public sealed unsafe class TextCapture : IDisposable
 
     public void AddManual(string text) => Add(LineSource.Manual, string.Empty, text);
 
+    /// <summary>Immediately shrinks captured line history down to <see cref="Configuration.HistorySize"/>.</summary>
+    public void TrimHistory()
+    {
+        var limit = Math.Max(1, config.HistorySize);
+        if (history.Count > limit)
+            history.RemoveRange(0, history.Count - limit);
+    }
+
     private void OnUpdate(IFramework framework)
     {
-        TalkVisible = false;
-        BattleTalkVisible = false;
-        if (config.CaptureTalk)
+        var started = DiagnosticLog.Now();
+        var g0 = GC.CollectionCount(0);
+        var g1 = GC.CollectionCount(1);
+        var g2 = GC.CollectionCount(2);
+        try
         {
-            TalkVisible = Poll("Talk", LineSource.Talk, ref lastTalk);
-            TalkVisible |= Poll("TalkSubtitle", LineSource.Talk, ref lastSubtitle);
+            TalkVisible = false;
+            BattleTalkVisible = false;
+            if (config.CaptureTalk)
+            {
+                TalkVisible = Poll("Talk", LineSource.Talk, ref lastTalk);
+                TalkVisible |= Poll("TalkSubtitle", LineSource.Talk, ref lastSubtitle);
+            }
+            else
+            {
+                lastTalk = lastSubtitle = string.Empty;
+                lastRaw.Remove("Talk");
+                lastRaw.Remove("TalkSubtitle");
+            }
+            if (config.CaptureBattleTalk)
+            {
+                BattleTalkVisible = Poll("_BattleTalk", LineSource.BattleTalk, ref lastBattleTalk);
+            }
+            else
+            {
+                lastBattleTalk = string.Empty;
+                lastRaw.Remove("_BattleTalk");
+            }
+            PollPopups();
         }
-        else
+        finally
         {
-            lastTalk = lastSubtitle = string.Empty;
-            lastRaw.Remove("Talk");
-            lastRaw.Remove("TalkSubtitle");
+            PerfTelemetry.RecordUpdate(
+                "textCapture.update",
+                PerfTelemetry.ElapsedMs(started),
+                GC.CollectionCount(0) - g0,
+                GC.CollectionCount(1) - g1,
+                GC.CollectionCount(2) - g2);
         }
-        if (config.CaptureBattleTalk)
-        {
-            BattleTalkVisible = Poll("_BattleTalk", LineSource.BattleTalk, ref lastBattleTalk);
-        }
-        else
-        {
-            lastBattleTalk = string.Empty;
-            lastRaw.Remove("_BattleTalk");
-        }
-        PollPopups();
     }
 
     /// <summary>Interaction prompts and choice menus, read only for the opt-in text feed.</summary>
@@ -351,7 +375,10 @@ public sealed unsafe class TextCapture : IDisposable
     {
         text = Japanese.NormaliseGameText(text, joinLines: true);
         if (text.Length > 0)
+        {
+            PerfTelemetry.Increment("capture.lines.popup");
             LineCaptured?.Invoke(new GameLine { Source = LineSource.Popup, Speaker = string.Empty, Text = NameKana.Apply(text, PlayerName.Replacements(config)) });
+        }
     }
 
     private void Add(LineSource source, string speaker, string text)
@@ -369,6 +396,14 @@ public sealed unsafe class TextCapture : IDisposable
         if (history.Count > limit)
             history.RemoveRange(0, history.Count - limit);
         Current = line;
+        PerfTelemetry.Increment(source switch
+        {
+            LineSource.Talk => "capture.lines.talk",
+            LineSource.BattleTalk => "capture.lines.battleTalk",
+            LineSource.Chat => "capture.lines.chat",
+            LineSource.Manual => "capture.lines.manual",
+            _ => "capture.lines.other",
+        });
         LineCaptured?.Invoke(line);
     }
 

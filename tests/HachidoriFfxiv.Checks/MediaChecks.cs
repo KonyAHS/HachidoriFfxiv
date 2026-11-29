@@ -30,6 +30,15 @@ static class MediaChecks
         check(old.All(v => v == 0) && ring.Read(ring.Written - 10, ring.Written).All(v => v == 0.1f),
             "audio ring forgets samples older than its capacity");
 
+        // Long silent gap (e.g. 10 min AFK/muted) must clear buffer in O(capacity) and preserve subsequent samples.
+        var longGapRing = new AudioRing(rate, 2);
+        var tGap = Stopwatch.GetTimestamp();
+        longGapRing.Write(Enumerable.Repeat(0.75f, 480).ToArray(), tGap);
+        longGapRing.Write(Enumerable.Repeat(0.25f, 480).ToArray(), tGap + Stopwatch.Frequency * 600);
+        var afterGap = longGapRing.Read(longGapRing.Written - 960, longGapRing.Written);
+        check(afterGap.Take(480).All(v => v == 0f) && afterGap.Skip(480).All(v => v == 0.25f),
+            "audio ring handles multi-minute silent gaps cleanly without stale audio or stalls");
+
         // ------------------------------------------------------- voice detection
         var music = Tone(2, 0.05f, 220);
         var voiced = Mix(Tone(2, 0.05f, 220), Tone(2, 0.3f, 180));
@@ -205,27 +214,70 @@ static class MediaChecks
         check(!low.UseWebViewPopup && !low.EagerEncodeClips && !low.CaptureGif
               && PerformanceModel.Detect(low.UseWebViewPopup, low.EagerEncodeClips, low.VoiceBufferSeconds,
                   low.LookupCacheSize, low.SegmentCacheSize, low.AudioCacheSize,
-                  low.MaxCachedScreenshots, low.MaxCachedReplayAudio, low.MaxCachedClips) == PerformancePreset.Low,
+                  low.MaxCachedScreenshots, low.MaxCachedReplayAudio, low.MaxCachedClips,
+                  low.CaptureGif, low.MaxConcurrentEncodes, low.GifWidth, low.GifFps, low.GifSeconds) == PerformancePreset.Low,
             "Low / Steam Deck performance preset disables WebView2 and eager clip encoding and round-trips detection");
 
         var bal = PerformanceModel.ValuesFor(PerformancePreset.Balanced, supportsWebView2: true);
         check(bal.UseWebViewPopup && !bal.EagerEncodeClips
               && PerformanceModel.Detect(bal.UseWebViewPopup, bal.EagerEncodeClips, bal.VoiceBufferSeconds,
                   bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize,
-                  bal.MaxCachedScreenshots, bal.MaxCachedReplayAudio, bal.MaxCachedClips) == PerformancePreset.Balanced,
+                  bal.MaxCachedScreenshots, bal.MaxCachedReplayAudio, bal.MaxCachedClips,
+                  bal.CaptureGif, bal.MaxConcurrentEncodes, bal.GifWidth, bal.GifFps, bal.GifSeconds) == PerformancePreset.Balanced,
             "Balanced performance preset defaults to on-demand clip encoding and round-trips detection");
 
         var high = PerformanceModel.ValuesFor(PerformancePreset.High, supportsWebView2: true);
         check(high.EagerEncodeClips && high.LookupCacheSize >= 1024
               && PerformanceModel.Detect(high.UseWebViewPopup, high.EagerEncodeClips, high.VoiceBufferSeconds,
                   high.LookupCacheSize, high.SegmentCacheSize, high.AudioCacheSize,
-                  high.MaxCachedScreenshots, high.MaxCachedReplayAudio, high.MaxCachedClips) == PerformancePreset.High,
+                  high.MaxCachedScreenshots, high.MaxCachedReplayAudio, high.MaxCachedClips,
+                  high.CaptureGif, high.MaxConcurrentEncodes, high.GifWidth, high.GifFps, high.GifSeconds) == PerformancePreset.High,
             "High / Instant performance preset enables eager clip encoding and large caches");
 
-        var estLow = PerformanceModel.Estimate(true, false, true, false, 45, false, false, 480, 8, 2, 2, true, true, 8, true, 8, 128, 64, 16);
-        var estHigh = PerformanceModel.Estimate(true, true, true, true, 240, true, true, 960, 15, 4, 20, true, true, 60, true, 60, 1024, 256, 128);
-        check(estHigh.TotalMb > estLow.TotalMb && estLow.WebViewMb == 0 && estHigh.WebViewMb == 300,
-            "memory footprint estimator reflects WebView2, voice buffer, and animation cache settings");
+        check(PerformanceModel.Detect(bal.UseWebViewPopup, bal.EagerEncodeClips, bal.VoiceBufferSeconds,
+                  bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize,
+                  bal.MaxCachedScreenshots, bal.MaxCachedReplayAudio, bal.MaxCachedClips,
+                  bal.CaptureGif, maxConcurrentEncodes: 3, bal.GifWidth, bal.GifFps, bal.GifSeconds) == PerformancePreset.Custom
+              && PerformanceModel.Detect(low.UseWebViewPopup, low.EagerEncodeClips, low.VoiceBufferSeconds,
+                  low.LookupCacheSize, low.SegmentCacheSize, low.AudioCacheSize,
+                  low.MaxCachedScreenshots, low.MaxCachedReplayAudio, low.MaxCachedClips,
+                  captureGif: true, low.MaxConcurrentEncodes, low.GifWidth, low.GifFps, low.GifSeconds) == PerformancePreset.Custom,
+            "modifying parallel encodes or enabling animations on Low detects as Custom");
+
+        static MemoryEstimate EstimatePreset(PerformancePresetValues v, bool webView2 = true, double encodedBaseMb = 0.35, int shotW = 1600, float shotQ = 0.85f) =>
+            PerformanceModel.Estimate(webView2, v.UseWebViewPopup, followTheme: true, recordVoiceLines: true, v.VoiceBufferSeconds,
+                v.CaptureGif, v.EagerEncodeClips, v.GifWidth, v.GifFps, v.GifSeconds, v.MaxCachedClips,
+                captureScreenshot: true, v.CacheLineScreenshots, v.MaxCachedScreenshots, v.CacheReplayAudio, v.MaxCachedReplayAudio,
+                v.LookupCacheSize, v.SegmentCacheSize, v.AudioCacheSize, v.MaxConcurrentEncodes, encodedBaseMb, shotW, shotQ);
+
+        var estLow = EstimatePreset(low);
+        var estBal = EstimatePreset(bal);
+        var estHigh = EstimatePreset(high);
+        check(estLow.WebViewMb == 0 && estLow.AnimationBufferMb == 0 && estLow.VoiceBufferMb == 9 && estLow.TotalMb == 16
+              && estBal.WebViewMb == 300 && estBal.VoiceBufferMb == 22 && estBal.AnimationBufferMb == 214
+              && estHigh.WebViewMb == 300 && estHigh.VoiceBufferMb == 44 && estHigh.AnimationBufferMb > estBal.AnimationBufferMb
+              && estLow.PluginProcessMb < estBal.PluginProcessMb && estBal.PluginProcessMb < estHigh.PluginProcessMb
+              && estLow.TotalMb < estBal.TotalMb && estBal.TotalMb < estHigh.TotalMb,
+            "memory footprint estimates scale monotonically across Low < Balanced < High and account for in-flight eager encodes");
+
+        var estBalEager = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
+            true, eagerEncodeClips: true, bal.GifWidth, bal.GifFps, bal.GifSeconds, bal.MaxCachedClips,
+            true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
+            bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, maxConcurrentEncodes: 1);
+        var estHigh4Encodes = EstimatePreset(high with { MaxConcurrentEncodes = 4 });
+        var estHighGif = EstimatePreset(high, encodedBaseMb: 2.50);
+        var estHigh4kShots = EstimatePreset(high, shotW: 3840, shotQ: 0.95f);
+        check(estBalEager.AnimationBufferMb < estBal.AnimationBufferMb
+              && estHigh4Encodes.AnimationBufferMb > estHigh.AnimationBufferMb
+              && estHighGif.AnimationBufferMb > estHigh.AnimationBufferMb
+              && estHigh4kShots.LineCachesMb > estHigh.LineCachesMb,
+            "memory estimator reflects eager-vs-on-demand tradeoff, parallel encodes, animation format, and screenshot size/quality");
+
+        var estZeroClips = PerformanceModel.Estimate(true, false, true, false, 45,
+            captureGif: true, eagerEncodeClips: true, 720, 12, 3, maxCachedClips: 0,
+            captureScreenshot: false, false, 0, false, 0, 0, 0, 0, maxConcurrentEncodes: 4);
+        check(estZeroClips.AnimationBufferMb == 54 && estZeroClips.LineCachesMb == 0 && estZeroClips.LookupCachesMb == 0,
+            "zero cached clips counts only the live rolling frame ring (no phantom in-flight or encoded clips)");
 
         check(Ffmpeg.ManagedPath(@"C:\cfg").EndsWith(@"bin\ffmpeg.exe", StringComparison.OrdinalIgnoreCase),
             "managed FFmpeg installs under the plugin config bin directory");
@@ -384,6 +436,42 @@ static class MediaChecks
         var (silentMixed, silentFlag) = AudioClips.MixTtsWithOst(ttsSpeech, ttsRate, new float[totalSamples], ostVolume: 0.28f, outputRate: rate);
         check(!silentFlag && silentMixed.Length > 0 && silentMixed.Length < totalSamples,
             "silent OST falls back to clean trimmed TTS without dead-air padding");
+
+        // In-game BGM/Voice slider to OST mix level mapping.
+        check(AudioClips.ComputeInGameOstLevel(0.8f, 1.0f, bgmMuted: true) == 0f
+              && AudioClips.ComputeInGameOstLevel(0f, 1.0f, bgmMuted: false) == 0f
+              && MathF.Abs(AudioClips.ComputeInGameOstLevel(1.0f, 1.0f, bgmMuted: false) - 0.45f) < 1e-4f
+              && MathF.Abs(AudioClips.ComputeInGameOstLevel(0.3f, 1.0f, bgmMuted: false) - 0.135f) < 1e-4f
+              && MathF.Abs(AudioClips.ComputeInGameOstLevel(1.0f, 0.5f, bgmMuted: false) - 0.90f) < 1e-4f
+              && float.IsFinite(AudioClips.ComputeInGameOstLevel(1.0f, 0f, bgmMuted: false))
+              && AudioClips.ComputeInGameOstLevel(1.0f, 0f, bgmMuted: false) <= 1.0f,
+            "ComputeInGameOstLevel maps FFXIV BGM/Voice sliders smoothly and handles mute/zero safely");
+
+        // Clean FFXIV voice + OST mixing preserves quiet leading/trailing whispers and responds to custom BGM level.
+        var whisperedVoice = Enumerable.Range(0, rate / 4).Select(i => 0.015f * MathF.Sin(2f * MathF.PI * 260f * i / rate))
+            .Concat(Enumerable.Range(0, rate / 2).Select(i => 0.45f * MathF.Sin(2f * MathF.PI * 300f * i / rate)))
+            .Concat(Enumerable.Range(0, rate / 4).Select(i => 0.015f * MathF.Sin(2f * MathF.PI * 260f * i / rate)))
+            .ToArray();
+        var (quietVoiceMix, quietMixedFlag) = AudioClips.MixVoiceWithOst(whisperedVoice, rate, loudOst, ostVolume: 0.12f, outputRate: rate,
+            preRollSeconds: 0.25f, postRollSeconds: 0.5f);
+        var (loudVoiceMix, loudMixedFlag) = AudioClips.MixVoiceWithOst(whisperedVoice, rate, loudOst, ostVolume: 0.60f, outputRate: rate,
+            preRollSeconds: 0.25f, postRollSeconds: 0.5f);
+        var quietPreRms = MathF.Sqrt(quietVoiceMix.AsSpan(preSamples / 2, preSamples / 2).ToArray().Select(v => v * v).Average());
+        var loudPreRms = MathF.Sqrt(loudVoiceMix.AsSpan(preSamples / 2, preSamples / 2).ToArray().Select(v => v * v).Average());
+        var (dryVoiceFallback, dryVoiceFlag) = AudioClips.MixVoiceWithOst(whisperedVoice, rate, new float[totalSamples], ostVolume: 0.28f, outputRate: rate);
+        check(quietMixedFlag && loudMixedFlag
+              && quietVoiceMix.Length == preSamples + whisperedVoice.Length + rate / 2
+              && loudPreRms > quietPreRms * 2.0f
+              && loudVoiceMix.Max(Math.Abs) <= 0.895f
+              && !dryVoiceFlag && dryVoiceFallback.Length == whisperedVoice.Length,
+            $"clean voice + OST mix preserves full voice edges and scales BGM level (quietPre={quietPreRms:0.000}, loudPre={loudPreRms:0.000})");
+
+        // BgmSnapshot preserves live in-game Music/Voice bus volumes and VoiceBgmMixMode exposes all three mix modes.
+        var bgmSnap = new BgmSnapshot("music/ex1/BGM_Test.scd", 0, 12.5, 1000, true, false, MusicVolume: 0.6f, VoiceVolume: 1.0f);
+        var snapLevel = AudioClips.ComputeInGameOstLevel(bgmSnap.MusicVolume, bgmSnap.VoiceVolume, bgmSnap.Muted);
+        check(MathF.Abs(snapLevel - 0.27f) < 1e-4f
+              && Enum.GetValues<VoiceBgmMixMode>().Length == 3,
+            "BgmSnapshot carries live in-game Music/Voice volumes into ComputeInGameOstLevel");
     }
 
     private static void CheckBgmSceneSelectionAndVoiceDetection(Action<bool, string> check)

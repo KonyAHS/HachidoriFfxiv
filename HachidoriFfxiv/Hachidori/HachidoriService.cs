@@ -18,12 +18,9 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
 
     private readonly Configuration config;
     private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(15) };
-    private readonly ConcurrentDictionary<string, Task<LookupReply>> cache = new();
-    private readonly ConcurrentQueue<string> cacheOrder = new();
-    private readonly ConcurrentDictionary<string, Task<byte[]?>> audioCache = new();
-    private readonly ConcurrentQueue<string> audioCacheOrder = new();
-    private readonly ConcurrentDictionary<string, Task<IReadOnlyList<WordSpan>>> segmentCache = new();
-    private readonly ConcurrentQueue<string> segmentCacheOrder = new();
+    private readonly LruCache<string, Task<LookupReply>> cache = new(StringComparer.Ordinal);
+    private readonly LruCache<string, Task<byte[]?>> audioCache = new(StringComparer.Ordinal);
+    private readonly LruCache<string, Task<IReadOnlyList<WordSpan>>> segmentCache = new(StringComparer.Ordinal);
     private readonly LiveBackend live;
     private IOfflineDictionaryBackend? local;
     private IOfflineAnkiMiner? offlineAnki;
@@ -32,6 +29,123 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
     public int LookupCacheCount => cache.Count;
     public int SegmentCacheCount => segmentCache.Count;
     public int AudioCacheCount => audioCache.Count;
+
+    public readonly record struct CacheMetric(int Count, int Limit, long Hits, long Misses, long Evictions, long Clears);
+
+    public (CacheMetric Lookup, CacheMetric Segment, CacheMetric Audio) CacheMetrics() =>
+    (
+        cache.Stats(Math.Clamp(config.LookupCacheSize, 0, 2048)),
+        segmentCache.Stats(Math.Clamp(config.SegmentCacheSize, 0, 512)),
+        audioCache.Stats(Math.Clamp(config.AudioCacheSize, 0, 256))
+    );
+
+    /// <summary>Thread-safe O(1) bounded LRU cache used for lookup, segment, and pronunciation caches.</summary>
+    private sealed class LruCache<TKey, TValue>(IEqualityComparer<TKey> comparer) where TKey : notnull
+    {
+        private readonly object gate = new();
+        private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> map = new(comparer);
+        private readonly LinkedList<(TKey Key, TValue Value)> order = new();
+        private long hits;
+        private long misses;
+        private long evictions;
+        private long clears;
+
+        public int Count
+        {
+            get { lock (gate) return map.Count; }
+        }
+
+        public CacheMetric Stats(int limit)
+        {
+            lock (gate) return new CacheMetric(map.Count, limit, hits, misses, evictions, clears);
+        }
+
+        public bool TryGet(TKey key, out TValue value, Func<TValue, bool> isValid)
+        {
+            lock (gate)
+            {
+                if (map.TryGetValue(key, out var node))
+                {
+                    if (isValid(node.Value.Value))
+                    {
+                        if (node != order.First)
+                        {
+                            order.Remove(node);
+                            order.AddFirst(node);
+                        }
+                        hits++;
+                        value = node.Value.Value;
+                        return true;
+                    }
+                    order.Remove(node);
+                    map.Remove(key);
+                }
+                misses++;
+                value = default!;
+                return false;
+            }
+        }
+
+        public void Set(TKey key, TValue value, int limit)
+        {
+            if (limit <= 0)
+                return;
+            lock (gate)
+            {
+                if (map.TryGetValue(key, out var existing))
+                {
+                    existing.Value = (key, value);
+                    if (existing != order.First)
+                    {
+                        order.Remove(existing);
+                        order.AddFirst(existing);
+                    }
+                }
+                else
+                {
+                    var node = order.AddFirst((key, value));
+                    map[key] = node;
+                }
+                while (map.Count > limit && order.Last is { } tail)
+                {
+                    order.RemoveLast();
+                    map.Remove(tail.Value.Key);
+                    evictions++;
+                }
+            }
+        }
+
+        public void Trim(int limit)
+        {
+            var cap = Math.Max(0, limit);
+            lock (gate)
+            {
+                if (cap == 0)
+                {
+                    evictions += map.Count;
+                    map.Clear();
+                    order.Clear();
+                    return;
+                }
+                while (map.Count > cap && order.Last is { } tail)
+                {
+                    order.RemoveLast();
+                    map.Remove(tail.Value.Key);
+                    evictions++;
+                }
+            }
+        }
+
+        public void Clear()
+        {
+            lock (gate)
+            {
+                clears++;
+                map.Clear();
+                order.Clear();
+            }
+        }
+    }
 
     public HachidoriService(Configuration config)
     {
@@ -126,10 +240,15 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         segmentCache.Clear();
         audioCache.Clear();
         offlineAnki?.InvalidateCache();
-        while (cacheOrder.TryDequeue(out _)) { }
-        while (segmentCacheOrder.TryDequeue(out _)) { }
-        while (audioCacheOrder.TryDequeue(out _)) { }
         CacheCleared?.Invoke();
+    }
+
+    /// <summary>Evicts least-recently-used entries down to the current configured cache caps immediately.</summary>
+    public void TrimCaches()
+    {
+        cache.Trim(Math.Clamp(config.LookupCacheSize, 0, 2048));
+        segmentCache.Trim(Math.Clamp(config.SegmentCacheSize, 0, 512));
+        audioCache.Trim(Math.Clamp(config.AudioCacheSize, 0, 256));
     }
 
     // ---------------------------------------------------------------- lookups
@@ -140,13 +259,10 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         if (limit <= 0)
             return SegmentUncachedAsync(text);
         var key = $"{config.ScanLength}|{config.UsePersonalDictionary}|{text}";
-        if (segmentCache.TryGetValue(key, out var task) && !task.IsFaulted && !task.IsCanceled)
+        if (segmentCache.TryGet(key, out var task, static t => !t.IsFaulted && !t.IsCanceled))
             return task;
         var created = SegmentUncachedAsync(text);
-        segmentCache[key] = created;
-        segmentCacheOrder.Enqueue(key);
-        while (segmentCache.Count > limit && segmentCacheOrder.TryDequeue(out var old))
-            segmentCache.TryRemove(old, out _);
+        segmentCache.Set(key, created, limit);
         return created;
     }
 
@@ -157,9 +273,19 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         var personal = config.UsePersonalDictionary && OptionBool("personalDictionaryEnabled", true);
         if (text.IndexOfAny(['\r', '\n']) < 0)
         {
-            var direct = await backend.SegmentAsync(HachidoriPayloads.Segment(text, config.ScanLength, personal), text).ConfigureAwait(false);
-            DiagnosticLog.Write("segment", $"characters={text.Length}, words={direct.Count}, backend={backend.Name}", DiagLevel.Debug, ms: DiagnosticLog.MsSince(started));
-            return direct;
+            try
+            {
+                var direct = await backend.SegmentAsync(HachidoriPayloads.Segment(text, config.ScanLength, personal), text).ConfigureAwait(false);
+                var ms = PerfTelemetry.ElapsedMs(started);
+                PerfTelemetry.RecordOp("segment", ms, ok: true);
+                DiagnosticLog.Write("segment", $"characters={text.Length}, words={direct.Count}, backend={backend.Name}", DiagLevel.Debug, ms: Math.Round(ms, 1));
+                return direct;
+            }
+            catch
+            {
+                PerfTelemetry.RecordOp("segment", PerfTelemetry.ElapsedMs(started), ok: false);
+                throw;
+            }
         }
 
         // Strip single line wraps (e.g. "思\n案") so words split across a UI line break tokenize
@@ -186,26 +312,46 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         }
 
         var collapsed = sb.ToString();
-        var raw = await backend.SegmentAsync(HachidoriPayloads.Segment(collapsed, config.ScanLength, personal), collapsed).ConfigureAwait(false);
-        var mapped = new List<WordSpan>(raw.Count);
-        foreach (var span in raw)
+        try
         {
-            if (span.Start < 0 || span.End > collapsed.Length || span.Length < 1) continue;
-            var srcStart = toSource[span.Start];
-            var srcEnd = toSource[span.End - 1] + 1;
-            mapped.Add(new WordSpan(srcStart, srcEnd - srcStart));
+            var raw = await backend.SegmentAsync(HachidoriPayloads.Segment(collapsed, config.ScanLength, personal), collapsed).ConfigureAwait(false);
+            var mapped = new List<WordSpan>(raw.Count);
+            foreach (var span in raw)
+            {
+                if (span.Start < 0 || span.End > collapsed.Length || span.Length < 1) continue;
+                var srcStart = toSource[span.Start];
+                var srcEnd = toSource[span.End - 1] + 1;
+                mapped.Add(new WordSpan(srcStart, srcEnd - srcStart));
+            }
+            var ms = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("segment", ms, ok: true);
+            DiagnosticLog.Write("segment", $"characters={text.Length}, words={mapped.Count}, backend={backend.Name}", DiagLevel.Debug, ms: Math.Round(ms, 1));
+            return mapped;
         }
-        DiagnosticLog.Write("segment", $"characters={text.Length}, words={mapped.Count}, backend={backend.Name}", DiagLevel.Debug, ms: DiagnosticLog.MsSince(started));
-        return mapped;
+        catch
+        {
+            PerfTelemetry.RecordOp("segment", PerfTelemetry.ElapsedMs(started), ok: false);
+            throw;
+        }
     }
 
     public async Task<byte[]?> GetImageAsync(string dictionary, string path, long generation, CancellationToken ct)
     {
         var backend = Backend;
         var started = DiagnosticLog.Now();
-        var bytes = await backend.MediaAsync(dictionary, path, generation, ct).ConfigureAwait(false);
-        DiagnosticLog.Write("image", $"generation={generation}, bytes={bytes?.Length ?? 0}, backend={backend.Name}", DiagLevel.Debug, ms: DiagnosticLog.MsSince(started));
-        return bytes;
+        try
+        {
+            var bytes = await backend.MediaAsync(dictionary, path, generation, ct).ConfigureAwait(false);
+            var ms = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("image.fetch", ms, ok: true, bytes: bytes?.Length ?? 0);
+            DiagnosticLog.Write("image", $"generation={generation}, bytes={bytes?.Length ?? 0}, backend={backend.Name}", DiagLevel.Debug, ms: Math.Round(ms, 1));
+            return bytes;
+        }
+        catch
+        {
+            PerfTelemetry.RecordOp("image.fetch", PerfTelemetry.ElapsedMs(started), ok: false);
+            throw;
+        }
     }
 
     // ---------------------------------------------------------------- NPC pictures
@@ -250,21 +396,45 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         var limit = Math.Clamp(config.LookupCacheSize, 0, 2048);
         if (limit <= 0)
             return factory();
-        if (cache.TryGetValue(key, out var existing) && !existing.IsFaulted && !existing.IsCanceled)
+        if (cache.TryGet(key, out var existing, static t => !t.IsFaulted && !t.IsCanceled))
             return existing;
         var task = factory();
-        cache[key] = task;
-        cacheOrder.Enqueue(key);
-        while (cache.Count > limit && cacheOrder.TryDequeue(out var old))
-            cache.TryRemove(old, out _);
+        cache.Set(key, task, limit);
         return task;
     }
 
-    private Task<LookupReply> LookupUncachedAsync(string text) =>
-        Backend.LookupAsync(HachidoriPayloads.Lookup(text, config.MaxResults, config.ScanLength,
-            HachidoriPayloads.LookupOptions(config.UsePersonalDictionary && OptionBool("personalDictionaryEnabled", true), Options)));
+    private async Task<LookupReply> LookupUncachedAsync(string text)
+    {
+        var started = DiagnosticLog.Now();
+        try
+        {
+            var reply = await Backend.LookupAsync(HachidoriPayloads.Lookup(text, config.MaxResults, config.ScanLength,
+                HachidoriPayloads.LookupOptions(config.UsePersonalDictionary && OptionBool("personalDictionaryEnabled", true), Options))).ConfigureAwait(false);
+            PerfTelemetry.RecordOp("lookup.term", PerfTelemetry.ElapsedMs(started), ok: true);
+            return reply;
+        }
+        catch
+        {
+            PerfTelemetry.RecordOp("lookup.term", PerfTelemetry.ElapsedMs(started), ok: false);
+            throw;
+        }
+    }
 
-    private Task<LookupReply> KanjiUncachedAsync(string character) => Backend.KanjiAsync(character);
+    private async Task<LookupReply> KanjiUncachedAsync(string character)
+    {
+        var started = DiagnosticLog.Now();
+        try
+        {
+            var reply = await Backend.KanjiAsync(character).ConfigureAwait(false);
+            PerfTelemetry.RecordOp("lookup.kanji", PerfTelemetry.ElapsedMs(started), ok: true);
+            return reply;
+        }
+        catch
+        {
+            PerfTelemetry.RecordOp("lookup.kanji", PerfTelemetry.ElapsedMs(started), ok: false);
+            throw;
+        }
+    }
 
     // ------------------------------------------------------- lookup statistics
 
@@ -406,13 +576,17 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
             var decision = route == "offline"
                 ? await offlineAnki!.SubmitAsync(request, screenshot).ConfigureAwait(false)
                 : ParseDecision(await Link.RequestAsync(AnkiTarget, "hd_anki_submit", HachidoriPayloads.Submit(request, screenshot)).ConfigureAwait(false));
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("anki.submit", elapsed, ok: decision.Error is null);
             DiagnosticLog.Write("anki", $"Submit finished: state={decision.State}, notes={decision.NoteIds.Length}, error={decision.Error ?? "none"}",
-                decision.Error is null ? DiagLevel.Info : DiagLevel.Warn, op, DiagnosticLog.MsSince(started));
+                decision.Error is null ? DiagLevel.Info : DiagLevel.Warn, op, Math.Round(elapsed, 1));
             return decision;
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Write("anki", $"Submit threw {ex.GetType().Name}: {ex.Message}", DiagLevel.Warn, op, DiagnosticLog.MsSince(started));
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("anki.submit", elapsed, ok: false);
+            DiagnosticLog.Write("anki", $"Submit threw {ex.GetType().Name}: {ex.Message}", DiagLevel.Warn, op, Math.Round(elapsed, 1));
             throw;
         }
     }
@@ -464,14 +638,10 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         if (limit <= 0)
             return FetchAudioAsync(expression, reading);
         var key = $"{expression}\u0001{reading}";
-        if (audioCache.TryGetValue(key, out var existing) && !existing.IsFaulted && !existing.IsCanceled
-            && !(existing.IsCompletedSuccessfully && existing.Result is null))
+        if (audioCache.TryGet(key, out var existing, static t => !t.IsFaulted && !t.IsCanceled && !(t.IsCompletedSuccessfully && t.Result is null)))
             return existing;
         var task = FetchAudioAsync(expression, reading);
-        audioCache[key] = task;
-        audioCacheOrder.Enqueue(key);
-        while (audioCache.Count > limit && audioCacheOrder.TryDequeue(out var old))
-            audioCache.TryRemove(old, out _);
+        audioCache.Set(key, task, limit);
         return task;
     }
 
@@ -479,9 +649,19 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
     {
         var backend = Backend;
         var started = DiagnosticLog.Now();
-        var data = await backend.AudioAsync(expression, reading).ConfigureAwait(false);
-        DiagnosticLog.Write("audio", $"Audio sources resolved; backend={backend.Name}, returnedBytes={data?.Length ?? 0}", ms: DiagnosticLog.MsSince(started), level: DiagLevel.Info);
-        return data;
+        try
+        {
+            var data = await backend.AudioAsync(expression, reading).ConfigureAwait(false);
+            var elapsed = PerfTelemetry.ElapsedMs(started);
+            PerfTelemetry.RecordOp("audio.pronunciation", elapsed, ok: true, bytes: data?.Length ?? 0);
+            DiagnosticLog.Write("audio", $"Audio sources resolved; backend={backend.Name}, returnedBytes={data?.Length ?? 0}", ms: Math.Round(elapsed, 1), level: DiagLevel.Info);
+            return data;
+        }
+        catch
+        {
+            PerfTelemetry.RecordOp("audio.pronunciation", PerfTelemetry.ElapsedMs(started), ok: false);
+            throw;
+        }
     }
 
     public void Dispose()

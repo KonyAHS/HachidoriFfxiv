@@ -304,6 +304,8 @@ public sealed class HachidoriWebBridge
         var type = message["type"]?.ToString() ?? string.Empty;
         var target = message["target"]?.ToString() ?? string.Empty;
         var requestId = message["requestId"]?.DeepClone();
+        var started = DiagnosticLog.Now();
+        PerfTelemetry.Increment("webview.rpc.calls");
 
         try
         {
@@ -343,10 +345,13 @@ public sealed class HachidoriWebBridge
                 }
             }
 
+            PerfTelemetry.RecordOp($"webview.rpc.{type}", PerfTelemetry.ElapsedMs(started), ok: true);
             return NormalizeReply(reply, type, requestId);
         }
         catch (Exception ex)
         {
+            PerfTelemetry.Increment("webview.rpc.errors");
+            PerfTelemetry.RecordOp($"webview.rpc.{type}", PerfTelemetry.ElapsedMs(started), ok: false);
             DiagnosticLog.Write("webview-rpc", $"{type} failed: {ex.Message}");
             return new JsonObject
             {
