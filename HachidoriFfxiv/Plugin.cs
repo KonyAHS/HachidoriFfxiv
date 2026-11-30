@@ -45,6 +45,7 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin(IDalamudPluginInterface pluginInterface)
     {
         DalamudServices.Initialize(pluginInterface);
+        Ffmpeg.PluginConfigDirectory = DalamudServices.PluginInterface.GetPluginConfigDirectory();
         DiagnosticLog.Forward = ForwardToDalamudLog;
         DiagnosticLog.StartSession(
             System.IO.Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "logs"),
@@ -147,9 +148,19 @@ public sealed class Plugin : IDalamudPlugin
         DalamudServices.PluginInterface.UiBuilder.Draw += Draw;
         DalamudServices.PluginInterface.UiBuilder.OpenConfigUi += configWindow.Toggle;
 
-        // On a brand-new install, open the Setup guide once so the user isn't met with silence.
+        // On a brand-new install, tune platform defaults (e.g. Low preset on Steam Deck, disable
+        // Windows-only WebView2 flag on Wine) and open the Setup guide once so the user isn't met with silence.
         if (!config.FirstRunCompleted)
         {
+            if (PlatformInfo.Current.IsSteamDeck)
+            {
+                PerformancePresets.Apply(config, PerformancePreset.Low);
+                media.ApplyPerformanceSettings();
+            }
+            else if (!PlatformInfo.Current.SupportsWebView2Overlay)
+            {
+                config.UseWebViewPopup = false;
+            }
             config.FirstRunCompleted = true;
             config.Save();
             configWindow.IsOpen = true;

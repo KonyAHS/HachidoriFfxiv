@@ -31,7 +31,7 @@ internal static partial class DiagnosticLog
     private const long FileLimitBytes = 2 * 1024 * 1024;
     private const int FileGenerations = 4;
     private static readonly TimeSpan ForwardCooldown = TimeSpan.FromSeconds(30);
-    private static readonly string? UserProfileDir = ResolveUserProfileDir();
+    private static readonly string[] UserProfileDirs = ResolveUserProfileDirs();
 
     private static readonly object Gate = new();
     private static readonly Queue<Event> Events = new();
@@ -92,17 +92,38 @@ internal static partial class DiagnosticLog
         public string? InnerMessage;
     }
 
-    private static string? ResolveUserProfileDir()
+    private static string[] ResolveUserProfileDirs()
     {
+        var dirs = new List<string>(4);
+        void Add(string? raw)
+        {
+            var trimmed = raw?.Trim().TrimEnd('\\', '/');
+            if (trimmed is { Length: > 3 } && !dirs.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+                dirs.Add(trimmed);
+        }
+
+        try { Add(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
+        catch { }
+
         try
         {
-            var dir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            return string.IsNullOrWhiteSpace(dir) ? null : dir.TrimEnd('\\', '/');
+            var platform = PlatformInfo.Current;
+            if (platform.IsWine)
+            {
+                Add(platform.HostHomeWindows);
+                Add(platform.HostHomePosix);
+                if (platform.HostHomeWindows is { } winHome)
+                    Add(winHome.Replace('\\', '/'));
+            }
         }
-        catch { return null; }
+        catch { }
+
+        // Longest first so nested paths redact cleanly before any shorter prefix.
+        dirs.Sort((a, b) => b.Length.CompareTo(a.Length));
+        return dirs.ToArray();
     }
 
-    /// <summary>Strips URLs, API keys/tokens, and the user's home directory path so logs are safe to share.</summary>
+    /// <summary>Strips URLs, API keys/tokens, and the user's home directory path (including Unix host home under Wine) so logs are safe to share.</summary>
     public static string Redact(string? text)
     {
         if (string.IsNullOrEmpty(text)) return string.Empty;
@@ -110,7 +131,7 @@ internal static partial class DiagnosticLog
         safe = RedactBearerRegex().Replace(safe, "Bearer <redacted>");
         safe = RedactKeyValueRegex().Replace(safe, "$1$2<redacted>");
         safe = RedactProviderKeyRegex().Replace(safe, "<redacted>");
-        if (UserProfileDir is { Length: > 3 } home)
+        foreach (var home in UserProfileDirs)
             safe = safe.Replace(home, "<user>", StringComparison.OrdinalIgnoreCase);
         return safe;
     }

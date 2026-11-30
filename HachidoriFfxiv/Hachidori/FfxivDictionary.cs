@@ -64,6 +64,12 @@ public static class FfxivDictionary
             return false;
         }
 
+        if (PlatformInfo.Current.IsGamescope)
+        {
+            error = "Steam Deck Gaming Mode cannot open a desktop browser";
+            return false;
+        }
+
         try
         {
             Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });

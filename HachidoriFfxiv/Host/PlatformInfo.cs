@@ -31,7 +31,9 @@ public sealed class PlatformInfo
         bool isSteamDeck,
         bool isGamescope,
         bool isDirectCompositionAvailable,
-        Version osVersion)
+        Version osVersion,
+        string? hostHomePosix = null,
+        string? hostConfigPosix = null)
     {
         IsWine = isWine;
         WineVersion = wineVersion;
@@ -40,6 +42,8 @@ public sealed class PlatformInfo
         IsGamescope = isGamescope;
         IsDirectCompositionAvailable = isDirectCompositionAvailable;
         OsVersion = osVersion;
+        HostHomePosix = string.IsNullOrWhiteSpace(hostHomePosix) ? null : hostHomePosix.TrimEnd('/');
+        HostConfigPosix = string.IsNullOrWhiteSpace(hostConfigPosix) ? null : hostConfigPosix.TrimEnd('/');
     }
 
     public bool IsWine { get; }
@@ -49,6 +53,21 @@ public sealed class PlatformInfo
     public bool IsGamescope { get; }
     public bool IsDirectCompositionAvailable { get; }
     public Version OsVersion { get; }
+
+    /// <summary>Underlying Unix host home directory (e.g. <c>/home/deck</c> or <c>/Users/alice</c>) when running under Wine/Proton.</summary>
+    public string? HostHomePosix { get; }
+
+    /// <summary>Underlying Unix host config root (e.g. <c>/home/deck/.config</c> or <c>/Users/alice/Library/Application Support</c>).</summary>
+    public string? HostConfigPosix { get; }
+
+    /// <summary>Wine <c>Z:\</c>-mapped path to <see cref="HostHomePosix"/>, or null on native Windows.</summary>
+    public string? HostHomeWindows => PosixToWinePath(HostHomePosix);
+
+    /// <summary>Wine <c>Z:\</c>-mapped path to <see cref="HostConfigPosix"/>, or null on native Windows.</summary>
+    public string? HostConfigWindows => PosixToWinePath(HostConfigPosix);
+
+    /// <summary>Wine <c>Z:\</c>-mapped path to the host's Downloads folder, or null on native Windows.</summary>
+    public string? HostDownloadsWindows => HostHomeWindows is { } h ? Path.Combine(h, "Downloads") : null;
 
     public bool IsNativeWindows => !IsWine && HostOs == HostOsKind.Windows;
 
@@ -60,12 +79,79 @@ public sealed class PlatformInfo
 
     /// <summary>
     /// True when Windows 10 2004+ per-process WASAPI loopback (<c>VAD\Process_Loopback</c>) is expected to work.
-    /// Other environments automatically fall back to standard WASAPI system-output loopback.
+    /// Other environments automatically prefer direct clean FFXIV .scd voice/OST extraction or system loopback fallback.
     /// </summary>
     public bool SupportsProcessAudioLoopback => IsNativeWindows && OsVersion >= new Version(10, 0, 19041);
 
     /// <summary>True when running under any non-standard or compatibility environment (Wine, Linux, Steam Deck, macOS, or Win10 &lt; 2004).</summary>
     public bool HasCompatibilityFallbacks => !SupportsWebView2Overlay || !SupportsProcessAudioLoopback;
+
+    /// <summary>
+    /// Translates a pasted POSIX path (e.g. <c>/home/deck/Downloads/dict.zip</c> or <c>~/Downloads/dict.zip</c>)
+    /// into its Wine <c>Z:\</c> Windows path when running under Wine/Proton. Leaves native Windows paths untouched.
+    /// </summary>
+    public string NormalizeHostPath(string? rawPath) =>
+        NormalizeHostPath(rawPath, IsWine, HostHomePosix);
+
+    public static string NormalizeHostPath(string? rawPath, bool isWine, string? hostHomePosix = null)
+    {
+        var trimmed = (rawPath ?? string.Empty).Trim().Trim('"');
+        if (!isWine || trimmed.Length == 0)
+            return trimmed;
+
+        if ((trimmed == "~" || trimmed.StartsWith("~/", StringComparison.Ordinal)) && !string.IsNullOrWhiteSpace(hostHomePosix))
+        {
+            var rest = trimmed.Length > 1 ? trimmed[1..] : string.Empty;
+            trimmed = hostHomePosix.TrimEnd('/') + rest;
+        }
+
+        if (trimmed.StartsWith('/') && !trimmed.StartsWith("//", StringComparison.Ordinal))
+            return PosixToWinePath(trimmed) ?? trimmed;
+
+        return trimmed;
+    }
+
+    public static string? PosixToWinePath(string? posixPath)
+    {
+        if (string.IsNullOrWhiteSpace(posixPath))
+            return null;
+        var clean = posixPath.Trim();
+        if (!clean.StartsWith('/'))
+            return null;
+        return @"Z:\" + clean.TrimStart('/').Replace('/', '\\');
+    }
+
+    /// <summary>Returns the first existing path for an external app config/database across Windows AppData and Wine Unix host config roots.</summary>
+    public string? FindAppDataFile(params string[] relativeSegments)
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (!string.IsNullOrWhiteSpace(appData))
+        {
+            var winPath = Path.Combine([appData, .. relativeSegments]);
+            if (File.Exists(winPath))
+                return winPath;
+        }
+
+        if (!IsWine)
+            return null;
+
+        if (HostConfigWindows is { } hostCfg)
+        {
+            var p = Path.Combine([hostCfg, .. relativeSegments]);
+            if (File.Exists(p))
+                return p;
+        }
+        if (HostHomeWindows is { } hostHome)
+        {
+            var linuxCfg = Path.Combine([hostHome, ".config", .. relativeSegments]);
+            if (File.Exists(linuxCfg))
+                return linuxCfg;
+            var macCfg = Path.Combine([hostHome, "Library", "Application Support", .. relativeSegments]);
+            if (File.Exists(macCfg))
+                return macCfg;
+        }
+        return null;
+    }
 
     public string DisplayName
     {
@@ -143,6 +229,11 @@ public sealed class PlatformInfo
         if (isSteamDeck)
             hostOs = HostOsKind.Linux;
 
+        string? hostHomePosix = null;
+        string? hostConfigPosix = null;
+        if (isWine)
+            (hostHomePosix, hostConfigPosix) = ResolveHostHome(hostOs, getEnv);
+
         return new PlatformInfo(
             isWine: isWine,
             wineVersion: string.IsNullOrWhiteSpace(wineVersion) ? null : wineVersion.Trim(),
@@ -150,7 +241,44 @@ public sealed class PlatformInfo
             isSteamDeck: isSteamDeck,
             isGamescope: isGamescope,
             isDirectCompositionAvailable: !isWine && hasDirectComposition,
-            osVersion: osVersion);
+            osVersion: osVersion,
+            hostHomePosix: hostHomePosix,
+            hostConfigPosix: hostConfigPosix);
+    }
+
+    internal static (string? HomePosix, string? ConfigPosix) ResolveHostHome(HostOsKind hostOs, Func<string, string?> getEnv)
+    {
+        string? home = null;
+        var rawHome = getEnv("HOME")?.Trim();
+        if (!string.IsNullOrWhiteSpace(rawHome) && rawHome.StartsWith('/'))
+        {
+            home = rawHome.TrimEnd('/');
+        }
+        else
+        {
+            var user = getEnv("USER")?.Trim();
+            if (string.IsNullOrWhiteSpace(user))
+                user = getEnv("LOGNAME")?.Trim();
+            if (!string.IsNullOrWhiteSpace(user))
+                home = hostOs == HostOsKind.MacOs ? $"/Users/{user}" : $"/home/{user}";
+        }
+
+        string? config = null;
+        if (hostOs == HostOsKind.MacOs)
+        {
+            if (home is not null)
+                config = $"{home}/Library/Application Support";
+        }
+        else
+        {
+            var xdg = getEnv("XDG_CONFIG_HOME")?.Trim();
+            if (!string.IsNullOrWhiteSpace(xdg) && xdg.StartsWith('/'))
+                config = xdg.TrimEnd('/');
+            else if (home is not null)
+                config = $"{home}/.config";
+        }
+
+        return (home, config);
     }
 
     private static PlatformInfo DetectLive()

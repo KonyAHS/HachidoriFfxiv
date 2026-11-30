@@ -62,7 +62,9 @@ public sealed partial class ConfigWindow
                 var tileW = (avail - gap * 2f) / 3f;
                 const string gsmSub = "Shift hover + GSM feed.\nNo duplicate capture.";
                 const string lightSub = "Shift hover · Still shots.\nVoice clips · Low CPU.";
-                const string fullSub = "Instant hover · Clips.\nVoice · WebView2 UI.";
+                var fullSub = PlatformInfo.Current.SupportsWebView2Overlay
+                    ? "Instant hover · Clips.\nVoice · WebView2 UI."
+                    : "Instant hover · Clips.\nVoice · Themed UI.";
                 var rowH = ConfigStyle.MeasurePresetRowHeight(tileW, gsmSub, lightSub, fullSub);
 
                 if (ConfigStyle.PresetTile("##style-gsm", "Keep GSM", gsmSub,
@@ -93,7 +95,9 @@ public sealed partial class ConfigWindow
                     PerformancePresets.ApplySetupStyle(config, SetupStyle.FullMedia);
                     media.ApplyPerformanceSettings();
                     Changed(true);
-                    resetNotice = "Applied Full Media preset (on-demand clips + voice + WebView2).";
+                    resetNotice = PlatformInfo.Current.SupportsWebView2Overlay
+                        ? "Applied Full Media preset (on-demand clips + voice + WebView2)."
+                        : "Applied Full Media preset (on-demand clips + voice + themed ImGui).";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                     doctor.RunNow();
                 }
@@ -473,9 +477,11 @@ public sealed partial class ConfigWindow
         if (platform.IsWine)
         {
             ImGui.BulletText("Popups use the built-in ImGui renderer (WebView2 is Windows-only).");
-            ImGui.BulletText(platform.HostOs == HostOsKind.MacOs
-                ? "macOS has no audio loopback — use TTS in Mining or a virtual loopback device."
-                : "Voice recording captures system audio; lower BGM/other apps for clean clips.");
+            ImGui.BulletText(media.Voices.HooksActive
+                ? "Voice cards extract clean dialogue + OST directly from FFXIV files (no background app bleed)."
+                : platform.HostOs == HostOsKind.MacOs
+                    ? "macOS has no audio loopback — use TTS in Mining if native voice hooks are inactive."
+                    : "Voice recording falls back to system audio when native voice hooks are inactive.");
             if (platform.IsSteamDeck)
                 ImGui.BulletText("Steam Deck: bind /hachidori pad & /hachidori freeze to hotbars, and enable plugin gamepad input in Dalamud.");
         }

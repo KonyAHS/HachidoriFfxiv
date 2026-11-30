@@ -18,19 +18,22 @@ public static class Ffmpeg
 
     private static readonly Dictionary<string, Caps> Known = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Plugin config directory set at startup so auto-detection finds managed FFmpeg on both Windows and Linux (~/.xlcore).</summary>
+    internal static string? PluginConfigDirectory { get; set; }
+
     /// <summary>Directory under the plugin config folder where a one-click managed FFmpeg lives.</summary>
     public static string ManagedPath(string configDirectory) =>
         Path.Combine(configDirectory, "bin", "ffmpeg.exe");
 
-    /// <summary>Downloads a standard Windows FFmpeg essentials archive and extracts <c>ffmpeg.exe</c> into the plugin config folder.</summary>
+    /// <summary>
+    /// Downloads a portable FFmpeg essentials archive and extracts <c>ffmpeg.exe</c> into the plugin config folder.
+    /// Works on native Windows as well as Wine/Proton (including immutable SteamOS / Flatpak Steam Deck installs).
+    /// </summary>
     public static async Task<string> DownloadManagedAsync(
         string configDirectory,
         Action<string>? progress = null,
         CancellationToken ct = default)
     {
-        if (PlatformInfo.Current.IsWine)
-            throw new InvalidOperationException("On Linux/macOS, install ffmpeg via your package manager (/usr/bin/ffmpeg or Homebrew).");
-
         var binDir = Path.Combine(configDirectory, "bin");
         Directory.CreateDirectory(binDir);
         var tempZip = Path.Combine(binDir, $"ffmpeg-dl-{Guid.NewGuid():N}.zip");
@@ -120,11 +123,15 @@ public static class Ffmpeg
 
     private static IEnumerable<string> Candidates(string configured)
     {
-        if (configured.Trim().Length > 0)
+        var normalized = PlatformInfo.Current.NormalizeHostPath(configured);
+        if (normalized.Length > 0)
         {
-            yield return configured.Trim().Trim('"');
+            yield return normalized;
             yield break;
         }
+
+        if (!string.IsNullOrWhiteSpace(PluginConfigDirectory))
+            yield return ManagedPath(PluginConfigDirectory);
 
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -163,11 +170,16 @@ public static class Ffmpeg
 
         if (PlatformInfo.Current.IsWine)
         {
-            // Host Linux / SteamOS / Flatpak / macOS FFmpeg via Wine's Z:\ root mount.
+            // Host Linux / SteamOS / Flatpak / Nix / macOS FFmpeg via Wine's Z:\ root mount.
+            if (PlatformInfo.Current.HostHomeWindows is { } hostHome)
+                yield return Path.Combine(hostHome, ".local", "bin", "ffmpeg");
+            yield return @"Z:\run\host\usr\bin\ffmpeg";
             yield return @"Z:\usr\bin\ffmpeg";
             yield return @"Z:\usr\local\bin\ffmpeg";
             yield return @"Z:\opt\homebrew\bin\ffmpeg";
+            yield return @"Z:\opt\local\bin\ffmpeg";
             yield return @"Z:\app\bin\ffmpeg";
+            yield return @"Z:\nix\var\nix\profiles\default\bin\ffmpeg";
         }
     }
 

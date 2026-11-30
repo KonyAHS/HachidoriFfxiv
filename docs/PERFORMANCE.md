@@ -118,7 +118,7 @@ Lookup results (512 by default), word segments (128), pronunciation audio (64), 
 | Offline / Built-in dictionaries | Same as in Hachidori / Yomitan | *Measured:* 18 dictionaries ≈ 620 MB. Only changed dictionaries are downloaded on each sync. |
 | WebView2 data | ~140 MB (*measured*) | Browser cache and profile in the plugin config folder |
 | Hachidori Web bundle | ~5 MB | Cached copy of Hachidori's popup UI |
-| Managed FFmpeg *(optional, Windows)* | ~130 MB | Only present if you click **Download FFmpeg** (`bin/ffmpeg.exe`) |
+| Managed FFmpeg *(optional)* | ~130 MB | Only present if you click **Download FFmpeg** (`bin/ffmpeg.exe`); works on Windows and Wine/SteamOS |
 | Stats | Tens to hundreds of KB | Saved every 15 s when changed. Optional CSV/SQLite exports append as you read. |
 
 All of it lives under `%AppData%\XIVLauncher\pluginConfigs\HachidoriFfxiv`. Screenshots, audio and clips are not saved there. They go straight to Anki through AnkiConnect. FFmpeg uses one short-lived temporary file per encode.
@@ -130,7 +130,7 @@ All of it lives under `%AppData%\XIVLauncher\pluginConfigs\HachidoriFfxiv`. Scre
 By default all traffic stays on your machine (`127.0.0.1`): Hachidori Relay in Anki, AnkiConnect, and a local TTS server if you set one up. Traffic leaves your machine only when:
 
 - **Hachidori Web bundle sync** downloads Hachidori's popup UI from GitHub, if no matching browser extension is installed. Turn off **Auto-sync Hachidori Web when Hachidori updates** (**Popup → Look, Renderer & Size → Show advanced**) to stop this.
-- **One-click downloads** you trigger explicitly: **Install JMdict (EN)**, **Install FFXIV Dictionary**, or **Download FFmpeg** (Windows).
+- **One-click downloads** you trigger explicitly: **Install JMdict (EN)**, **Install FFXIV Dictionary**, or **Download FFmpeg**.
 - **Pronunciation audio** sources point to online servers (e.g., JapanesePod101 or your configured Hachidori audio sources).
 - **Sentence translation** uses a cloud provider (Gemini, Groq, OpenAI-compatible, Z.ai, DeepL). Only the sentence and nearby dialogue are sent, and only when you mine.
 - **The GSM text feed** is off by default. When on, it listens on a local port (`6677`).

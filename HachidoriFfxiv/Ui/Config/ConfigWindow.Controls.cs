@@ -27,15 +27,32 @@ public sealed partial class ConfigWindow
     /// <summary>Combines UseWebViewPopup + FollowHachidoriTheme into one clear renderer selector.</summary>
     private void DrawPopupRendererControl()
     {
-        var choices = new[] { "Hachidori Web (WebView2)", "Built-in (Themed)", "Built-in (Minimal)" };
-        var idx = config.UseWebViewPopup && config.FollowHachidoriTheme ? 0
+        if (!PlatformInfo.Current.SupportsWebView2Overlay)
+        {
+            var choices = new[] { "Built-in (Themed)", "Built-in (Minimal)" };
+            var idx = config.FollowHachidoriTheme ? 0 : 1;
+            ImGui.SetNextItemWidth(240 * ImGuiHelpers.GlobalScale);
+            if (ImGui.Combo("Popup renderer", ref idx, choices, choices.Length))
+            {
+                config.UseWebViewPopup = false;
+                config.FollowHachidoriTheme = idx == 0;
+                config.PerformancePreset = PerformancePresets.Detect(config);
+                config.Save();
+                webView?.NotifySettingsChanged();
+            }
+            HelpMarker($"Built-in Dalamud ImGui renderer (WebView2 is Windows-only and disabled on {PlatformInfo.Current.DisplayName}).");
+            return;
+        }
+
+        var winChoices = new[] { "Hachidori Web (WebView2)", "Built-in (Themed)", "Built-in (Minimal)" };
+        var winIdx = config.UseWebViewPopup && config.FollowHachidoriTheme ? 0
             : config.FollowHachidoriTheme ? 1
             : 2;
         ImGui.SetNextItemWidth(240 * ImGuiHelpers.GlobalScale);
-        if (ImGui.Combo("Popup renderer", ref idx, choices, choices.Length))
+        if (ImGui.Combo("Popup renderer", ref winIdx, winChoices, winChoices.Length))
         {
-            config.UseWebViewPopup = idx == 0;
-            config.FollowHachidoriTheme = idx != 2;
+            config.UseWebViewPopup = winIdx == 0;
+            config.FollowHachidoriTheme = winIdx != 2;
             config.PerformancePreset = PerformancePresets.Detect(config);
             config.Save();
             webView?.NotifySettingsChanged();
@@ -513,10 +530,11 @@ public sealed partial class ConfigWindow
     private void DrawFfmpegPathControl()
     {
         var ffmpegPath = config.FfmpegPath;
-        if (ImGui.InputTextWithHint("FFmpeg path", "blank: find automatically", ref ffmpegPath, 512))
+        if (ImGui.InputTextWithHint("FFmpeg path", PlatformInfo.Current.IsWine ? "blank: auto-detect (or /usr/bin/ffmpeg)" : "blank: find automatically", ref ffmpegPath, 512))
             config.FfmpegPath = ffmpegPath.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
         {
+            config.FfmpegPath = PlatformInfo.Current.NormalizeHostPath(config.FfmpegPath);
             config.Save();
             media.RefreshFfmpegPath();
         }

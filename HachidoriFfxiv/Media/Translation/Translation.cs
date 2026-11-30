@@ -242,8 +242,9 @@ public sealed class Translator : IDisposable
 
     private static string Cli(string name, string configured)
     {
-        if (configured.Trim().Length > 0)
-            return configured.Trim().Trim('"');
+        var normalized = PlatformInfo.Current.NormalizeHostPath(configured);
+        if (normalized.Length > 0)
+            return normalized;
         var exts = PlatformInfo.Current.IsWine ? new[] { ".exe", ".cmd", "" } : new[] { ".exe", ".cmd" };
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -267,12 +268,8 @@ public sealed class Translator : IDisposable
             fallbacks.Add($@"Z:\usr\local\bin\{name}");
             fallbacks.Add($@"Z:\opt\homebrew\bin\{name}");
             fallbacks.Add($@"Z:\usr\bin\{name}");
-            var linuxUser = Environment.GetEnvironmentVariable("USER") ?? Environment.GetEnvironmentVariable("LOGNAME");
-            if (!string.IsNullOrWhiteSpace(linuxUser))
-            {
-                fallbacks.Add($@"Z:\home\{linuxUser}\.local\bin\{name}");
-                fallbacks.Add($@"Z:\Users\{linuxUser}\.local\bin\{name}");
-            }
+            if (PlatformInfo.Current.HostHomeWindows is { } hostHome)
+                fallbacks.Add(Path.Combine(hostHome, ".local", "bin", name));
         }
         foreach (var path in fallbacks)
         {
@@ -344,7 +341,7 @@ public sealed class Translator : IDisposable
     /// <summary>Copies the AI settings of GSM's active profile. Returns a summary, or throws.</summary>
     public string ImportFromGsm(string? configPath = null)
     {
-        var path = !string.IsNullOrWhiteSpace(configPath) ? configPath.Trim() : FindGsmConfigPath();
+        var path = !string.IsNullOrWhiteSpace(configPath) ? PlatformInfo.Current.NormalizeHostPath(configPath) : FindGsmConfigPath();
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             throw new FileNotFoundException("GSM's config.json was not found.");
         var root = JsonNode.Parse(File.ReadAllText(path));
@@ -438,8 +435,9 @@ public sealed class Translator : IDisposable
                 config.TranslationField = tlField;
         }
 
-        var gsmFfmpeg = Path.Combine(Path.GetDirectoryName(path)!, "ffmpeg", "ffmpeg.exe");
-        if (string.IsNullOrWhiteSpace(config.FfmpegPath) && File.Exists(gsmFfmpeg))
+        var gsmDir = Path.GetDirectoryName(path)!;
+        var gsmFfmpeg = FindGsmFfmpeg(gsmDir);
+        if (string.IsNullOrWhiteSpace(config.FfmpegPath) && gsmFfmpeg is not null)
         {
             config.FfmpegPath = gsmFfmpeg;
             extras.Add("FFmpeg");
@@ -447,6 +445,20 @@ public sealed class Translator : IDisposable
 
         var extraNote = extras.Count > 0 ? $" + {string.Join(", ", extras)}" : string.Empty;
         return $"Imported GSM settings ({S("provider")}, translation→“{config.TranslationField}”{extraNote}).";
+    }
+
+    internal static string? FindGsmFfmpeg(string gsmConfigDir)
+    {
+        var win = Path.Combine(gsmConfigDir, "ffmpeg", "ffmpeg.exe");
+        if (File.Exists(win))
+            return win;
+        if (PlatformInfo.Current.IsWine)
+        {
+            var unix = Path.Combine(gsmConfigDir, "ffmpeg", "ffmpeg");
+            if (File.Exists(unix))
+                return unix;
+        }
+        return null;
     }
 
     public static string? FindGsmConfigPath()
@@ -461,12 +473,13 @@ public sealed class Translator : IDisposable
 
         if (PlatformInfo.Current.IsWine)
         {
-            var hostUser = Environment.GetEnvironmentVariable("USER") ?? Environment.GetEnvironmentVariable("LOGNAME");
             var candidates = new List<string>();
-            if (!string.IsNullOrWhiteSpace(hostUser))
+            if (PlatformInfo.Current.HostConfigWindows is { } hostConfig)
+                candidates.Add(Path.Combine(hostConfig, "GameSentenceMiner", "config.json"));
+            if (PlatformInfo.Current.HostHomeWindows is { } hostHome)
             {
-                candidates.Add($@"Z:\home\{hostUser}\.config\GameSentenceMiner\config.json");
-                candidates.Add($@"Z:\Users\{hostUser}\Library\Application Support\GameSentenceMiner\config.json");
+                candidates.Add(Path.Combine(hostHome, ".config", "GameSentenceMiner", "config.json"));
+                candidates.Add(Path.Combine(hostHome, "Library", "Application Support", "GameSentenceMiner", "config.json"));
             }
             foreach (var c in candidates)
             {

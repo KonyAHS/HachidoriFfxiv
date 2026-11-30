@@ -717,8 +717,8 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
     {
         var shown = layer.Showing;
         var viewport = ImGui.GetMainViewport();
-        var width = config.PopupWidth * ImGuiHelpers.GlobalScale;
-        var maxHeight = config.PopupMaxHeight * ImGuiHelpers.GlobalScale;
+        var width = Math.Min(config.PopupWidth * ImGuiHelpers.GlobalScale, Math.Max(240f, viewport.Size.X - 16f));
+        var maxHeight = Math.Min(config.PopupMaxHeight * ImGuiHelpers.GlobalScale, Math.Max(160f, viewport.Size.Y - 24f));
         var height = Math.Clamp(layer.ContentHeight > 0 ? layer.ContentHeight : maxHeight, 40f, maxHeight);
 
         // Below the scanned word, or above it when there is no room; inside the screen.

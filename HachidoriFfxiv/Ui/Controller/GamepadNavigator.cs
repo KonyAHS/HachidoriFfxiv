@@ -1153,9 +1153,21 @@ public sealed class GamepadNavigator : IDisposable
             return true;
         if (!PlatformInfo.Current.IsWine)
             return false;
+        // Wine/Wayland/Gamescope often populates left/right modifier keys in Dalamud KeyState
+        // without setting the generic VK_SHIFT/VK_CONTROL/VK_MENU bit.
+        return vk switch
+        {
+            VkControl => IsGameKeyDown(VirtualKey.CONTROL) || IsGameKeyDown(VirtualKey.LCONTROL) || IsGameKeyDown(VirtualKey.RCONTROL),
+            VkShift => IsGameKeyDown(VirtualKey.SHIFT) || IsGameKeyDown(VirtualKey.LSHIFT) || IsGameKeyDown(VirtualKey.RSHIFT),
+            VkMenu => IsGameKeyDown(VirtualKey.MENU) || IsGameKeyDown(VirtualKey.LMENU) || IsGameKeyDown(VirtualKey.RMENU),
+            _ => IsGameKeyDown((VirtualKey)vk),
+        };
+    }
+
+    private static bool IsGameKeyDown(VirtualKey key)
+    {
         try
         {
-            var key = (VirtualKey)vk;
             return DalamudServices.KeyState.IsVirtualKeyValid(key) && DalamudServices.KeyState[key];
         }
         catch

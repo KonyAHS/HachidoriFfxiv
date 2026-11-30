@@ -20,6 +20,7 @@ public sealed class AudioPlayer : IDisposable
     private WaveStream? reader;
     private int sequence;
     private long activePlaybackHandle;
+    private volatile bool preferWinMmFallback;
     private bool disposed;
 
     public AudioPlayer(Configuration config)
@@ -93,6 +94,33 @@ public sealed class AudioPlayer : IDisposable
                     return;
                 var stream = PronunciationDecoder.Open(data);
                 var vol = Math.Clamp(config.AudioVolume, 0f, 1f);
+                if (preferWinMmFallback)
+                {
+                    try
+                    {
+                        var volume = new VolumeSampleProvider(stream.ToSampleProvider()) { Volume = vol };
+                        var handle = PlaybackTracker?.BeginPlayback() ?? 0;
+                        Interlocked.Exchange(ref activePlaybackHandle, handle);
+                        var winmm = WinMmWaveOut.Start(volume, err =>
+                        {
+                            LastError = err;
+                            DiagnosticLog.Write("audio", $"WinMM playback error: {err}");
+                        }, onFinished: () => EndTrackedPlayback(handle));
+                        fallbackOutput = winmm;
+                        stream.Dispose();
+                        LastError = null;
+                        return;
+                    }
+                    catch (Exception winmmEx)
+                    {
+                        EndActivePlayback();
+                        preferWinMmFallback = false;
+                        DiagnosticLog.Write("audio", $"Cached WinMM path failed ({winmmEx.Message}); retrying WASAPI.");
+                        if (stream.CanSeek)
+                            stream.Position = 0;
+                    }
+                }
+
                 WasapiOut? wasapi = null;
                 try
                 {
@@ -135,6 +163,8 @@ public sealed class AudioPlayer : IDisposable
                             DiagnosticLog.Write("audio", $"WinMM playback error: {err}");
                         }, onFinished: () => EndTrackedPlayback(handle));
                         fallbackOutput = winmm;
+                        if (PlatformInfo.Current.IsWine)
+                            preferWinMmFallback = true;
                         stream.Dispose();
                         DiagnosticLog.Write("audio", $"Playing via WinMM fallback ({volume.WaveFormat}); bytes={data.Length}");
                         LastError = null;

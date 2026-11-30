@@ -62,6 +62,7 @@ public sealed class GameFrames : IDisposable
     private long retryAfter;
     private bool readingFrame;
     private bool capturingLineShot;
+    private volatile bool skipWicQualityOnWine;
     private (long LineId, long ReadyAtTicks)? pendingLineShot;
 
     public GameFrames(Configuration config) => this.config = config;
@@ -557,9 +558,29 @@ public sealed class GameFrames : IDisposable
             }
 
             using var stream = new MemoryStream();
-            await DalamudServices.TextureReadback.SaveToStreamAsync(scaled ?? source, JpegContainer, stream,
-                new Dictionary<string, object> { ["ImageQuality"] = Math.Clamp(config.ScreenshotQuality, 0.4f, 1f) },
-                true, true).ConfigureAwait(false);
+            var target = scaled ?? source;
+            if (skipWicQualityOnWine)
+            {
+                await DalamudServices.TextureReadback.SaveToStreamAsync(target, JpegContainer, stream,
+                    leaveWrapOpen: true, leaveStreamOpen: true).ConfigureAwait(false);
+            }
+            else
+            {
+                try
+                {
+                    await DalamudServices.TextureReadback.SaveToStreamAsync(target, JpegContainer, stream,
+                        new Dictionary<string, object> { ["ImageQuality"] = Math.Clamp(config.ScreenshotQuality, 0.4f, 1f) },
+                        true, true).ConfigureAwait(false);
+                }
+                catch when (PlatformInfo.Current.IsWine)
+                {
+                    // Some Wine windowscodecs builds reject WIC PROPBAG2 ImageQuality options; retry with defaults.
+                    skipWicQualityOnWine = true;
+                    stream.SetLength(0);
+                    await DalamudServices.TextureReadback.SaveToStreamAsync(target, JpegContainer, stream,
+                        leaveWrapOpen: true, leaveStreamOpen: true).ConfigureAwait(false);
+                }
+            }
             var bytes = stream.ToArray();
             PerfTelemetry.RecordOp("media.screenshot", PerfTelemetry.ElapsedMs(started), ok: true, bytes: bytes.Length);
             return bytes;

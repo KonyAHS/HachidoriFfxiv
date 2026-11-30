@@ -85,8 +85,11 @@ public sealed partial class ConfigWindow
                     {
                         DrawFollowOpacityControl();
                         DrawApplyCustomCssControl();
-                        DrawAutoSyncWebViewControl();
-                        DrawWebViewBundlePathControl();
+                        if (PlatformInfo.Current.SupportsWebView2Overlay)
+                        {
+                            DrawAutoSyncWebViewControl();
+                            DrawWebViewBundlePathControl();
+                        }
                         DrawExtraCssControl();
                     }
                 }
@@ -213,7 +216,7 @@ public sealed partial class ConfigWindow
                             ImGui.TextColored(ConfigStyle.Emphasis, ffmpeg is null
                                 ? "FFmpeg not found — saving GIF until installed."
                                 : "Installed FFmpeg lacks AV1/WebP support — falling back.");
-                            if (ffmpeg is null && !PlatformInfo.Current.IsWine)
+                            if (ffmpeg is null)
                             {
                                 ImGui.SameLine(0, 8 * scale);
                                 using (ImRaii.Disabled(ffmpegDownloading))
@@ -232,14 +235,19 @@ public sealed partial class ConfigWindow
 
                 ImGui.Spacing();
                 DrawSentenceAudioControl();
-                if (config.RecordVoiceLines && media.Recorder is { } recorder)
+                if (config.RecordVoiceLines)
                 {
-                    if (recorder.Error is { } audioError)
-                        ImGui.TextColored(ConfigStyle.Emphasis, audioError);
-                    else if (recorder.Running && recorder.Mode == GameAudioCaptureMode.SystemLoopback)
-                        ImGui.TextColored(ConfigStyle.Emphasis, "Capturing system audio (lower other apps for clean clips).");
-                    else if (recorder.Running && !media.Voices.HooksActive)
-                        ImGui.TextColored(ConfigStyle.Emphasis, $"Voice detection fallback: {media.Voices.DetectionModeSummary}.");
+                    if (!PlatformInfo.Current.SupportsProcessAudioLoopback && media.Voices.HooksActive)
+                        ImGui.TextColored(ConfigStyle.Good, "Extracting clean dialogue + OST directly from FFXIV files (no background app bleed).");
+                    else if (media.Recorder is { } recorder)
+                    {
+                        if (recorder.Error is { } audioError)
+                            ImGui.TextColored(ConfigStyle.Emphasis, audioError);
+                        else if (recorder.Running && recorder.Mode == GameAudioCaptureMode.SystemLoopback)
+                            ImGui.TextColored(ConfigStyle.Emphasis, "Capturing system audio (lower other apps for clean clips).");
+                        else if (recorder.Running && !media.Voices.HooksActive)
+                            ImGui.TextColored(ConfigStyle.Emphasis, $"Voice detection fallback: {media.Voices.DetectionModeSummary}.");
+                    }
                 }
 
                 if (config.TtsMode != TtsMode.Off)
@@ -359,7 +367,9 @@ public sealed partial class ConfigWindow
                     if (ImGui.Button("Browse config.json…"))
                         StartBrowseGsmConfigImport();
                 }
-                HelpMarker("Reads GameSentenceMiner's config.json automatically from %APPDATA%\\GameSentenceMiner, or browse to a portable install.");
+                HelpMarker(PlatformInfo.Current.IsWine
+                    ? "Reads GameSentenceMiner's config.json automatically from ~/.config/GameSentenceMiner (or ~/Library/Application Support/GameSentenceMiner on macOS), or browse to a custom path."
+                    : "Reads GameSentenceMiner's config.json automatically from %APPDATA%\\GameSentenceMiner, or browse to a portable install.");
 
                 if (gsmNotice is not null)
                 {
@@ -786,7 +796,20 @@ public sealed partial class ConfigWindow
                         Checkbox("Show button hints", () => config.ControllerShowHints, v => config.ControllerShowHints = v);
                         ImGui.TableNextColumn();
                         Checkbox("PlayStation labels", () => config.ControllerPlayStationLabels, v => config.ControllerPlayStationLabels = v);
-                        Checkbox("DualSense/DS4 touchpad", () => config.ControllerUseTouchpad, v => config.ControllerUseTouchpad = v);
+                        if (PlatformInfo.Current.IsSteamDeck)
+                        {
+                            using (ImRaii.Disabled())
+                            {
+                                var off = false;
+                                ImGui.Checkbox("DualSense/DS4 touchpad", ref off);
+                            }
+                            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                                ImGui.SetTooltip("Steam Deck trackpads already move the reading cursor automatically via Steam Input mouse.");
+                        }
+                        else
+                        {
+                            Checkbox("DualSense/DS4 touchpad", () => config.ControllerUseTouchpad, v => config.ControllerUseTouchpad = v);
+                        }
                     }
                 }
                 if (!config.ControllerAutoScan)
@@ -995,16 +1018,16 @@ public sealed partial class ConfigWindow
                             .ContinueWith(_ => { service.ClearCache(); doctor.RunNow(); });
                 }
 
-                if (Advanced)
+                if (Advanced || PlatformInfo.Current.IsWine)
                 {
                     ImGui.SetNextItemWidth(Math.Max(200 * scale, ImGui.GetContentRegionAvail().X - 96 * scale));
-                    ImGui.InputTextWithHint("##zip-path", "Or paste path to a .zip dictionary…", ref zipPathInput, 512);
+                    ImGui.InputTextWithHint("##zip-path", PlatformInfo.Current.IsWine ? "Or paste path to a .zip (e.g. ~/Downloads/dict.zip)…" : "Or paste path to a .zip dictionary…", ref zipPathInput, 512);
                     ImGui.SameLine(0, 6 * scale);
                     using (ImRaii.Disabled(off.Importing || string.IsNullOrWhiteSpace(zipPathInput)))
                     {
                         if (ImGui.Button("Import##zip-path-go"))
                         {
-                            var path = zipPathInput.Trim().Trim('"');
+                            var path = PlatformInfo.Current.NormalizeHostPath(zipPathInput);
                             zipPathInput = string.Empty;
                             _ = off.ImportZipsAsync([path]).ContinueWith(_ => { service.ClearCache(); doctor.RunNow(); });
                         }

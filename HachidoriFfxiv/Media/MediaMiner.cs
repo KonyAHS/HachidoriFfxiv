@@ -90,7 +90,13 @@ public sealed class MediaMiner : IDisposable
         if (NeedsBgmTracking || config.RecordVoiceLines)
             Bgm.Update(now);
         var wantedBuffer = Math.Clamp(config.VoiceBufferSeconds, 30, 300);
-        if (config.RecordVoiceLines && (recorder is null || (recorderBufferDirty && recorderBufferSeconds != wantedBuffer)))
+        // On Wine/Linux/Steam Deck/macOS (and pre-2004 Windows), per-process WASAPI loopback is unavailable.
+        // When native voice hooks are active (or on macOS where CoreAudio has no loopback), clean game-file
+        // .scd voice + OST extraction avoids system-wide audio bleed and saves the ~23 MB loopback ring buffer.
+        var needLoopbackRecorder = config.RecordVoiceLines
+            && (PlatformInfo.Current.SupportsProcessAudioLoopback
+                || (PlatformInfo.Current.HostOs != HostOsKind.MacOs && !Voices.HooksActive));
+        if (needLoopbackRecorder && (recorder is null || (recorderBufferDirty && recorderBufferSeconds != wantedBuffer)))
         {
             recorderBufferDirty = false;
             var oldRecorder = recorder;
@@ -100,7 +106,7 @@ public sealed class MediaMiner : IDisposable
             if (oldRecorder is not null)
                 _ = Task.Run(() => { try { oldRecorder.Dispose(); } catch { } });
         }
-        else if (!config.RecordVoiceLines && recorder is not null)
+        else if (!needLoopbackRecorder && recorder is not null)
         {
             recorderBufferDirty = false;
             var oldRecorder = recorder;
@@ -570,6 +576,13 @@ public sealed class MediaMiner : IDisposable
                 "Custom voice + BGM card mix");
             if (custom is not null)
                 return custom;
+        }
+
+        if (!PlatformInfo.Current.SupportsProcessAudioLoopback)
+        {
+            var cleanGameMix = TryExtractScdFallbackForMode(voice, span, "Clean game-file voice mix (no system audio bleed)");
+            if (cleanGameMix is not null)
+                return cleanGameMix;
         }
 
         if (rec is not { Running: true } || rec.Ring.Written == 0)

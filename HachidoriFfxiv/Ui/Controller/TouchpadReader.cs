@@ -26,12 +26,16 @@ internal sealed class TouchpadReader : IDisposable
     private float accumY;
     private long nextProbeTicks;
     private int probing;
+    private volatile bool hidUnavailable;
 
     public bool Active => handle is { IsInvalid: false, IsClosed: false };
 
     /// <summary>Starts reading the first connected DualSense / DualShock 4 touchpad, if any (non-blocking, throttled).</summary>
     public void Start()
     {
+        // Steam Deck trackpads work automatically via Steam Input mouse; avoid probing Windows HID forever.
+        if (PlatformInfo.Current.IsSteamDeck || hidUnavailable)
+            return;
         if (thread is not null || Volatile.Read(ref probing) != 0)
             return;
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -46,7 +50,12 @@ internal sealed class TouchpadReader : IDisposable
             try
             {
                 if (stopping) return;
-                var found = OpenSonyController();
+                var found = OpenSonyController(out var unsupported);
+                if (unsupported)
+                {
+                    hidUnavailable = true;
+                    return;
+                }
                 if (found is null)
                 {
                     Interlocked.Exchange(ref nextProbeTicks, System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 3);
@@ -186,8 +195,9 @@ internal sealed class TouchpadReader : IDisposable
         return offset >= 0 && offset + 3 < length ? offset : -1;
     }
 
-    private static (SafeFileHandle Handle, ushort Pid, int ReportLen)? OpenSonyController()
+    private static (SafeFileHandle Handle, ushort Pid, int ReportLen)? OpenSonyController(out bool unsupported)
     {
+        unsupported = false;
         try
         {
             HidD_GetHidGuid(out var hidGuid);
@@ -244,6 +254,7 @@ internal sealed class TouchpadReader : IDisposable
         }
         catch (Exception ex)
         {
+            unsupported = PlatformInfo.Current.IsWine || ex is DllNotFoundException or EntryPointNotFoundException;
             DiagnosticLog.Write("controller", $"Windows HID touchpad probe unavailable: {ex.Message}");
         }
 

@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.GamePad;
 using Dalamud.Game.Text;
+using Dalamud.Interface.ImGuiFileDialog;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
@@ -170,6 +171,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private bool keyRecorderDrawnThisFrame;
     private readonly bool[] recorderPrevKeys = new bool[256];
     private readonly ConcurrentQueue<Action> uiActions = new();
+    private readonly FileDialogManager fileDialog = new();
 
     private const string SetupTab = "Setup";
     private const string ReaderTab = "Reader";
@@ -220,11 +222,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
             StartBrowseYomitanSettingsImport,
             () => ImportGsmSettings());
 
-        Size = new Vector2(720, 660);
+        Size = PlatformInfo.Current.IsSteamDeck ? new Vector2(680, 600) : new Vector2(720, 660);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(560, 460),
+            MinimumSize = new Vector2(500, 400),
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
 
@@ -234,14 +236,21 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private bool Advanced => config.AdvancedSettings;
     private DictionarySource ActiveSource => doctor.EffectiveSource();
 
+    public override void PostDraw() => fileDialog.Draw();
+
     public override void OnClose()
     {
+        fileDialog.Reset();
         recordingKeyTarget = KeybindRecordTarget.None;
         if (gamepad is not null)
             gamepad.SuppressToggleKey = false;
     }
 
-    public void Dispose() => doctor.Dispose();
+    public void Dispose()
+    {
+        fileDialog.Reset();
+        doctor.Dispose();
+    }
 
     public override void Draw()
     {
@@ -841,10 +850,44 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     // -------------------------------------------------------------- async helpers
 
+    private static string? PreferredImGuiDialogStartPath()
+    {
+        var dl = PlatformInfo.Current.HostDownloadsWindows;
+        if (!string.IsNullOrWhiteSpace(dl) && System.IO.Directory.Exists(dl))
+            return dl;
+        var home = PlatformInfo.Current.HostHomeWindows;
+        if (!string.IsNullOrWhiteSpace(home) && System.IO.Directory.Exists(home))
+            return home;
+        return null;
+    }
+
     private void StartBrowseZipImport()
     {
         if (offline is null || offline.Importing)
             return;
+
+        if (PlatformInfo.Current.IsWine)
+        {
+            fileDialog.OpenFileDialog(
+                "Select Yomitan Dictionary (.zip)",
+                "Yomitan Dictionary{.zip},.*",
+                (ok, paths) =>
+                {
+                    if (!ok || paths is null || paths.Count == 0 || offline is null || offline.Importing)
+                        return;
+                    _ = Task.Run(async () =>
+                    {
+                        await offline.ImportZipsAsync(paths).ConfigureAwait(false);
+                        service.ClearCache();
+                        doctor.RunNow();
+                    });
+                },
+                selectionCountMax: 0,
+                startPath: PreferredImGuiDialogStartPath(),
+                isModal: false);
+            return;
+        }
+
         _ = Task.Run(async () =>
         {
             var picked = FilePicker.PickZipFiles();
@@ -861,39 +904,66 @@ public sealed partial class ConfigWindow : Window, IDisposable
     {
         if (yomitanImporting)
             return;
+
+        if (PlatformInfo.Current.IsWine)
+        {
+            fileDialog.OpenFileDialog(
+                "Select Yomitan Settings Export (.json)",
+                "Yomitan Settings{.json},.*",
+                (ok, paths) =>
+                {
+                    if (!ok || paths is null || paths.Count == 0 || string.IsNullOrWhiteSpace(paths[0]))
+                        return;
+                    yomitanImporting = true;
+                    var path = PlatformInfo.Current.NormalizeHostPath(paths[0]);
+                    _ = Task.Run(() => ImportYomitanSettingsFromFile(path));
+                },
+                selectionCountMax: 1,
+                startPath: PreferredImGuiDialogStartPath(),
+                isModal: false);
+            return;
+        }
+
         yomitanImporting = true;
         _ = Task.Run(() =>
         {
-            try
-            {
-                var path = FilePicker.PickJsonFile(
-                    "Select Yomitan Settings Export (.json)",
-                    "Yomitan Settings (*.json)");
-                if (string.IsNullOrWhiteSpace(path))
-                    return;
-
-                var info = new System.IO.FileInfo(path);
-                if (info.Length > YomitanSettingsImporter.MaxSettingsFileBytes)
-                    throw new System.IO.InvalidDataException(
-                        "This file is too large for a Yomitan settings export (it looks like a Dictionary Collection database dump). "
-                        + "Export Settings JSON from Yomitan → Settings → Backup → Export Settings, and import dictionary .zip files with Import Yomitan .zip…");
-
-                var json = System.IO.File.ReadAllText(path);
-                uiActions.Enqueue(() =>
-                {
-                    try { ApplyYomitanSettings(json, profileIndex: null); }
-                    catch (Exception ex) { yomitanNotice = $"Yomitan import failed: {ex.Message}"; yomitanNoticeIsError = true; }
-                });
-            }
-            catch (Exception ex)
-            {
-                uiActions.Enqueue(() => { yomitanNotice = $"Yomitan import failed: {ex.Message}"; yomitanNoticeIsError = true; });
-            }
-            finally
+            var path = FilePicker.PickJsonFile(
+                "Select Yomitan Settings Export (.json)",
+                "Yomitan Settings (*.json)");
+            if (string.IsNullOrWhiteSpace(path))
             {
                 uiActions.Enqueue(() => yomitanImporting = false);
+                return;
             }
+            ImportYomitanSettingsFromFile(path);
         });
+    }
+
+    private void ImportYomitanSettingsFromFile(string path)
+    {
+        try
+        {
+            var info = new System.IO.FileInfo(path);
+            if (info.Length > YomitanSettingsImporter.MaxSettingsFileBytes)
+                throw new System.IO.InvalidDataException(
+                    "This file is too large for a Yomitan settings export (it looks like a Dictionary Collection database dump). "
+                    + "Export Settings JSON from Yomitan → Settings → Backup → Export Settings, and import dictionary .zip files with Import Yomitan .zip…");
+
+            var json = System.IO.File.ReadAllText(path);
+            uiActions.Enqueue(() =>
+            {
+                try { ApplyYomitanSettings(json, profileIndex: null); }
+                catch (Exception ex) { yomitanNotice = $"Yomitan import failed: {ex.Message}"; yomitanNoticeIsError = true; }
+            });
+        }
+        catch (Exception ex)
+        {
+            uiActions.Enqueue(() => { yomitanNotice = $"Yomitan import failed: {ex.Message}"; yomitanNoticeIsError = true; });
+        }
+        finally
+        {
+            uiActions.Enqueue(() => yomitanImporting = false);
+        }
     }
 
     private void ApplyYomitanSettings(string json, int? profileIndex)
@@ -945,7 +1015,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     {
         try
         {
-            var path = !string.IsNullOrWhiteSpace(customPath) ? customPath.Trim() : Translator.FindGsmConfigPath();
+            var path = !string.IsNullOrWhiteSpace(customPath) ? PlatformInfo.Current.NormalizeHostPath(customPath) : Translator.FindGsmConfigPath();
             if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
                 throw new System.IO.FileNotFoundException("GSM's config.json was not found.", path ?? "config.json");
 
@@ -955,8 +1025,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 parts.Add(media.Translator.ImportFromGsm(path).TrimEnd('.'));
             else
             {
-                var gsmFfmpeg = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, "ffmpeg", "ffmpeg.exe");
-                if (string.IsNullOrWhiteSpace(config.FfmpegPath) && System.IO.File.Exists(gsmFfmpeg))
+                var gsmFfmpeg = Translator.FindGsmFfmpeg(System.IO.Path.GetDirectoryName(path)!);
+                if (string.IsNullOrWhiteSpace(config.FfmpegPath) && gsmFfmpeg is not null)
                     config.FfmpegPath = gsmFfmpeg;
             }
 
@@ -1010,6 +1080,26 @@ public sealed partial class ConfigWindow : Window, IDisposable
     {
         if (gsmImporting)
             return;
+
+        if (PlatformInfo.Current.IsWine)
+        {
+            var startDir = PlatformInfo.Current.HostConfigWindows is { } cfg && System.IO.Directory.Exists(cfg)
+                ? cfg
+                : PreferredImGuiDialogStartPath();
+            fileDialog.OpenFileDialog(
+                "Select GameSentenceMiner config.json",
+                "GSM Config{.json},.*",
+                (ok, paths) =>
+                {
+                    if (ok && paths is { Count: > 0 } && !string.IsNullOrWhiteSpace(paths[0]))
+                        ImportGsmSettings(paths[0]);
+                },
+                selectionCountMax: 1,
+                startPath: startDir,
+                isModal: false);
+            return;
+        }
+
         gsmImporting = true;
         _ = Task.Run(() =>
         {

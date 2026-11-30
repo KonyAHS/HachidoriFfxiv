@@ -4,6 +4,22 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.1.2
+
+Major Unix, Linux, Steam Deck (SteamOS / Gamescope), and macOS compatibility improvements, plus Anki mining and media/capture reliability hardening.
+
+### Linux, Steam Deck & macOS Compatibility
+- **Clean game-file voice + OST extraction on Unix & macOS:** When Windows per-process audio loopback is unavailable (Linux, Steam Deck, macOS, and pre-2004 Windows 10), confirmed voiced lines now extract clean voice + OST directly from FFXIV `.scd` game files matching your in-game sliders—eliminating Discord/browser audio bleed, enabling voice cards out of the box on macOS, and skipping the ~23 MB loopback ring buffer when native voice hooks are active.
+- **Auto-reconnecting audio loopback:** `GameAudioRecorder` now reconnects with bounded backoff if the audio output stream is interrupted (e.g., Bluetooth headphones, HDMI dock changes, or Steam Deck suspend/resume) instead of stopping permanently.
+- **In-game ImGui file browser & POSIX path support:** Dictionary `.zip`, Yomitan settings `.json`, and GSM `config.json` browsing now uses Dalamud's in-game `FileDialogManager` under Wine/Gamescope (starting in `Downloads` / `~/.config`), and all path inputs auto-translate pasted `/...` and `~/...` POSIX paths to Wine `Z:\...` paths.
+- **One-click managed FFmpeg & expanded Unix discovery:** Enables the one-click **Download FFmpeg** button under Wine/Proton (essential for immutable SteamOS and Flatpak Steam Deck installs), checks the real plugin config directory (`~/.xlcore/...`), scans `~/.local/bin/ffmpeg`, Flatpak `/run/host/usr/bin/ffmpeg`, Homebrew, and Nix paths, and detects extensionless GSM `ffmpeg`.
+- **Steam Deck defaults, viewport clamping & Gamescope hygiene:** Fresh Steam Deck installs automatically start on the **Low / Steam Deck** preset, popups and Settings/Stats/NPC Capture windows clamp cleanly to 1280×800 screens, external URLs and folder paths copy directly to the clipboard in Gamescope instead of opening hidden Wine windows, Windows HID touchpad polling is disabled on Steam Deck (where trackpads work via Steam Input mouse), and Windows-only WebView2 controls are hidden on Wine.
+- **Wine/Wayland input, audio, WIC & privacy fixes:** Added `L*`/`R*` modifier fallbacks to `GamepadNavigator.IsOsKeyDown` for chorded keybinds under Wayland/Gamescope, cached failed Wine Media Foundation and WASAPI backends per session to eliminate per-click pronunciation latency, added a Wine WIC `ImageQuality` screenshot retry fallback, auto-detected host Unix GSM/SubMiner/Telly databases, and redacted Unix host home paths (`$HOME`, `Z:\home\...`, `/Users/...`) in `/hachidori logs`.
+
+### Reliability, Anki Mining & Media Hardening
+- **Anki mining & media pipeline hardening:** Hardened offline Anki mining (`OfflineAnkiMiner`), AnkiConnect error/media handling, capture/hover stability, WebView2 lifecycle & bundle sync, dictionary image loading, touchpad/freeze-frame/controller cleanup, and added stress regression test coverage.
+- **Documentation updates:** Updated README GSM forwarding docs, refreshed the Setup tab screenshot, and updated compatibility, feature, performance, and troubleshooting guides.
+
 ## v2.1.1
 
 Performance optimization sweep across the Low / Steam Deck and High / Instant extremes, accurate performance preset memory estimation, configurable Voice / BGM audio mixing for mined cards, and comprehensive diagnostic log exports.

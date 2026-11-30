@@ -110,11 +110,11 @@ public sealed class StatsWindow : Window
         this.fonts = fonts;
         this.msqResolver = msqResolver;
         msqSearchQuery = config.GoalMsqQuestName ?? string.Empty;
-        Size = new Vector2(920, 680);
+        Size = PlatformInfo.Current.IsSteamDeck ? new Vector2(820, 600) : new Vector2(920, 680);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
-            MinimumSize = new Vector2(720, 460),
+            MinimumSize = new Vector2(620, 420),
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
     }
@@ -1090,17 +1090,16 @@ public sealed class StatsWindow : Window
         {
             ImGui.TextDisabled("CSV or SQLite from exSTATic, Rubi, LearnFromGames, Kechimochi, GSM, SubMiner or Tidepool. Duplicates are skipped.");
 
-            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            var detectedPaths = new (string Label, string Path)[]
+            var detectedPaths = new (string Label, string? Path)[]
             {
-                ("GSM", Path.Combine(appData, "GameSentenceMiner", "gsm.db")),
-                ("SubMiner", Path.Combine(appData, "SubMiner", "immersion.sqlite")),
-                ("Telly", Path.Combine(appData, "Telly", "telly-log.sqlite")),
+                ("GSM", PlatformInfo.Current.FindAppDataFile("GameSentenceMiner", "gsm.db")),
+                ("SubMiner", PlatformInfo.Current.FindAppDataFile("SubMiner", "immersion.sqlite")),
+                ("Telly", PlatformInfo.Current.FindAppDataFile("Telly", "telly-log.sqlite")),
             };
             var anyFound = false;
             foreach (var (lbl, p) in detectedPaths)
             {
-                if (!File.Exists(p))
+                if (p is null)
                     continue;
                 if (!anyFound)
                 {
@@ -1130,7 +1129,7 @@ public sealed class StatsWindow : Window
             {
                 if (ImGui.Button("Import"))
                 {
-                    var cleanPath = importPath.Trim().Trim('"');
+                    var cleanPath = PlatformInfo.Current.NormalizeHostPath(importPath);
                     if (string.IsNullOrWhiteSpace(cleanPath))
                     {
                         SetStatus("Enter or paste a file path first.", isError: true);
@@ -1370,11 +1369,18 @@ public sealed class StatsWindow : Window
         try
         {
             Directory.CreateDirectory(directory);
+            if (PlatformInfo.Current.IsGamescope)
+            {
+                ImGui.SetClipboardText(directory);
+                SetStatus($"Copied folder path (Gaming Mode): {directory}");
+                return;
+            }
             Process.Start(new ProcessStartInfo { FileName = directory, UseShellExecute = true });
         }
         catch (Exception ex)
         {
-            SetStatus($"Could not open folder: {ex.Message}", isError: true);
+            ImGui.SetClipboardText(directory);
+            SetStatus($"Could not open folder ({ex.Message}). Copied path to clipboard.", isError: true);
         }
     }
 

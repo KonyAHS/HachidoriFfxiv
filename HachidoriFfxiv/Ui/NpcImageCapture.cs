@@ -41,7 +41,7 @@ public sealed class NpcImageCapture : Window, IDisposable
         this.service = service;
         library = new NpcPictureLibrary(Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "npc-pictures"),
             service, ShrinkAsync);
-        Size = new Vector2(800, 580);
+        Size = PlatformInfo.Current.IsSteamDeck ? new Vector2(740, 520) : new Vector2(800, 580);
         SizeCondition = ImGuiCond.FirstUseEver;
     }
 

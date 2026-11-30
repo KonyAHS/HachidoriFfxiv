@@ -60,22 +60,52 @@ public sealed class GameAudioRecorder : IDisposable
 
     private void Run()
     {
-        string? processError = null;
-        if (PlatformInfo.Current.SupportsProcessAudioLoopback)
+        var consecutiveQuickFailures = 0;
+        while (!stopping)
         {
-            if (RunProcessLoopback(out processError) || stopping)
+            var attemptStart = Stopwatch.GetTimestamp();
+            string? processError = null;
+            if (PlatformInfo.Current.SupportsProcessAudioLoopback)
+            {
+                if (RunProcessLoopback(out processError) || stopping)
+                    return;
+                DiagnosticLog.Milestone("audio", $"Process loopback unavailable ({processError}); trying system loopback fallback.", DiagLevel.Warn);
+            }
+
+            if (RunSystemLoopback(out var systemError) || stopping)
                 return;
-            DiagnosticLog.Milestone("audio", $"Process loopback unavailable ({processError}); trying system loopback fallback.", DiagLevel.Warn);
-        }
 
-        if (RunSystemLoopback(out var systemError) || stopping)
+            var ranSeconds = Stopwatch.GetElapsedTime(attemptStart).TotalSeconds;
+            if (ranSeconds >= 5.0)
+            {
+                // Stream ran cleanly before stopping (e.g. Bluetooth/HDMI device switch or Steam Deck suspend/resume): reconnect.
+                consecutiveQuickFailures = 0;
+                DiagnosticLog.Milestone("audio", $"Audio loopback interrupted ({systemError ?? processError ?? "device changed"}); reconnecting…", DiagLevel.Warn);
+                WaitBeforeReconnect(500);
+                continue;
+            }
+
+            consecutiveQuickFailures++;
+            if (PlatformInfo.Current.HostOs != HostOsKind.MacOs && consecutiveQuickFailures <= 3)
+            {
+                WaitBeforeReconnect(500 * consecutiveQuickFailures);
+                continue;
+            }
+
+            mode = GameAudioCaptureMode.None;
+            Error = PlatformInfo.Current.HostOs == HostOsKind.MacOs
+                ? "Game audio loopback is unavailable on macOS (CoreAudio has no built-in loopback); clean game-file voice extraction and TTS still work."
+                : $"Game audio recording is unavailable: {systemError ?? processError ?? "no loopback audio device found"}. You can still use TTS below for sentence audio.";
+            DiagnosticLog.Milestone("audio", Error, DiagLevel.Warn);
             return;
+        }
+    }
 
-        mode = GameAudioCaptureMode.None;
-        Error = PlatformInfo.Current.HostOs == HostOsKind.MacOs
-            ? "Game audio recording is unavailable on macOS (CoreAudio has no built-in loopback). Enable TTS below for spoken cards, or route audio through a virtual loopback device."
-            : $"Game audio recording is unavailable: {systemError ?? processError ?? "no loopback audio device found"}. You can still use TTS below for sentence audio.";
-        DiagnosticLog.Milestone("audio", Error, DiagLevel.Warn);
+    private void WaitBeforeReconnect(int milliseconds)
+    {
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * milliseconds / 1000;
+        while (!stopping && Stopwatch.GetTimestamp() < deadline)
+            Thread.Sleep(50);
     }
 
     /// <summary>Tier 1: Windows 10 2004+ per-process loopback (captures only FFXIV).</summary>

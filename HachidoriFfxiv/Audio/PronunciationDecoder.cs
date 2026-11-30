@@ -16,6 +16,8 @@ namespace HachidoriFfxiv.Audio;
 /// </summary>
 public static class PronunciationDecoder
 {
+    private static volatile bool skipMediaFoundationOnWine;
+
     /// <summary>Optional configured FFmpeg path provider used if Media Foundation fails.</summary>
     internal static Func<string>? ConfiguredFfmpegPath { get; set; }
 
@@ -31,6 +33,25 @@ public static class PronunciationDecoder
         }
         if (data.AsSpan(0, 4).SequenceEqual("RIFF"u8)) return new WaveFileReader(new MemoryStream(data, writable: false));
 
+        // Once Wine Media Foundation has failed and FFmpeg succeeded in this session, go straight to FFmpeg
+        // instead of throwing and catching a COM/MF exception on every MP3 pronunciation click.
+        if (skipMediaFoundationOnWine && PlatformInfo.Current.IsWine)
+        {
+            var cachedFfmpeg = Ffmpeg.FindAny(ConfiguredFfmpegPath?.Invoke() ?? string.Empty);
+            if (cachedFfmpeg is not null)
+            {
+                try
+                {
+                    var wav = DecodeWithFfmpeg(data, cachedFfmpeg);
+                    return new WaveFileReader(new MemoryStream(wav, writable: false));
+                }
+                catch (Exception ffEx)
+                {
+                    DiagnosticLog.Write("audio", $"FFmpeg pronunciation decode failed: {ffEx.Message}");
+                }
+            }
+        }
+
         try
         {
             return new StreamMediaFoundationReader(new MemoryStream(data, writable: false));
@@ -43,6 +64,8 @@ public static class PronunciationDecoder
                 try
                 {
                     var wav = DecodeWithFfmpeg(data, ffmpeg);
+                    if (PlatformInfo.Current.IsWine)
+                        skipMediaFoundationOnWine = true;
                     DiagnosticLog.Write("audio", $"Decoded pronunciation via FFmpeg fallback ({wav.Length} WAV bytes) after Media Foundation error: {mfEx.Message}");
                     return new WaveFileReader(new MemoryStream(wav, writable: false));
                 }
@@ -53,7 +76,7 @@ public static class PronunciationDecoder
             }
 
             if (PlatformInfo.Current.IsWine)
-                throw new InvalidDataException($"Could not decode pronunciation audio (Wine Media Foundation failed: {mfEx.Message}). Install FFmpeg (or configure its path in Settings → Mining) to decode MP3/AAC under {PlatformInfo.Current.DisplayName}.", mfEx);
+                throw new InvalidDataException($"Could not decode pronunciation audio (Wine Media Foundation failed: {mfEx.Message}). Click Download FFmpeg in Settings → Mining (or install FFmpeg) to decode MP3/AAC under {PlatformInfo.Current.DisplayName}.", mfEx);
             throw;
         }
     }

@@ -663,20 +663,35 @@ static class MediaChecks
         check(oldWin10.IsNativeWindows && oldWin10.SupportsWebView2Overlay && !oldWin10.SupportsProcessAudioLoopback && oldWin10.HasCompatibilityFallbacks,
             "PlatformInfo flags pre-2004 Windows 10 for system-loopback audio fallback");
 
-        var linux = HachidoriFfxiv.PlatformInfo.Classify("9.0", "Linux", Env(("XL_WINEONLINUX", "1")), false, "ID=arch\n", true, new Version(10, 0, 19041));
+        var linux = HachidoriFfxiv.PlatformInfo.Classify("9.0", "Linux", Env(("XL_WINEONLINUX", "1"), ("HOME", "/home/alice"), ("XDG_CONFIG_HOME", "/home/alice/.xdg-cfg")), false, "ID=arch\n", true, new Version(10, 0, 19041));
         check(linux.IsWine && linux.HostOs == HachidoriFfxiv.HostOsKind.Linux && !linux.IsSteamDeck
-              && !linux.SupportsWebView2Overlay && !linux.SupportsProcessAudioLoopback,
-            "PlatformInfo identifies Linux (Wine/Proton) and disables Windows-only overlays/process-loopback");
+              && !linux.SupportsWebView2Overlay && !linux.SupportsProcessAudioLoopback
+              && linux.HostHomePosix == "/home/alice"
+              && linux.HostHomeWindows == @"Z:\home\alice"
+              && linux.HostConfigWindows == @"Z:\home\alice\.xdg-cfg"
+              && linux.HostDownloadsWindows == @"Z:\home\alice\Downloads",
+            "PlatformInfo identifies Linux (Wine/Proton), resolves HOME/XDG_CONFIG_HOME, and disables Windows-only overlays/process-loopback");
 
-        var deck = HachidoriFfxiv.PlatformInfo.Classify("9.0", "Linux", Env(("SteamDeck", "1"), ("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0")), false, "ID=steamos\nVARIANT_ID=steamdeck\n", false, new Version(10, 0, 19041));
+        var deck = HachidoriFfxiv.PlatformInfo.Classify("9.0", "Linux", Env(("SteamDeck", "1"), ("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-0"), ("USER", "deck")), false, "ID=steamos\nVARIANT_ID=steamdeck\n", false, new Version(10, 0, 19041));
         check(deck.IsWine && deck.IsSteamDeck && deck.IsGamescope && deck.HostOs == HachidoriFfxiv.HostOsKind.Linux
+              && deck.HostHomeWindows == @"Z:\home\deck"
+              && deck.HostConfigWindows == @"Z:\home\deck\.config"
               && deck.DisplayName.Contains("Steam Deck", StringComparison.Ordinal) && deck.DisplayName.Contains("Gaming Mode", StringComparison.Ordinal),
-            "PlatformInfo identifies Steam Deck Gaming Mode (SteamOS/Gamescope)");
+            "PlatformInfo identifies Steam Deck Gaming Mode (SteamOS/Gamescope) and resolves deck home/config paths");
 
-        var mac = HachidoriFfxiv.PlatformInfo.Classify("8.0.1", "Darwin", Env(), true, null, false, new Version(10, 0, 19041));
+        var mac = HachidoriFfxiv.PlatformInfo.Classify("8.0.1", "Darwin", Env(("USER", "bob")), true, null, false, new Version(10, 0, 19041));
         check(mac.IsWine && mac.HostOs == HachidoriFfxiv.HostOsKind.MacOs && !mac.IsSteamDeck
-              && !mac.SupportsWebView2Overlay && mac.DisplayName.Contains("macOS", StringComparison.Ordinal),
-            "PlatformInfo identifies macOS (XIV on Mac / Wine)");
+              && !mac.SupportsWebView2Overlay && mac.DisplayName.Contains("macOS", StringComparison.Ordinal)
+              && mac.HostHomeWindows == @"Z:\Users\bob"
+              && mac.HostConfigWindows == @"Z:\Users\bob\Library\Application Support",
+            "PlatformInfo identifies macOS (XIV on Mac / Wine) and resolves Application Support");
+
+        // POSIX path translation for pasted Linux/macOS paths under Wine vs native Windows passthrough.
+        check(deck.NormalizeHostPath("/home/deck/Downloads/jmdict.zip") == @"Z:\home\deck\Downloads\jmdict.zip"
+              && deck.NormalizeHostPath("\"~/Downloads/jmdict.zip\"") == @"Z:\home\deck\Downloads\jmdict.zip"
+              && deck.NormalizeHostPath(@"Z:\usr\bin\ffmpeg") == @"Z:\usr\bin\ffmpeg"
+              && win11.NormalizeHostPath("/not/rewritten/on/windows") == "/not/rewritten/on/windows",
+            "PlatformInfo.NormalizeHostPath translates POSIX and ~ paths to Z:\\ under Wine only");
 
         // System loopback format conversion: 44.1 kHz stereo IEEE float -> 48 kHz mono float.
         var srcFormat = WaveFormat.CreateIeeeFloatWaveFormat(44100, 2);

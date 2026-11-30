@@ -471,7 +471,7 @@ internal static class PerfTelemetry
             ["hardware"] = hwObj,
         };
 
-        if (OperatingSystem.IsWindows())
+        if (PlatformInfo.Current.SupportsWebView2Overlay)
             runtime["webView2Processes"] = CaptureWebView2Processes();
 
         return runtime;
