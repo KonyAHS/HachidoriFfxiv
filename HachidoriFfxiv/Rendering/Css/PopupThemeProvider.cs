@@ -87,7 +87,7 @@ public sealed class PopupThemeProvider
 
     private bool InputsChanged()
     {
-        var snapshot = service.Link.Snapshot;
+        var snapshot = service.Snapshot;
         if (inputsKnown
             && ReferenceEquals(snapshot, inputSnapshot)
             && inputFollow == config.FollowHachidoriTheme

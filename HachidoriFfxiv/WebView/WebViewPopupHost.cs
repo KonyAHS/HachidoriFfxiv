@@ -100,7 +100,8 @@ public sealed class WebViewPopupHost : IDisposable
     private string? mappedBundleVersion;
     private int bundleNavigationSeq;
     private int nextInspectId;
-    private bool disposed;
+    private volatile bool disposed;
+    private int staExited;
 
     private volatile bool initialized;
     private volatile bool ready;
@@ -290,6 +291,14 @@ public sealed class WebViewPopupHost : IDisposable
                 return;
             }
 
+            if (targetGameHwnd != 0)
+            {
+                var gameTopMost = (GetWindowLongPtr(targetGameHwnd, GwlExStyle).ToInt64() & WsExTopMost) != 0;
+                var overlayTopMost = (GetWindowLongPtr(hwnd, GwlExStyle).ToInt64() & WsExTopMost) != 0;
+                if (overlayTopMost && !gameTopMost)
+                    SetWindowPos(hwnd, -2, 0, 0, 0, 0, SwpNoActivate | 0x0002u | 0x0001u);
+            }
+
             var insertAfter = ResolveInsertAfter(hwnd, targetGameHwnd);
             var flags = SwpNoActivate | SwpShowWindow;
             if (insertAfter == HwndNoChange)
@@ -474,9 +483,9 @@ public sealed class WebViewPopupHost : IDisposable
     }
 
     /// <summary>Reloads the WebView with the active bundle from <see cref="HachidoriBundleManager"/>.</summary>
-    public void ReloadBundle()
+    public void ReloadBundle(bool force = false)
     {
-        PostToSta(() => _ = NavigateActiveBundleAsync());
+        PostToSta(() => _ = NavigateActiveBundleAsync(force));
     }
 
     /// <summary>Queries the live popup DOM inside WebView2 (theme, computed colors, buttons, text, rects).</summary>
@@ -524,15 +533,41 @@ public sealed class WebViewPopupHost : IDisposable
     private void OnBundleChanged()
     {
         if (disposed || !initialized) return;
-        ReloadBundle();
+        ReloadBundle(force: true);
     }
 
-    private void PostToSta(Action action)
+    private bool PostToSta(Action action)
     {
-        if (disposed) return;
+        if (disposed || Volatile.Read(ref staExited) != 0) return false;
         staQueue.Enqueue(action);
         if (hwnd != 0)
             PostMessage(hwnd, WmAppInvoke, 0, 0);
+        return true;
+    }
+
+    private void ClearPopupState()
+    {
+        visibleCount = 0;
+        matchedLength = 0;
+        Interlocked.Exchange(ref lookupPendingUntilUtcTicks, 0);
+        lastCursorJson = null;
+        lock (rectsLock)
+        {
+            popupRects = [];
+            popupLayerRects = [];
+        }
+        lock (scanBlocksLock)
+            popupScanBlocks.Clear();
+    }
+
+    private void HideOverlayImmediate()
+    {
+        overlayShown = false;
+        var h = hwnd;
+        if (h != 0 && !headless)
+        {
+            try { ShowWindow(h, SwHide); } catch { }
+        }
     }
 
     private void PostJson(JsonObject payload)
@@ -558,7 +593,7 @@ public sealed class WebViewPopupHost : IDisposable
         {
             CreateOverlayWindow();
             SynchronizationContext.SetSynchronizationContext(new Win32SyncContext(this));
-            hwndReady.Set();
+            TrySignalHwndReady();
             _ = InitializeWebViewAsync();
 
             while (GetMessage(out var msg, 0, 0, 0) > 0)
@@ -570,13 +605,25 @@ public sealed class WebViewPopupHost : IDisposable
         catch (Exception ex)
         {
             Fail($"WebView2 STA loop failed: {ex.Message}");
-            hwndReady.Set();
+            TrySignalHwndReady();
         }
         finally
         {
             SynchronizationContext.SetSynchronizationContext(null);
             CleanupOnSta();
+            Interlocked.Exchange(ref staExited, 1);
+            if (disposed)
+            {
+                try { hwndReady.Dispose(); } catch { }
+                try { lifetime.Dispose(); } catch { }
+            }
         }
+    }
+
+    private void TrySignalHwndReady()
+    {
+        try { hwndReady.Set(); }
+        catch (ObjectDisposedException) { }
     }
 
     private sealed class Win32SyncContext(WebViewPopupHost owner) : SynchronizationContext
@@ -593,13 +640,16 @@ public sealed class WebViewPopupHost : IDisposable
             }
             using var done = new ManualResetEventSlim(false);
             Exception? captured = null;
-            owner.PostToSta(() =>
+            if (!owner.PostToSta(() =>
             {
                 try { d(state); }
                 catch (Exception ex) { captured = ex; }
                 finally { done.Set(); }
-            });
-            done.Wait();
+            }))
+            {
+                return;
+            }
+            done.Wait(TimeSpan.FromSeconds(5));
             if (captured is not null) throw captured;
         }
     }
@@ -705,12 +755,33 @@ public sealed class WebViewPopupHost : IDisposable
             Directory.CreateDirectory(userDataFolder);
             var envOptions = new CoreWebView2EnvironmentOptions(
                 "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required");
-            environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, envOptions)
-                .WaitAsync(TimeSpan.FromSeconds(15), lifetime.Token);
+            var envTask = CoreWebView2Environment.CreateAsync(null, userDataFolder, envOptions);
+            environment = await envTask.WaitAsync(TimeSpan.FromSeconds(15), lifetime.Token);
+            if (disposed || hwnd == 0) return;
 
             statusText = "Creating WebView2 composition controller…";
-            compositionController = await environment.CreateCoreWebView2CompositionControllerAsync(hwnd)
-                .WaitAsync(TimeSpan.FromSeconds(15), lifetime.Token);
+            var ctrlTask = environment.CreateCoreWebView2CompositionControllerAsync(hwnd);
+            try
+            {
+                compositionController = await ctrlTask.WaitAsync(TimeSpan.FromSeconds(15), lifetime.Token);
+            }
+            catch
+            {
+                _ = ctrlTask.ContinueWith(t =>
+                {
+                    if (t.IsCompletedSuccessfully)
+                    {
+                        try { t.Result.Close(); } catch { }
+                    }
+                }, TaskScheduler.Default);
+                throw;
+            }
+            if (disposed || hwnd == 0)
+            {
+                try { compositionController.Close(); } catch { }
+                compositionController = null;
+                return;
+            }
             controller = compositionController;
             controller.DefaultBackgroundColor = Color.Transparent;
             dcompVisualRcw = Marshal.GetObjectForIUnknown(dcompVisual);
@@ -766,7 +837,7 @@ public sealed class WebViewPopupHost : IDisposable
         }
     }
 
-    private async Task NavigateActiveBundleAsync()
+    private async Task NavigateActiveBundleAsync(bool forceReload = false)
     {
         if (disposed || webView is null) return;
         if (!bundles.Ready || bundles.ActivePath is not { } bundlePath)
@@ -774,12 +845,15 @@ public sealed class WebViewPopupHost : IDisposable
             lastError = bundles.LastError ?? "Waiting for Hachidori Web bundle sync…";
             return;
         }
-        if (string.Equals(mappedBundlePath, bundlePath, StringComparison.OrdinalIgnoreCase))
+        if (!forceReload && string.Equals(mappedBundlePath, bundlePath, StringComparison.OrdinalIgnoreCase))
             return;
 
         ready = false;
         smokeTestPassed = false;
         usedFallbackSelector = false;
+        ClearPopupState();
+        HideOverlayImmediate();
+        OnAudioPlaybackChanged?.Invoke(false);
         mappedBundlePath = bundlePath;
         mappedBundleVersion = bundles.ActiveVersion;
         var seq = Interlocked.Increment(ref bundleNavigationSeq);
@@ -1079,6 +1153,8 @@ public sealed class WebViewPopupHost : IDisposable
         lastError = error;
         failed = true;
         ready = false;
+        ClearPopupState();
+        HideOverlayImmediate();
         OnAudioPlaybackChanged?.Invoke(false);
         DiagnosticLog.Write("webview", error);
         readyTcs.TrySetResult(false);
@@ -1176,21 +1252,43 @@ public sealed class WebViewPopupHost : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        ClearPopupState();
+        HideOverlayImmediate();
         OnAudioPlaybackChanged?.Invoke(false);
         bundles.BundleChanged -= OnBundleChanged;
-        lifetime.Cancel();
+        try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
         readyTcs.TrySetResult(false);
         foreach (var (_, waiter) in inspectWaiters) waiter.TrySetCanceled();
         inspectWaiters.Clear();
 
-        if (hwndReady.Wait(TimeSpan.FromSeconds(2)) && hwnd != 0)
+        var joined = false;
+        try
         {
-            PostMessage(hwnd, WmClose, 0, 0);
-            if (!staThread.Join(TimeSpan.FromSeconds(3)) && staThreadId != 0)
-                PostThreadMessage(staThreadId, WmQuit, 0, 0);
+            if (hwndReady.Wait(TimeSpan.FromSeconds(2)) && hwnd != 0)
+            {
+                PostMessage(hwnd, WmClose, 0, 0);
+                joined = staThread.Join(TimeSpan.FromSeconds(3));
+                if (!joined && staThreadId != 0)
+                {
+                    PostThreadMessage(staThreadId, WmQuit, 0, 0);
+                    joined = staThread.Join(TimeSpan.FromSeconds(1));
+                }
+            }
+            else if (Volatile.Read(ref staExited) != 0)
+            {
+                joined = true;
+            }
         }
-        hwndReady.Dispose();
-        lifetime.Dispose();
+        catch (ObjectDisposedException)
+        {
+            joined = true;
+        }
+
+        if (joined || Volatile.Read(ref staExited) != 0)
+        {
+            try { hwndReady.Dispose(); } catch { }
+            try { lifetime.Dispose(); } catch { }
+        }
     }
 
     private static string ReadEmbeddedAsset(string filename)

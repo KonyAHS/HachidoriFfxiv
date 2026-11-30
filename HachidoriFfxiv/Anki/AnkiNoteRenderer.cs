@@ -40,7 +40,7 @@ public static class AnkiNoteRenderer
     /// as in the relay API's /ankiFields.
     /// </summary>
     public static Dictionary<string, string> RenderFields(JsonObject snapshot, JsonObject request, IReadOnlyDictionary<string, FieldTemplate> templates,
-        string audio, LocalEngine local, List<PlannedImage> images, bool splitSentence = true)
+        string audio, LocalEngine? local, List<PlannedImage> images, bool splitSentence = true)
     {
         var options = snapshot["options"] as JsonObject ?? new JsonObject();
         var compactGlossaries = AnkiFields.Str(options["glossaryLayoutMode"]) == "compact-popup-anki";
@@ -50,6 +50,7 @@ public static class AnkiNoteRenderer
             .GroupBy(d => AnkiFields.Str(d["title"])).ToDictionary(g => g.Key, g => AnkiFields.Str(g.First()["path"]));
         string? FilenameFor(string dictionary, string path)
         {
+            if (local is null) return null;
             var generationPath = paths.TryGetValue(dictionary, out var foundPath) && foundPath.Length > 0
                 ? foundPath
                 : $"local:{dictionary}";
@@ -66,11 +67,11 @@ public static class AnkiNoteRenderer
         {
             if (definition.Plain)
                 return (plain ??= new AnkiGlossary(request, null, [], compactGlossaries)).Render(definition);
-            rich ??= new AnkiGlossary(request, FilenameFor, local.Styles(), compactGlossaries);
+            rich ??= new AnkiGlossary(request, local is not null ? FilenameFor : null, local?.Styles() ?? [], compactGlossaries);
             var html = rich.Render(definition);
             return compactGlossaries && html.EndsWith("</div>", StringComparison.Ordinal) ? CompactStyle(html) : html;
         }
-        return AnkiFields.Build(request, templates, Definition, audio, splitSentence ? SentenceSegments(options, request, templates, local) : null);
+        return AnkiFields.Build(request, templates, Definition, audio, splitSentence && local is not null ? SentenceSegments(options, request, templates, local) : null);
     }
 
     // Under Compact popup and Anki the glossary carries Yomitan's compact gloss style.

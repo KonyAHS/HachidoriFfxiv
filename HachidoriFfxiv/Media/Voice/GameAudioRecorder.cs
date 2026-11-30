@@ -185,9 +185,11 @@ public sealed class GameAudioRecorder : IDisposable
 
             try { capture.StopRecording(); } catch { /* already stopped */ }
             stopped.Wait(500);
-            if (asyncFailure is not null && !stopping)
+            if (!stopping)
             {
-                error = asyncFailure.Message;
+                if (asyncFailure is not null)
+                    error = asyncFailure.Message;
+                // Audio output device changed or stream stopped unexpectedly: return false so Run() reconnects.
                 return false;
             }
             return true;
@@ -301,7 +303,11 @@ public sealed class GameAudioRecorder : IDisposable
             var clientId = typeof(IAudioClient).GUID;
             ActivateAudioInterfaceAsync("VAD\\Process_Loopback", ref clientId, variant, handler, out _);
             if (!handler.Done.Wait(TimeSpan.FromSeconds(5)))
+            {
+                handler.Abandon();
                 throw new TimeoutException("Windows did not activate process audio recording.");
+            }
+            handler.Done.Dispose();
             Check(handler.Result, "Activate");
             return (IAudioClient)handler.Interface!;
         }
@@ -372,6 +378,25 @@ public sealed class GameAudioRecorder : IDisposable
         public readonly ManualResetEventSlim Done = new(false);
         public int Result;
         public object? Interface;
+        private int abandoned;
+
+        public void Abandon()
+        {
+            if (Interlocked.Exchange(ref abandoned, 1) == 0 && Done.IsSet)
+            {
+                ReleaseLateInterface();
+                Done.Dispose();
+            }
+        }
+
+        private void ReleaseLateInterface()
+        {
+            var com = Interlocked.Exchange(ref Interface, null);
+            if (com is not null && Marshal.IsComObject(com))
+            {
+                try { Marshal.ReleaseComObject(com); } catch { }
+            }
+        }
 
         public void ActivateCompleted(IActivateAudioInterfaceAsyncOperation operation)
         {
@@ -386,7 +411,17 @@ public sealed class GameAudioRecorder : IDisposable
             }
             finally
             {
-                Done.Set();
+                if (Volatile.Read(ref abandoned) != 0)
+                {
+                    ReleaseLateInterface();
+                    try { Done.Dispose(); } catch { }
+                }
+                else
+                {
+                    try { Done.Set(); } catch (ObjectDisposedException) { }
+                    if (Volatile.Read(ref abandoned) != 0)
+                        ReleaseLateInterface();
+                }
             }
         }
     }

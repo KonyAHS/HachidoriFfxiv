@@ -152,8 +152,10 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
     {
         PopupWidth = c.PopupWidth,
         PopupMaxHeight = c.PopupMaxHeight,
+        PopupFontSize = c.PopupFontSize,
         PopupBackgroundAlpha = c.PopupBackgroundAlpha,
         HideDelaySeconds = c.HideDelaySeconds,
+        AutoHideRootPopup = c.AutoHideRootPopup,
         MaxPopupDepth = c.MaxPopupDepth,
         ScanOnlyJapanese = c.ScanOnlyJapanese,
         UsePersonalDictionary = c.UsePersonalDictionary,
@@ -170,10 +172,27 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
         CaptureScreenshot = c.CaptureScreenshot,
     };
 
-    public JsonObject Snapshot =>
-        service.UseOfflineAnki && offline is not null
-            ? offline.EffectiveSnapshot
-            : service.Snapshot;
+    public JsonObject Snapshot
+    {
+        get
+        {
+            if (service.UsingOffline && offline is not null)
+                return offline.EffectiveSnapshot;
+            if (!service.UseOfflineAnki || offline is null)
+                return service.Snapshot;
+            // Linked to live Hachidori while PreferStandalone is enabled: keep live themes, CSS, audio & dicts,
+            // and only overlay the standalone Anki template configuration.
+            var merged = (JsonObject)service.Snapshot.DeepClone();
+            var offAnki = offline.EffectiveSnapshot["options"]?["anki"]?.DeepClone();
+            if (offAnki is not null)
+            {
+                var opts = merged["options"] as JsonObject ?? new JsonObject();
+                opts["anki"] = offAnki;
+                merged["options"] = opts;
+            }
+            return merged;
+        }
+    }
     public bool CanCaptureScreenshot => getMedia() is not null;
     public bool CanAttachMedia => getMedia() is { AttachesMedia: true };
     public bool NpcPicturesAvailable => npcAvailable();

@@ -27,7 +27,7 @@ public enum AnkiState
 public sealed class EntryView
 {
     private readonly Configuration config;
-    private readonly PopupTheme theme = PopupTheme.Current;
+    private static PopupTheme theme => PopupTheme.Current;
     private readonly Dictionary<int, float> sectionHeights = new();
     private readonly List<string> pitchMorae;
     private readonly List<(PitchInfo Pitch, string Label, string Dictionary)> pitchItems;

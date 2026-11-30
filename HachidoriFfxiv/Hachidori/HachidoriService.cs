@@ -154,7 +154,13 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
             ex => DiagnosticLog.Fault("relay", ex, "Dropped a sharing frame"));
         Link.SnapshotChanged += OnSnapshotChanged;
         Link.ConnectionChanged += OnConnectionChanged;
-        live = new LiveBackend(Link, http, () => $"http://{config.RelayHost}:{config.ApiPort}/");
+        live = new LiveBackend(Link, http, () =>
+        {
+            var host = (config.RelayHost ?? string.Empty).Trim();
+            if (host.Length == 0) host = "127.0.0.1";
+            else if (host.Contains(':') && !host.StartsWith('[')) host = $"[{host}]";
+            return $"http://{host}:{config.ApiPort}/";
+        });
     }
 
     internal HttpClient Http => http;
@@ -464,7 +470,9 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
     public JsonObject BuildMiningRequest(LookupReply reply, LookupResult result, ScanContext context, string? configKey)
     {
         var dictionaries = Dictionaries.ToList();
-        var frequencyModes = dictionaries.ToDictionary(d => LookupResult.Str(d["title"]), d => d["frequencyMode"]?.DeepClone());
+        var frequencyModes = dictionaries
+            .GroupBy(d => LookupResult.Str(d["title"]))
+            .ToDictionary(g => g.Key, g => g.First()["frequencyMode"]?.DeepClone());
         var request = (JsonObject)result.Raw.DeepClone();
         if (request["term"] is JsonObject term && term["frequencies"] is JsonArray frequencies)
         {

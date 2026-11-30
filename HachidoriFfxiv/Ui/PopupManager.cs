@@ -366,8 +366,12 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
     /// <summary>Called once per frame after all scannable windows were drawn.</summary>
     public void Draw()
     {
+        Images.FlushPendingDisposals();
         while (pendingNpcCaptures.TryDequeue(out var captureReq))
             NpcImages.Start(new TermInfo { Expression = captureReq.Expression, Reading = captureReq.Reading });
+
+        // Keep PopupTheme.Current fresh even when WebView2 is active so NativeTextHover and FreezeFrame highlights track theme changes.
+        Themes.Update();
 
         var mouse = ImGui.GetMousePos();
         WebView?.Draw(mouse);
@@ -376,6 +380,7 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
         if (usingWeb != wasWebViewActive)
         {
             wasWebViewActive = usingWeb;
+            audio.Stop();
             layers.Clear();
             ClearWebSource();
             if (usingWeb && controllerActive) WebView?.SetControllerMode(true);
@@ -388,7 +393,6 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
             return;
         }
 
-        Themes.Update();
         var theme = PopupTheme.Current;
         theme.Scale = ImGuiHelpers.GlobalScale * config.PopupFontSize / MathF.Max(8f, theme.BaseFontPx);
 

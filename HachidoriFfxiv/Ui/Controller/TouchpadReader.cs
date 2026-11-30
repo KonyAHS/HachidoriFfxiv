@@ -24,26 +24,58 @@ internal sealed class TouchpadReader : IDisposable
     private volatile bool stopping;
     private float accumX;
     private float accumY;
+    private long nextProbeTicks;
+    private int probing;
 
     public bool Active => handle is { IsInvalid: false, IsClosed: false };
 
-    /// <summary>Starts reading the first connected DualSense / DualShock 4 touchpad, if any.</summary>
+    /// <summary>Starts reading the first connected DualSense / DualShock 4 touchpad, if any (non-blocking, throttled).</summary>
     public void Start()
     {
-        if (thread is not null)
+        if (thread is not null || Volatile.Read(ref probing) != 0)
             return;
-        var found = OpenSonyController();
-        if (found is null)
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (now < Interlocked.Read(ref nextProbeTicks))
             return;
-        var (h, pid, reportLen) = found.Value;
-        handle = h;
+        if (Interlocked.CompareExchange(ref probing, 1, 0) != 0)
+            return;
+
         stopping = false;
-        thread = new Thread(() => ReadLoop(h, pid, reportLen))
+        _ = System.Threading.Tasks.Task.Run(() =>
         {
-            IsBackground = true,
-            Name = "Hachidori Touchpad",
-        };
-        thread.Start();
+            try
+            {
+                if (stopping) return;
+                var found = OpenSonyController();
+                if (found is null)
+                {
+                    Interlocked.Exchange(ref nextProbeTicks, System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 3);
+                    return;
+                }
+                var (h, pid, reportLen) = found.Value;
+                if (stopping)
+                {
+                    h.Dispose();
+                    return;
+                }
+                handle = h;
+                var t = new Thread(() => ReadLoop(h, pid, reportLen))
+                {
+                    IsBackground = true,
+                    Name = "Hachidori Touchpad",
+                };
+                thread = t;
+                t.Start();
+            }
+            catch
+            {
+                Interlocked.Exchange(ref nextProbeTicks, System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 3);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref probing, 0);
+            }
+        });
     }
 
     /// <summary>Consumes accumulated touchpad movement in touchpad units (1920×1080 space).</summary>
@@ -71,7 +103,7 @@ internal sealed class TouchpadReader : IDisposable
         var t = thread;
         thread = null;
         if (t is not null && t != Thread.CurrentThread)
-            t.Join(200);
+            t.Join(10);
         lock (gate)
         {
             accumX = 0;
@@ -131,6 +163,13 @@ internal sealed class TouchpadReader : IDisposable
         catch (Exception ex)
         {
             DiagnosticLog.Write("controller", $"Touchpad HID read stopped: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref handle, null, h);
+            Interlocked.CompareExchange(ref thread, null, Thread.CurrentThread);
+            try { if (!h.IsClosed) h.Dispose(); } catch { }
+            Interlocked.Exchange(ref nextProbeTicks, System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 3);
         }
     }
 

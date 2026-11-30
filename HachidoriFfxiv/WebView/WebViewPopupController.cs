@@ -44,7 +44,7 @@ public sealed class WebViewPopupController : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly object hostLock = new();
 
-    private WebViewPopupHost? host;
+    private volatile WebViewPopupHost? host;
     private string? activeSessionDataFolder;
     private volatile string? controllerError;
     private bool controllerMode;
@@ -52,12 +52,13 @@ public sealed class WebViewPopupController : IDisposable
     private string? lastSyncedHostVersion;
     private bool configSnapshotCaptured;
     private string? cfgThemeOverride, cfgVariantOverride, cfgExtraCss, cfgAnkiTemplateId, cfgStandaloneDeck, cfgStandaloneModel, cfgStandaloneDup;
-    private bool cfgFollowOpacity, cfgApplyCustomCss, cfgScanOnlyJp, cfgUsePersonal, cfgShowCounts, cfgHonourBlur, cfgAutoPlay, cfgCaptureShot, cfgPreferStandalone, cfgUsingOffline, cfgUseOfflineAnki, cfgNpcAvailable;
-    private float cfgPopupW, cfgPopupMaxH, cfgPopupAlpha, cfgHideDelay, cfgAudioVol;
+    private bool cfgFollowOpacity, cfgApplyCustomCss, cfgAutoHideRoot, cfgScanOnlyJp, cfgUsePersonal, cfgShowCounts, cfgHonourBlur, cfgAutoPlay, cfgCaptureShot, cfgPreferStandalone, cfgUsingOffline, cfgUseOfflineAnki, cfgNpcAvailable;
+    private float cfgPopupW, cfgPopupMaxH, cfgPopupFontSize, cfgPopupAlpha, cfgHideDelay, cfgAudioVol;
     private int cfgMaxDepth, cfgStandaloneFieldsCount;
     private DictionarySource cfgDictSource;
     private nint cachedGameHwnd;
     private long nextHwndRetryTicks;
+    private long lastDrawTicks;
     private bool snapshotDirty = true;
     private bool lastUsingOffline;
     private bool lastUseOfflineAnki;
@@ -92,7 +93,6 @@ public sealed class WebViewPopupController : IDisposable
         lastUseOfflineAnki = service.UseOfflineAnki;
         userDataRoot = Path.Combine(configDirectory, "webview2-data");
         Bundles = new HachidoriBundleManager(Path.Combine(configDirectory, "hachidori-web"));
-        _ = Task.Run(() => PruneStaleSessionFolders(userDataRoot));
         adapter = new HachidoriWebAdapter(config, service, offline, getMedia, getStats, npcAvailable);
         bridge = new HachidoriWebBridge(() => HachidoriWebAdapter.OptionsFrom(config), adapter)
         {
@@ -107,11 +107,28 @@ public sealed class WebViewPopupController : IDisposable
         if (offline is not null)
             offline.Changed += OnOfflineChanged;
         Bundles.BundleChanged += OnBundleChanged;
+        DalamudServices.Framework.Update += OnFrameworkUpdate;
 
         if (config.UseWebViewPopup && config.FollowHachidoriTheme && PlatformSupported)
             StartInitialSync();
         else if (config.UseWebViewPopup && !PlatformSupported)
             DiagnosticLog.Milestone("webview", $"Skipping WebView2 on {PlatformInfo.Current.DisplayName}; using built-in ImGui popup renderer.");
+
+        _ = Task.Run(() => PruneStaleSessionFolders(userDataRoot));
+    }
+
+    private void OnFrameworkUpdate(Dalamud.Plugin.Services.IFramework _)
+    {
+        if (disposed) return;
+        var h = host;
+        if (h is null || !h.IsReady) return;
+        var last = Interlocked.Read(ref lastDrawTicks);
+        // Dalamud stops invoking UiBuilder.Draw during GPose or Hide UI (Scroll Lock); hide the independent overlay HWND.
+        if (last > 0 && Stopwatch.GetElapsedTime(last).TotalMilliseconds > 250)
+        {
+            if (h.AnyOpen || h.VisibleCount > 0)
+                h.SyncOverlayFrame(0, 0, 1, 1, gameVisible: false, 0);
+        }
     }
 
     public HachidoriBundleManager Bundles { get; }
@@ -130,13 +147,13 @@ public sealed class WebViewPopupController : IDisposable
         ? $"Hachidori Web (WebView2) is Windows-only — using built-in ImGui renderer on {PlatformInfo.Current.DisplayName}."
         : host?.StatusText ?? (Bundles.Ready ? "Starting WebView2 host…" : "Waiting for Hachidori Web bundle…");
 
-    public bool AnyOpen => Active && host!.AnyOpen;
+    public bool AnyOpen => Active && host is { AnyOpen: true };
 
     public bool IsPointerCaptured => leftCaptured || rightCaptured || middleCaptured;
 
-    public int VisibleCount => Active ? host!.VisibleCount : 0;
+    public int VisibleCount => Active && host is { } h ? h.VisibleCount : 0;
 
-    public int MatchedLength => Active ? host!.MatchedLength : 0;
+    public int MatchedLength => Active && host is { } h ? h.MatchedLength : 0;
 
     public string? LoadedVersion => host?.LoadedVersion ?? Bundles.ActiveVersion;
     public bool SmokeTestPassed => host?.SmokeTestPassed ?? false;
@@ -176,12 +193,19 @@ public sealed class WebViewPopupController : IDisposable
             host = null;
             activeSessionDataFolder = null;
             startAttempted = false;
+            toDispose.OnAudioPlaybackChanged = null;
         }
+        getMedia()?.PluginAudio.SetExternalPlaying(false);
         DiagnosticLog.Milestone("webview", "Stopping WebView2 overlay host (disabled in settings / Low preset) to release memory.");
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             try { toDispose.Dispose(); } catch { }
             TryDeleteDirectory(folderToDelete);
+            if (!string.IsNullOrWhiteSpace(folderToDelete) && Directory.Exists(folderToDelete))
+            {
+                await Task.Delay(500).ConfigureAwait(false);
+                TryDeleteDirectory(folderToDelete);
+            }
         });
     }
 
@@ -303,13 +327,14 @@ public sealed class WebViewPopupController : IDisposable
     public void Draw(Vector2 mouseScreenPos)
     {
         if (disposed) return;
+        Interlocked.Exchange(ref lastDrawTicks, Stopwatch.GetTimestamp());
 
         if (!PlatformSupported || !config.UseWebViewPopup || !config.FollowHachidoriTheme)
         {
             ReleasePointerState(0, 0);
-            if (host is not null)
+            if (host is { } staleHost)
             {
-                if (host.AnyOpen) host.CloseAll();
+                if (staleHost.AnyOpen) staleHost.CloseAll();
                 ShutdownHostAsync();
             }
             return;
@@ -318,15 +343,19 @@ public sealed class WebViewPopupController : IDisposable
         if (host is null && Bundles.Ready && !startAttempted)
             EnsureHostStarted();
 
-        if (host is null || !host.IsReady)
+        var activeHost = host;
+        if (activeHost is null || !activeHost.IsReady)
+        {
+            ReleasePointerState(0, 0);
             return;
+        }
 
         // Detect backend mode changes (e.g. DictionarySource or PreferStandalone toggle) as well as settings edits.
         HandleBackendModeChange();
         if (HasConfigChanged() || snapshotDirty)
         {
             snapshotDirty = false;
-            host.PushStorageUpdate(bridge.BuildProjectedSnapshot(), config.AudioVolume, adapter.NpcPicturesAvailable);
+            activeHost.PushStorageUpdate(bridge.BuildProjectedSnapshot(), config.AudioVolume, adapter.NpcPicturesAvailable);
         }
 
         var gameHwnd = FindGameWindowHandle();
@@ -356,7 +385,7 @@ public sealed class WebViewPopupController : IDisposable
         lastScaleX = clientW / MathF.Max(1f, vp.Size.X);
         lastScaleY = clientH / MathF.Max(1f, vp.Size.Y);
 
-        host.SyncOverlayFrame(clientX, clientY, clientW, clientH, gameVisible, gameHwnd);
+        activeHost.SyncOverlayFrame(clientX, clientY, clientW, clientH, gameVisible, gameHwnd);
 
         // Draw invisible ImGui hitboxes over visible popup rects and forward captured mouse input to WebView2.
         DrawHitboxesAndForwardInput(vp, mouseScreenPos, clientW, clientH, gameVisible);
@@ -607,10 +636,10 @@ public sealed class WebViewPopupController : IDisposable
 
     private void EnsureHostStarted(bool restartIfFailed = false)
     {
-        if (!PlatformSupported) return;
+        if (!PlatformSupported || !config.UseWebViewPopup || !config.FollowHachidoriTheme) return;
         lock (hostLock)
         {
-            if (disposed || !Bundles.Ready) return;
+            if (disposed || !Bundles.Ready || !config.UseWebViewPopup || !config.FollowHachidoriTheme) return;
             if (host is not null)
             {
                 if (!restartIfFailed || !host.IsFailed) return;
@@ -618,10 +647,16 @@ public sealed class WebViewPopupController : IDisposable
                 var failedFolder = activeSessionDataFolder;
                 host = null;
                 activeSessionDataFolder = null;
-                _ = Task.Run(() =>
+                failedHost.OnAudioPlaybackChanged = null;
+                _ = Task.Run(async () =>
                 {
                     try { failedHost.Dispose(); } catch { }
                     TryDeleteDirectory(failedFolder);
+                    if (!string.IsNullOrWhiteSpace(failedFolder) && Directory.Exists(failedFolder))
+                    {
+                        await Task.Delay(500).ConfigureAwait(false);
+                        TryDeleteDirectory(failedFolder);
+                    }
                 });
             }
             startAttempted = true;
@@ -638,10 +673,16 @@ public sealed class WebViewPopupController : IDisposable
                 // never collide with an orphaned msedgewebview2.exe holding a stale user-data lock/args.
                 var sessionFolder = Path.Combine(userDataRoot, $"run-{Guid.NewGuid():N}");
                 activeSessionDataFolder = sessionFolder;
-                host = new WebViewPopupHost(sessionFolder, bridge, Bundles, headless: false)
+                WebViewPopupHost? created = null;
+                created = new WebViewPopupHost(sessionFolder, bridge, Bundles, headless: false)
                 {
-                    OnAudioPlaybackChanged = playing => getMedia()?.PluginAudio.SetExternalPlaying(playing),
+                    OnAudioPlaybackChanged = playing =>
+                    {
+                        if (ReferenceEquals(host, created))
+                            getMedia()?.PluginAudio.SetExternalPlaying(playing);
+                    },
                 };
+                host = created;
                 if (controllerMode)
                     host.SetControllerMode(true);
             }
@@ -653,13 +694,19 @@ public sealed class WebViewPopupController : IDisposable
         }
     }
 
-    private static void PruneStaleSessionFolders(string root)
+    private void PruneStaleSessionFolders(string root)
     {
         try
         {
             if (!Directory.Exists(root)) return;
+            string? active;
+            lock (hostLock) active = activeSessionDataFolder;
             foreach (var dir in Directory.EnumerateDirectories(root, "run-*"))
+            {
+                if (active is not null && string.Equals(Path.GetFullPath(dir), Path.GetFullPath(active), StringComparison.OrdinalIgnoreCase))
+                    continue;
                 TryDeleteDirectory(dir);
+            }
         }
         catch (Exception ex) { DiagnosticLog.Fault("webview", ex, "Could not prune old WebView2 session folders", DiagLevel.Info); }
     }
@@ -745,8 +792,10 @@ public sealed class WebViewPopupController : IDisposable
         if (configSnapshotCaptured
             && cfgFollowOpacity == config.FollowHachidoriOpacity
             && cfgApplyCustomCss == config.ApplyHachidoriCustomCss
+            && cfgAutoHideRoot == config.AutoHideRootPopup
             && cfgPopupW == config.PopupWidth
             && cfgPopupMaxH == config.PopupMaxHeight
+            && cfgPopupFontSize == config.PopupFontSize
             && cfgPopupAlpha == config.PopupBackgroundAlpha
             && cfgHideDelay == config.HideDelaySeconds
             && cfgMaxDepth == config.MaxPopupDepth
@@ -777,9 +826,11 @@ public sealed class WebViewPopupController : IDisposable
         cfgVariantOverride = config.HachidoriVariantOverride;
         cfgFollowOpacity = config.FollowHachidoriOpacity;
         cfgApplyCustomCss = config.ApplyHachidoriCustomCss;
+        cfgAutoHideRoot = config.AutoHideRootPopup;
         cfgExtraCss = config.ExtraPopupCss;
         cfgPopupW = config.PopupWidth;
         cfgPopupMaxH = config.PopupMaxHeight;
+        cfgPopupFontSize = config.PopupFontSize;
         cfgPopupAlpha = config.PopupBackgroundAlpha;
         cfgHideDelay = config.HideDelaySeconds;
         cfgMaxDepth = config.MaxPopupDepth;
@@ -844,6 +895,7 @@ public sealed class WebViewPopupController : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        DalamudServices.Framework.Update -= OnFrameworkUpdate;
         service.Link.ConnectionChanged -= OnConnectionChanged;
         service.Link.SnapshotChanged -= OnSnapshotChanged;
         service.Link.WordStatusChanged -= OnWordStatusChanged;

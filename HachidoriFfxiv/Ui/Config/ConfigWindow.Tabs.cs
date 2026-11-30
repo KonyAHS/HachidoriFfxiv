@@ -541,7 +541,7 @@ public sealed partial class ConfigWindow
         if (ImGui.Combo("WebSocket slot", ref portSelected, portNames, portNames.Length))
         {
             customPublishPort = portSelected >= PublishPorts.Length;
-            if (!customPort)
+            if (!customPublishPort)
             {
                 config.PublishPort = PublishPorts[portSelected].Port;
                 Changed(true);

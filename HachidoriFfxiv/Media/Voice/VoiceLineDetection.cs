@@ -19,8 +19,8 @@ public enum VoiceLineKind
 /// <summary>A real voice-acted .scd sound played by FFXIV's sound engine.</summary>
 public sealed class VoicePlaybackEvent
 {
-    private double? durationSeconds;
-    private long? endTicks;
+    private long durationBits = BitConverter.DoubleToInt64Bits(double.NaN);
+    private long endTicksValue = -1;
     // 0 = unknown/resolving, 1 = localized speech (differs across languages), 2 = language-independent (dragonspeak/creatures).
     private int languageIndependentState;
 
@@ -59,22 +59,30 @@ public sealed class VoicePlaybackEvent
     /// <summary>Exact duration of the voice .scd in seconds, resolved asynchronously from Lumina.</summary>
     public double? DurationSeconds
     {
-        get => durationSeconds;
+        get
+        {
+            var d = BitConverter.Int64BitsToDouble(System.Threading.Volatile.Read(ref durationBits));
+            return double.IsNaN(d) ? null : d;
+        }
         set
         {
             if (value is { } d && double.IsFinite(d) && d > 0.05 && d < 120.0)
-                durationSeconds = d;
+                System.Threading.Volatile.Write(ref durationBits, BitConverter.DoubleToInt64Bits(d));
         }
     }
 
     /// <summary>Observed Stopwatch timestamp when SoundManager stopped playing this voice, if tracked.</summary>
     public long? EndTicks
     {
-        get => endTicks;
+        get
+        {
+            var t = System.Threading.Volatile.Read(ref endTicksValue);
+            return t < 0 ? null : t;
+        }
         set
         {
             if (value is { } t && t >= StartTicks)
-                endTicks = t;
+                System.Threading.Volatile.Write(ref endTicksValue, t);
         }
     }
 

@@ -21,13 +21,23 @@ public sealed class DictionaryImages : IDisposable
         public SvgImage? Vector;
         public string? Error;
         public bool Disposed;
+        public void CancelOnly()
+        {
+            lock (Gate)
+            {
+                if (Disposed) return;
+                try { Cancel.Cancel(); } catch (ObjectDisposedException) { }
+            }
+        }
+
         public void Dispose()
         {
             lock (Gate)
             {
                 if (Disposed) return;
                 Disposed = true;
-                Cancel.Cancel();
+                try { Cancel.Cancel(); } catch (ObjectDisposedException) { }
+                Cancel.Dispose();
                 Texture?.Dispose();
                 Texture = null;
             }
@@ -37,34 +47,82 @@ public sealed class DictionaryImages : IDisposable
     private readonly HachidoriService service;
     private readonly Dictionary<string, Slot> cache = new();
     private readonly Queue<string> order = new();
-    public DictionaryImages(HachidoriService service) => this.service = service;
+    private readonly List<Slot> pendingDispose = new();
+    private readonly object cacheGate = new();
+
+    public DictionaryImages(HachidoriService service)
+    {
+        this.service = service;
+        service.CacheCleared += Clear;
+    }
+
+    public void Clear()
+    {
+        lock (cacheGate)
+        {
+            foreach (var slot in cache.Values)
+            {
+                slot.CancelOnly();
+                pendingDispose.Add(slot);
+            }
+            cache.Clear();
+            order.Clear();
+        }
+    }
+
+    /// <summary>Disposes evicted/cleared textures safely at the start of a frame before ImGui queues any Image commands.</summary>
+    public void FlushPendingDisposals()
+    {
+        List<Slot>? toDispose = null;
+        lock (cacheGate)
+        {
+            if (pendingDispose.Count == 0) return;
+            toDispose = new List<Slot>(pendingDispose);
+            pendingDispose.Clear();
+        }
+        foreach (var slot in toDispose)
+            slot.Dispose();
+    }
 
     public (int Total, int Textures, int Vectors, int Errors) CacheStats()
     {
-        int textures = 0, vectors = 0, errors = 0;
-        foreach (var slot in cache.Values)
+        lock (cacheGate)
         {
-            lock (slot.Gate)
+            int textures = 0, vectors = 0, errors = 0;
+            foreach (var slot in cache.Values)
             {
-                if (slot.Texture is not null) textures++;
-                else if (slot.Vector is not null) vectors++;
-                else if (slot.Error is not null) errors++;
+                lock (slot.Gate)
+                {
+                    if (slot.Texture is not null) textures++;
+                    else if (slot.Vector is not null) vectors++;
+                    else if (slot.Error is not null) errors++;
+                }
             }
+            return (cache.Count, textures, vectors, errors);
         }
-        return (cache.Count, textures, vectors, errors);
     }
 
     public void Draw(DictionaryImage image, long generation, float width)
     {
-        var key = $"{generation}\u0001{image.Dictionary}\u0001{image.Path}";
-        if (!cache.TryGetValue(key, out var slot))
+        var key = $"{(service.UsingOffline ? "off" : "live")}\u0001{generation}\u0001{image.Dictionary}\u0001{image.Path}";
+        Slot slot;
+        lock (cacheGate)
         {
-            slot = new Slot();
-            cache.Add(key, slot);
-            order.Enqueue(key);
-            _ = LoadAsync(slot, image, generation);
-            while (cache.Count > 64 && order.TryDequeue(out var old))
-                if (cache.Remove(old, out var removed)) removed.Dispose();
+            if (!cache.TryGetValue(key, out slot!))
+            {
+                slot = new Slot();
+                cache.Add(key, slot);
+                order.Enqueue(key);
+                _ = LoadAsync(slot, image, generation);
+                while (cache.Count > 64 && order.TryDequeue(out var old))
+                {
+                    if (cache.Remove(old, out var removed))
+                    {
+                        removed.CancelOnly();
+                        pendingDispose.Add(removed);
+                    }
+                }
+            }
         }
         lock (slot.Gate)
         {
@@ -112,6 +170,7 @@ public sealed class DictionaryImages : IDisposable
             }
         }
         catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
         catch (Exception ex)
         {
             lock (slot.Gate) slot.Error = ex.Message;
@@ -165,8 +224,17 @@ public sealed class DictionaryImages : IDisposable
 
     public void Dispose()
     {
-        foreach (var slot in cache.Values) slot.Dispose();
-        cache.Clear();
-        order.Clear();
+        service.CacheCleared -= Clear;
+        List<Slot> all;
+        lock (cacheGate)
+        {
+            all = new List<Slot>(cache.Count + pendingDispose.Count);
+            all.AddRange(cache.Values);
+            all.AddRange(pendingDispose);
+            cache.Clear();
+            order.Clear();
+            pendingDispose.Clear();
+        }
+        foreach (var slot in all) slot.Dispose();
     }
 }

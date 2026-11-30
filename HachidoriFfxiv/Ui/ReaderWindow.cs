@@ -53,6 +53,7 @@ public sealed class ReaderWindow : Window
 
     public override void OnClose()
     {
+        Pinned = false;
         config.ReaderEnabled = false;
         config.Save();
     }
@@ -60,7 +61,10 @@ public sealed class ReaderWindow : Window
     public override bool DrawConditions()
     {
         if (!config.ReaderEnabled)
+        {
+            Pinned = false;
             return false;
+        }
         if (Pinned || !config.ReaderAutoShowWithDialogue)
             return true;
         if (capture.TalkVisible || capture.BattleTalkVisible || popups.AnyOpen)

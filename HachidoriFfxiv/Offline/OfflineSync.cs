@@ -81,6 +81,7 @@ public sealed class OfflineSync
     {
         if (!await running.WaitAsync(0, ct).ConfigureAwait(false))
             throw new OfflineEngineException("A dictionary sync is already running.");
+        var syncStagingDir = Path.Combine(store.StagingDirectory, "sync-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4)));
         try
         {
             Progress = "Listing Hachidori's dictionaries…";
@@ -116,7 +117,7 @@ public sealed class OfflineSync
                 Progress = $"Downloading {dictionary.Title} ({index + 1}/{remote.Count})…";
                 try
                 {
-                    var installed = await DownloadAsync(dictionary, rows.GetValueOrDefault(dictionary.Id), ct).ConfigureAwait(false);
+                    var installed = await DownloadAsync(dictionary, rows.GetValueOrDefault(dictionary.Id), syncStagingDir, ct).ConfigureAwait(false);
                     next.Add(installed);
                     downloaded++;
                     if (existing is not null) retired.Add(store.PathOf(existing));
@@ -132,8 +133,10 @@ public sealed class OfflineSync
                 }
             }
 
+            // Re-read the latest manifest so any local .zip dictionaries imported/edited during this sync are preserved.
+            var latestManifest = store.Manifest;
             var remoteIds = remote.Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
-            var preservedLocal = before.Dictionaries
+            var preservedLocal = latestManifest.Dictionaries
                 .Where(d => string.Equals(d.Source, "local", StringComparison.OrdinalIgnoreCase) && !remoteIds.Contains(d.Id))
                 .ToList();
             next.AddRange(preservedLocal);
@@ -155,17 +158,17 @@ public sealed class OfflineSync
         finally
         {
             Progress = null;
-            OfflineStore.TryDelete(store.StagingDirectory);
+            OfflineStore.TryDelete(syncStagingDir);
             running.Release();
         }
     }
 
-    private async Task<OfflineDictionary> DownloadAsync(RemoteDictionary dictionary, JsonObject? row, CancellationToken ct)
+    private async Task<OfflineDictionary> DownloadAsync(RemoteDictionary dictionary, JsonObject? row, string stagingDir, CancellationToken ct)
     {
-        Directory.CreateDirectory(store.StagingDirectory);
+        Directory.CreateDirectory(stagingDir);
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
-        var archive = Path.Combine(store.StagingDirectory, $"{token}.zip");
-        var staged = Path.Combine(store.StagingDirectory, token);
+        var archive = Path.Combine(stagingDir, $"{token}.zip");
+        var staged = Path.Combine(stagingDir, token);
         try
         {
             using (var response = await http.GetAsync(new Uri(api(), $"dictionaries/{Uri.EscapeDataString(dictionary.Id)}"),

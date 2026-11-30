@@ -34,6 +34,7 @@ public sealed class HachidoriLink : IDisposable
     private readonly Action<Exception>? logFrameError;
     private readonly TimeSpan requestTimeout;
     private ClientWebSocket? socket;
+    private CancellationTokenSource? backoffWake;
     private TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long nextId;
     private int attempt;
@@ -72,6 +73,9 @@ public sealed class HachidoriLink : IDisposable
 
     public void Reconnect()
     {
+        Interlocked.Exchange(ref attempt, 0);
+        Error = null;
+        try { Volatile.Read(ref backoffWake)?.Cancel(); } catch { }
         try
         {
             socket?.Abort();
@@ -211,7 +215,7 @@ public sealed class HachidoriLink : IDisposable
             catch (Exception ex)
             {
                 DiagnosticLog.Write("relay", $"Connection: {ex.Message}");
-                Error ??= ex is WebSocketException
+                Error = ex is WebSocketException
                     ? "Hachidori Relay is not running. Open Anki with the Hachidori Relay add-on."
                     : ex.Message;
             }
@@ -220,15 +224,25 @@ public sealed class HachidoriLink : IDisposable
                 OnDisconnected(ws);
             }
 
-            var delay = Math.Min(10_000, 500 * (1 << Math.Min(attempt, 5)));
-            attempt++;
+            var currentAttempt = Interlocked.Increment(ref attempt) - 1;
+            var delay = Math.Min(10_000, 500 * (1 << Math.Min(Math.Max(0, currentAttempt), 5)));
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            Volatile.Write(ref backoffWake, wake);
             try
             {
-                await Task.Delay(delay, lifetime.Token).ConfigureAwait(false);
+                await Task.Delay(delay, wake.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+            {
+                break;
             }
             catch (OperationCanceledException)
             {
-                break;
+                // Explicit Reconnect() woke the backoff sleep early.
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref backoffWake, null, wake);
             }
         }
     }

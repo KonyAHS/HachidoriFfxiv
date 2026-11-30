@@ -166,6 +166,8 @@ public static class GsmAnkiImporter
         StandaloneAnkiConfig target,
         string? fallbackDeck = null)
     {
+        if (mapping.Fields.Count > 0 && string.IsNullOrWhiteSpace(mapping.Model) && !string.IsNullOrWhiteSpace(target.Model))
+            target.Model = string.Empty;
         if (!string.IsNullOrWhiteSpace(mapping.Model))
             target.Model = mapping.Model;
         if (!string.IsNullOrWhiteSpace(mapping.Deck))

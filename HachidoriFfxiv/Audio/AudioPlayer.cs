@@ -51,7 +51,7 @@ public sealed class AudioPlayer : IDisposable
                     return;
                 }
 
-                Play(data);
+                PlayInternal(data, mine);
             }
             catch (Exception ex)
             {
@@ -63,6 +63,14 @@ public sealed class AudioPlayer : IDisposable
 
     public void Play(byte[] data)
     {
+        var mine = Interlocked.Increment(ref sequence);
+        PlayInternal(data, mine);
+    }
+
+    private void PlayInternal(byte[] data, int expectedSequence)
+    {
+        if (expectedSequence != Volatile.Read(ref sequence))
+            return;
         IWavePlayer? oldOutput = null;
         WinMmWaveOut? oldFallback = null;
         WaveStream? oldReader = null;

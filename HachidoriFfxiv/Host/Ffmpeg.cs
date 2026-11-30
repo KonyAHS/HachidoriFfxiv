@@ -201,6 +201,13 @@ public static class Ffmpeg
         return caps;
     }
 
+    /// <summary>Clears cached capability probes (e.g. after updating or replacing FFmpeg).</summary>
+    public static void ClearCache()
+    {
+        lock (Known)
+            Known.Clear();
+    }
+
     private static string Run(string ffmpeg, string arguments)
     {
         var start = new ProcessStartInfo(ffmpeg, arguments)
@@ -208,9 +215,14 @@ public static class Ffmpeg
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
         };
         using var process = Process.Start(start) ?? throw new InvalidOperationException("FFmpeg did not start");
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
         _ = process.StandardError.ReadToEndAsync();
-        var output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit(10_000);
-        return output;
+        if (!process.WaitForExit(5_000))
+        {
+            try { process.Kill(true); } catch { }
+            try { process.WaitForExit(1_000); } catch { }
+            throw new TimeoutException("FFmpeg capability probe timed out.");
+        }
+        return stdoutTask.Wait(1_000) ? stdoutTask.Result : string.Empty;
     }
 }

@@ -90,18 +90,23 @@ public sealed class MediaMiner : IDisposable
         if (NeedsBgmTracking || config.RecordVoiceLines)
             Bgm.Update(now);
         var wantedBuffer = Math.Clamp(config.VoiceBufferSeconds, 30, 300);
-        if (config.RecordVoiceLines && (recorder is null || recorderBufferSeconds != wantedBuffer))
+        if (config.RecordVoiceLines && (recorder is null || (recorderBufferDirty && recorderBufferSeconds != wantedBuffer)))
         {
-            recorder?.Dispose();
+            recorderBufferDirty = false;
+            var oldRecorder = recorder;
             recorder = new GameAudioRecorder(wantedBuffer);
             recorderBufferSeconds = wantedBuffer;
             recorder.Start();
+            if (oldRecorder is not null)
+                _ = Task.Run(() => { try { oldRecorder.Dispose(); } catch { } });
         }
         else if (!config.RecordVoiceLines && recorder is not null)
         {
-            recorder.Dispose();
+            recorderBufferDirty = false;
+            var oldRecorder = recorder;
             recorder = null;
             recorderBufferSeconds = 0;
+            _ = Task.Run(() => { try { oldRecorder.Dispose(); } catch { } });
         }
     }
 
@@ -275,61 +280,85 @@ public sealed class MediaMiner : IDisposable
             return warnings.Count > 0 ? string.Join("; ", warnings) : string.Empty;
         }
 
-        var fields = await Anki.FieldsAsync(noteId).ConfigureAwait(false);
+        var fields = await Anki.FieldsAsync(noteId, lifetime.Token).ConfigureAwait(false);
         var updates = new Dictionary<string, string>();
+        var uploadedMedia = new List<string>();
+        string? replacedScreenshot = null;
         long totalBytes = 0;
-        if (audio is { } a)
+        try
         {
-            var field = MediaFields.SentenceAudioField(fields, config.SentenceAudioField);
-            if (field is null)
+            if (audio is { } a)
             {
-                warnings.Add("no sentence audio field (set it in Settings → Mining)");
+                var field = MediaFields.SentenceAudioField(fields, config.SentenceAudioField);
+                if (field is null)
+                {
+                    warnings.Add("no sentence audio field (set it in Settings → Mining)");
+                }
+                else
+                {
+                    var file = await Anki.StoreMediaAsync($"hachidori-ffxiv-{Guid.NewGuid():N}.{a.Ext}", a.Data, lifetime.Token).ConfigureAwait(false);
+                    uploadedMedia.Add(file);
+                    var current = fields.First(f => f.Name == field).Value;
+                    updates[field] = current.Trim().Length == 0 ? $"[sound:{file}]" : $"{current}[sound:{file}]";
+                    notes.Add(a.Kind);
+                    totalBytes += a.Data.Length;
+                }
             }
-            else
+
+            if (gif is { } anim)
             {
-                var file = await Anki.StoreMediaAsync($"hachidori-ffxiv-{Guid.NewGuid():N}.{a.Ext}", a.Data).ConfigureAwait(false);
-                var current = fields.First(f => f.Name == field).Value;
-                updates[field] = current.Trim().Length == 0 ? $"[sound:{file}]" : $"{current}[sound:{file}]";
-                notes.Add(a.Kind);
-                totalBytes += a.Data.Length;
+                if (anim.Note is not null)
+                    warnings.Add(anim.Note);
+                var field = MediaFields.GifField(fields, config.GifField, screenshotFile, config.GifReplacesScreenshot);
+                if (field is null)
+                {
+                    warnings.Add("no GIF field (set it in Settings → Mining)");
+                }
+                else
+                {
+                    var file = await Anki.StoreMediaAsync($"hachidori-ffxiv-{Guid.NewGuid():N}.{anim.Ext}", anim.Data, lifetime.Token).ConfigureAwait(false);
+                    uploadedMedia.Add(file);
+                    var current = updates.TryGetValue(field, out var pending) ? pending : fields.First(f => f.Name == field).Value;
+                    var updated = MediaFields.WithGif(current, file, screenshotFile);
+                    updates[field] = updated;
+                    if (config.GifReplacesScreenshot
+                        && !string.IsNullOrWhiteSpace(screenshotFile)
+                        && current.Contains(screenshotFile, StringComparison.Ordinal)
+                        && !updated.Contains(screenshotFile, StringComparison.Ordinal))
+                    {
+                        replacedScreenshot = screenshotFile;
+                    }
+                    notes.Add($"{anim.Ext.ToUpperInvariant()} ({anim.Data.Length / 1024} KB)");
+                    totalBytes += anim.Data.Length;
+                }
             }
+
+            if (translation is not null)
+            {
+                var field = fields.FirstOrDefault(f => string.Equals(f.Name, config.TranslationField.Trim(), StringComparison.OrdinalIgnoreCase)).Name;
+                if (field is null)
+                {
+                    warnings.Add($"no “{config.TranslationField}” field for the translation");
+                }
+                else if (fields.First(f => f.Name == field).Value.Trim().Length == 0)
+                {
+                    updates[field] = System.Net.WebUtility.HtmlEncode(translation).Replace("\n", "<br>");
+                    notes.Add("translation");
+                }
+            }
+
+            if (updates.Count > 0)
+                await Anki.UpdateFieldsAsync(noteId, updates, lifetime.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            foreach (var uploaded in uploadedMedia)
+                await Anki.DeleteMediaAsync(uploaded, CancellationToken.None).ConfigureAwait(false);
+            throw;
         }
 
-        if (gif is { } anim)
-        {
-            if (anim.Note is not null)
-                warnings.Add(anim.Note);
-            var field = MediaFields.GifField(fields, config.GifField, screenshotFile, config.GifReplacesScreenshot);
-            if (field is null)
-            {
-                warnings.Add("no GIF field (set it in Settings → Mining)");
-            }
-            else
-            {
-                var file = await Anki.StoreMediaAsync($"hachidori-ffxiv-{Guid.NewGuid():N}.{anim.Ext}", anim.Data).ConfigureAwait(false);
-                var current = updates.TryGetValue(field, out var pending) ? pending : fields.First(f => f.Name == field).Value;
-                updates[field] = MediaFields.WithGif(current, file, screenshotFile);
-                notes.Add($"{anim.Ext.ToUpperInvariant()} ({anim.Data.Length / 1024} KB)");
-                totalBytes += anim.Data.Length;
-            }
-        }
-
-        if (translation is not null)
-        {
-            var field = fields.FirstOrDefault(f => string.Equals(f.Name, config.TranslationField.Trim(), StringComparison.OrdinalIgnoreCase)).Name;
-            if (field is null)
-            {
-                warnings.Add($"no “{config.TranslationField}” field for the translation");
-            }
-            else if (fields.First(f => f.Name == field).Value.Trim().Length == 0)
-            {
-                updates[field] = System.Net.WebUtility.HtmlEncode(translation).Replace("\n", "<br>");
-                notes.Add("translation");
-            }
-        }
-
-        if (updates.Count > 0)
-            await Anki.UpdateFieldsAsync(noteId, updates).ConfigureAwait(false);
+        if (replacedScreenshot is not null)
+            await Anki.DeleteMediaAsync(replacedScreenshot, CancellationToken.None).ConfigureAwait(false);
         var elapsed = PerfTelemetry.ElapsedMs(started);
         PerfTelemetry.RecordOp("media.attach", elapsed, ok: warnings.Count == 0, bytes: totalBytes);
         DiagnosticLog.Write("media", $"Attach finished (audio={audio is not null}, anim={gif?.Ext ?? "none"}, translation={translation is not null}, warnings={warnings.Count})",
@@ -738,7 +767,7 @@ public sealed class MediaMiner : IDisposable
     /// <summary>The line with GSM-style dialogue context: up to N captured lines before and after it.</summary>
     private Task<string?> TranslateAsync(LineSpan? span, string sentence)
     {
-        var history = capture.History.Where(l => l.Source is LineSource.Talk or LineSource.BattleTalk).ToList();
+        var history = capture.HistorySnapshot().Where(l => l.Source is LineSource.Talk or LineSource.BattleTalk).ToList();
         var index = span is null ? -1 : history.IndexOf(span.Line);
         var n = config.DialogueContextLength;
         List<string> context;
@@ -751,12 +780,15 @@ public sealed class MediaMiner : IDisposable
         else
             context = history.Skip(Math.Max(0, index - n)).Take(Math.Min(history.Count, index + 1 + n) - Math.Max(0, index - n)).Select(l => l.Text).ToList();
         var text = span?.Line.Text ?? sentence;
-        return Translator.TranslateAsync(text, context, span?.Line.Speaker ?? string.Empty, "FINAL FANTASY XIV")!;
+        return Translator.TranslateAsync(text, context, span?.Line.Speaker ?? string.Empty, "FINAL FANTASY XIV", lifetime.Token)!;
     }
 
     private sealed class CachedClipEntry
     {
         public required long Start { get; init; }
+        public int CaptureFps { get; init; }
+        public AnimationFormat EncodedFormat { get; set; }
+        public bool IsEager { get; init; }
         public List<GifFrame>? RawFrames { get; set; }
         public Task<(byte[] Data, string Ext, string? Note)>? Encoded { get; set; }
         public CancellationTokenSource? Cancel { get; set; }
@@ -771,6 +803,9 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly object ffmpegGate = new();
+    private volatile bool recorderBufferDirty;
     private string? ffmpegPath;
     private string? ffmpegConfigured;
     private readonly LinkedList<CachedClipEntry> clips = new();
@@ -846,12 +881,27 @@ public sealed class MediaMiner : IDisposable
     /// <summary>Enforces updated cache caps from <see cref="Configuration"/> immediately.</summary>
     public void ApplyPerformanceSettings()
     {
+        recorderBufferDirty = true;
         capture.TrimHistory();
         Timeline.TrimMediaCaches();
         Frames.ApplyPerformanceSettings();
         var cap = config.CaptureGif ? Math.Clamp(config.MaxCachedClips, 0, 40) : 0;
         lock (clips)
         {
+            if (!config.EagerEncodeClips)
+            {
+                // Cancel in-flight eager background encodes when switching to On-Demand mode.
+                for (var node = clips.First; node is not null;)
+                {
+                    var next = node.Next;
+                    if (node.Value.IsEager && node.Value.Encoded is { IsCompleted: false })
+                    {
+                        CancelClip(node.Value);
+                        clips.Remove(node);
+                    }
+                    node = next;
+                }
+            }
             while (clips.Count > cap)
             {
                 var evicted = clips.First!.Value;
@@ -873,18 +923,22 @@ public sealed class MediaMiner : IDisposable
         if (cap <= 0)
             return;
 
+        var fps = Math.Clamp(config.GifFps, 2, 24);
         CachedClipEntry entry;
         if (config.EagerEncodeClips)
         {
             PerfTelemetry.Increment("media.clips.queued_eager");
-            var cts = new CancellationTokenSource();
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             entry = new CachedClipEntry
             {
                 Start = start,
+                CaptureFps = fps,
+                EncodedFormat = config.AnimationFormat,
+                IsEager = true,
                 RawFrames = frames,
                 Cancel = cts,
             };
-            entry.Encoded = Task.Run(() => EncodeClipAsync(entry, frames, cts.Token));
+            entry.Encoded = Task.Run(() => EncodeClipAsync(entry, frames, fps, cts.Token));
         }
         else
         {
@@ -892,6 +946,7 @@ public sealed class MediaMiner : IDisposable
             entry = new CachedClipEntry
             {
                 Start = start,
+                CaptureFps = fps,
                 RawFrames = frames,
             };
         }
@@ -959,50 +1014,11 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
-    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(CachedClipEntry entry, List<GifFrame> frames, CancellationToken ct)
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(CachedClipEntry entry, List<GifFrame> frames, int fps, CancellationToken ct)
     {
         try
         {
-            TaskCompletionSource? waiter = null;
-            lock (encodeGate)
-            {
-                ct.ThrowIfCancellationRequested();
-                var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
-                if (activeEncodes < limit)
-                {
-                    activeEncodes++;
-                }
-                else
-                {
-                    waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    encodeWaiters.Enqueue(waiter);
-                }
-            }
-
-            if (waiter is not null)
-            {
-                using var reg = ct.Register(static s => ((TaskCompletionSource)s!).TrySetCanceled(), waiter);
-                await waiter.Task.ConfigureAwait(false);
-            }
-
-            try
-            {
-                return await EncodeAsync(frames, ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                lock (encodeGate)
-                {
-                    activeEncodes = Math.Max(0, activeEncodes - 1);
-                    var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
-                    while (activeEncodes < limit && encodeWaiters.Count > 0)
-                    {
-                        var next = encodeWaiters.Dequeue();
-                        if (next.TrySetResult())
-                            activeEncodes++;
-                    }
-                }
-            }
+            return await EncodeGatedAsync(frames, fps, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -1011,13 +1027,57 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
-    private async Task<(byte[] Data, string Ext, string? Note)> EncodeAsync(IReadOnlyList<GifFrame> frames, CancellationToken ct = default)
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeGatedAsync(IReadOnlyList<GifFrame> frames, int fps, CancellationToken ct)
+    {
+        TaskCompletionSource? waiter = null;
+        lock (encodeGate)
+        {
+            ct.ThrowIfCancellationRequested();
+            var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+            if (activeEncodes < limit)
+            {
+                activeEncodes++;
+            }
+            else
+            {
+                waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                encodeWaiters.Enqueue(waiter);
+            }
+        }
+
+        if (waiter is not null)
+        {
+            using var reg = ct.Register(static s => ((TaskCompletionSource)s!).TrySetCanceled(), waiter);
+            await waiter.Task.ConfigureAwait(false);
+        }
+
+        try
+        {
+            return await EncodeAsync(frames, fps, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (encodeGate)
+            {
+                activeEncodes = Math.Max(0, activeEncodes - 1);
+                var limit = Math.Clamp(config.MaxConcurrentEncodes, 1, 4);
+                while (activeEncodes < limit && encodeWaiters.Count > 0)
+                {
+                    var next = encodeWaiters.Dequeue();
+                    if (next.TrySetResult())
+                        activeEncodes++;
+                }
+            }
+        }
+    }
+
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeAsync(IReadOnlyList<GifFrame> frames, int fps, CancellationToken ct = default)
     {
         var started = DiagnosticLog.Now();
         var ffmpeg = config.AnimationFormat != AnimationFormat.Gif ? FfmpegPath : null;
         try
         {
-            var result = await AnimationEncoder.EncodeAsync(frames, Math.Clamp(config.GifFps, 2, 24), config.AnimationFormat, ffmpeg,
+            var result = await AnimationEncoder.EncodeAsync(frames, Math.Clamp(fps, 2, 24), config.AnimationFormat, ffmpeg,
                 Math.Clamp(config.AvifCrf, 10, 55), Math.Clamp(config.WebpQuality, 30, 100), ct).ConfigureAwait(false);
             var elapsed = PerfTelemetry.ElapsedMs(started);
             PerfTelemetry.RecordOp("media.clip_encode", elapsed, ok: true, bytes: result.Data.Length);
@@ -1043,21 +1103,29 @@ public sealed class MediaMiner : IDisposable
     {
         get
         {
-            if (ffmpegConfigured != config.FfmpegPath)
+            var configured = config.FfmpegPath;
+            lock (ffmpegGate)
             {
-                ffmpegConfigured = config.FfmpegPath;
-                ffmpegPath = Ffmpeg.Find(config.FfmpegPath);
+                if (ffmpegConfigured != configured)
+                {
+                    var found = Ffmpeg.Find(configured);
+                    ffmpegPath = found;
+                    ffmpegConfigured = configured;
+                }
+                return ffmpegPath;
             }
-
-            return ffmpegPath;
         }
     }
 
     /// <summary>Forces FFmpeg path re-detection (e.g. after managed FFmpeg download).</summary>
     public void RefreshFfmpegPath()
     {
-        ffmpegConfigured = null;
-        ffmpegPath = null;
+        Ffmpeg.ClearCache();
+        lock (ffmpegGate)
+        {
+            ffmpegConfigured = null;
+            ffmpegPath = null;
+        }
     }
 
     private async Task<(byte[] Data, string Ext, string? Note)?> AnimationAsync(LineSpan? span)
@@ -1070,11 +1138,19 @@ public sealed class MediaMiner : IDisposable
                 var entry = clips.FirstOrDefault(c => c.Start == span.Start);
                 if (entry is not null)
                 {
+                    // Drop sticky failed/canceled encodes or format-mismatched eager clips if raw frames or live buffer can re-encode.
+                    if (entry.Encoded is { IsFaulted: true } or { IsCanceled: true }
+                        || (entry.Encoded is { IsCompletedSuccessfully: true } && entry.EncodedFormat != config.AnimationFormat))
+                    {
+                        entry.Encoded = null;
+                    }
                     if (entry.Encoded is null && entry.RawFrames is { Count: >= 2 } raw)
                     {
-                        var cts = new CancellationTokenSource();
+                        var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
                         entry.Cancel = cts;
-                        entry.Encoded = Task.Run(() => EncodeClipAsync(entry, raw, cts.Token));
+                        entry.EncodedFormat = config.AnimationFormat;
+                        var fps = entry.CaptureFps > 0 ? entry.CaptureFps : Math.Clamp(config.GifFps, 2, 24);
+                        entry.Encoded = Task.Run(() => EncodeClipAsync(entry, raw, fps, cts.Token));
                     }
                     encoded = entry.Encoded;
                 }
@@ -1085,7 +1161,7 @@ public sealed class MediaMiner : IDisposable
                 {
                     return await encoded.ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
                 {
                     // Evicted while this mine was looking it up: encode from the buffer below.
                 }
@@ -1104,11 +1180,13 @@ public sealed class MediaMiner : IDisposable
                 return null;
             throw new InvalidOperationException(Frames.Error ?? "no frames recorded yet");
         }
-        return await Task.Run(() => EncodeAsync(frames)).ConfigureAwait(false);
+        var liveFps = Math.Clamp(config.GifFps, 2, 24);
+        return await Task.Run(() => EncodeGatedAsync(frames, liveFps, lifetime.Token), lifetime.Token).ConfigureAwait(false);
     }
 
     public void Dispose()
     {
+        try { lifetime.Cancel(); } catch { }
         capture.LineCaptured -= OnLine;
         Voices.VoicePlayed -= OnVoicePlayed;
         Frames.ClipReady -= OnClip;
@@ -1125,5 +1203,6 @@ public sealed class MediaMiner : IDisposable
         Tts.Dispose();
         Translator.Dispose();
         Anki.Dispose();
+        lifetime.Dispose();
     }
 }

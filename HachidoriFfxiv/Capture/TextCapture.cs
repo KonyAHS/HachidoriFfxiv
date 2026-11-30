@@ -43,6 +43,7 @@ public sealed unsafe class TextCapture : IDisposable
     private static readonly string[] PopupAddons = ["SelectYesno", "SelectOk", "SelectString", "SelectIconString", "CutSceneSelectString"];
 
     private readonly Configuration config;
+    private readonly object historyGate = new();
     private readonly List<GameLine> history = new();
     private string lastTalk = string.Empty;
     private string lastBattleTalk = string.Empty;
@@ -62,6 +63,7 @@ public sealed unsafe class TextCapture : IDisposable
     public event Action<GameLine>? LineCaptured;
 
     public IReadOnlyList<GameLine> History => history;
+    public List<GameLine> HistorySnapshot() { lock (historyGate) return [.. history]; }
     public GameLine? Current { get; private set; }
     public bool TalkVisible { get; private set; }
     public bool BattleTalkVisible { get; private set; }
@@ -72,8 +74,11 @@ public sealed unsafe class TextCapture : IDisposable
     public void TrimHistory()
     {
         var limit = Math.Max(1, config.HistorySize);
-        if (history.Count > limit)
-            history.RemoveRange(0, history.Count - limit);
+        lock (historyGate)
+        {
+            if (history.Count > limit)
+                history.RemoveRange(0, history.Count - limit);
+        }
     }
 
     private void OnUpdate(IFramework framework)
@@ -107,6 +112,10 @@ public sealed unsafe class TextCapture : IDisposable
                 lastRaw.Remove("_BattleTalk");
             }
             PollPopups();
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Fault("capture", ex, "Text capture update failed");
         }
         finally
         {
@@ -262,11 +271,14 @@ public sealed unsafe class TextCapture : IDisposable
                 {
                     // ReadTexts: the addon's own visible text nodes.
                     var manager = unit->UldManager;
-                    for (var i = 0; i < manager.NodeListCount; i++)
+                    if (manager.NodeList != null && manager.NodeListCount <= 2048)
                     {
-                        var node = manager.NodeList[i];
-                        if (node != null && node->Type == NodeType.Text && node->IsVisible())
-                            AppendRaw(((AtkTextNode*)node)->NodeText.AsSpan());
+                        for (var i = 0; i < manager.NodeListCount; i++)
+                        {
+                            var node = manager.NodeList[i];
+                            if (node != null && node->Type == NodeType.Text && node->IsVisible())
+                                AppendRaw(((AtkTextNode*)node)->NodeText.AsSpan());
+                        }
                     }
                 }
                 break;
@@ -327,6 +339,8 @@ public sealed unsafe class TextCapture : IDisposable
     {
         var texts = new List<string>();
         var manager = unit->UldManager;
+        if (manager.NodeList == null || manager.NodeListCount > 2048)
+            return (string.Empty, string.Empty);
         for (var i = 0; i < manager.NodeListCount; i++)
         {
             var node = manager.NodeList[i];
@@ -391,10 +405,13 @@ public sealed unsafe class TextCapture : IDisposable
         speaker = NameKana.Apply(speaker, names);
         var line = new GameLine { Source = source, Speaker = speaker, Text = text };
         line.Block.Add(text);
-        history.Add(line);
-        var limit = Math.Max(1, config.HistorySize);
-        if (history.Count > limit)
-            history.RemoveRange(0, history.Count - limit);
+        lock (historyGate)
+        {
+            history.Add(line);
+            var limit = Math.Max(1, config.HistorySize);
+            if (history.Count > limit)
+                history.RemoveRange(0, history.Count - limit);
+        }
         Current = line;
         PerfTelemetry.Increment(source switch
         {

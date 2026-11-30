@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -166,7 +167,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private bool customPublishPort;
     private bool firstDraw = true;
     private KeybindRecordTarget recordingKeyTarget;
+    private bool keyRecorderDrawnThisFrame;
     private readonly bool[] recorderPrevKeys = new bool[256];
+    private readonly ConcurrentQueue<Action> uiActions = new();
 
     private const string SetupTab = "Setup";
     private const string ReaderTab = "Reader";
@@ -242,6 +245,10 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     public override void Draw()
     {
+        while (uiActions.TryDequeue(out var action))
+            action();
+
+        keyRecorderDrawnThisFrame = false;
         var scale = ImGuiHelpers.GlobalScale;
 
         if (firstDraw)
@@ -266,23 +273,38 @@ public sealed partial class ConfigWindow : Window, IDisposable
         if (!string.IsNullOrWhiteSpace(searchQuery))
         {
             DrawSearchResults(scale);
+            FinishKeyRecorderFrame();
             return;
         }
 
         using var tabs = ImRaii.TabBar("##settings-tabs", ImGuiTabBarFlags.FittingPolicyScroll);
         if (!tabs.Success)
+        {
+            FinishKeyRecorderFrame();
             return;
+        }
 
         DrawTab(SetupTab, null, DrawSetupTab, scale);
         DrawTab("Popup", () => { config.ResetPopupDefaults(); config.ResetThemeDefaults(); Changed(true); }, DrawPopupTab, scale);
-        DrawTab("Mining", () => { config.ResetMiningDefaults(); config.Save(); }, DrawMiningTab, scale);
+        DrawTab("Mining", () => { config.ResetMiningDefaults(); media.RefreshFfmpegPath(); ApplyPerformanceChange(); }, DrawMiningTab, scale);
         DrawTab("GSM", () => { config.ResetPublishDefaults(); Changed(true); }, DrawGsmTab, scale);
         DrawTab("Performance", () => { config.ResetPerformanceDefaults(); ApplyPerformanceChange(); }, DrawPerformanceTab, scale);
         DrawTab("Controller", () => { config.ResetControllerDefaults(); config.Save(); }, DrawControllerTab, scale);
         DrawTab(ReaderTab, () => { config.ResetReaderDefaults(); config.ResetCaptureDefaults(); Changed(true); }, DrawReaderTab, scale);
-        DrawTab("Connection", () => { config.ResetConnectionDefaults(); Changed(true); }, DrawConnectionTab, scale);
+        DrawTab("Connection", () => { config.ResetConnectionDefaults(); service.Link.Reconnect(); Changed(true); }, DrawConnectionTab, scale);
 
         pendingSelectTab = null;
+        FinishKeyRecorderFrame();
+    }
+
+    private void FinishKeyRecorderFrame()
+    {
+        if (recordingKeyTarget != KeybindRecordTarget.None && !keyRecorderDrawnThisFrame)
+        {
+            recordingKeyTarget = KeybindRecordTarget.None;
+            if (gamepad is not null)
+                gamepad.SuppressToggleKey = false;
+        }
     }
 
     // -------------------------------------------------------------- header & search
@@ -857,16 +879,19 @@ public sealed partial class ConfigWindow : Window, IDisposable
                         + "Export Settings JSON from Yomitan → Settings → Backup → Export Settings, and import dictionary .zip files with Import Yomitan .zip…");
 
                 var json = System.IO.File.ReadAllText(path);
-                ApplyYomitanSettings(json, profileIndex: null);
+                uiActions.Enqueue(() =>
+                {
+                    try { ApplyYomitanSettings(json, profileIndex: null); }
+                    catch (Exception ex) { yomitanNotice = $"Yomitan import failed: {ex.Message}"; yomitanNoticeIsError = true; }
+                });
             }
             catch (Exception ex)
             {
-                yomitanNotice = $"Yomitan import failed: {ex.Message}";
-                yomitanNoticeIsError = true;
+                uiActions.Enqueue(() => { yomitanNotice = $"Yomitan import failed: {ex.Message}"; yomitanNoticeIsError = true; });
             }
             finally
             {
-                yomitanImporting = false;
+                uiActions.Enqueue(() => yomitanImporting = false);
             }
         });
     }
@@ -944,8 +969,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 if (!string.IsNullOrWhiteSpace(gsm.GifField))
                 {
                     config.GifField = gsm.GifField;
-                    if (gsm.SeparateGifField)
-                        config.GifReplacesScreenshot = false;
+                    config.GifReplacesScreenshot = !gsm.SeparateGifField;
                 }
                 if (!string.IsNullOrWhiteSpace(gsm.TranslationField))
                     config.TranslationField = gsm.TranslationField;
@@ -995,11 +1019,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
                     "Select GameSentenceMiner config.json",
                     "GSM Config (config.json)");
                 if (!string.IsNullOrWhiteSpace(path))
-                    ImportGsmSettings(path);
+                    uiActions.Enqueue(() => ImportGsmSettings(path));
             }
             finally
             {
-                gsmImporting = false;
+                uiActions.Enqueue(() => gsmImporting = false);
             }
         });
     }

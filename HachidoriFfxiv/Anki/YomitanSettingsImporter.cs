@@ -244,6 +244,10 @@ public static partial class YomitanSettingsImporter
         if (!import.HasAnkiMapping)
             return false;
 
+        // Avoid pairing imported fields with a different previously configured note type.
+        if (import.Fields.Count > 0 && string.IsNullOrWhiteSpace(import.Model) && !string.IsNullOrWhiteSpace(target.Model))
+            target.Model = string.Empty;
+
         if (!string.IsNullOrWhiteSpace(import.Deck))
             target.Deck = import.Deck;
         if (!string.IsNullOrWhiteSpace(import.Model))
@@ -257,10 +261,12 @@ public static partial class YomitanSettingsImporter
         if (import.Fields.Count > 0)
             target.Fields = new Dictionary<string, string>(import.Fields, StringComparer.Ordinal);
 
-        target.PreferStandalone = true;
-        return !string.IsNullOrWhiteSpace(target.Deck)
+        var complete = !string.IsNullOrWhiteSpace(target.Deck)
             && !string.IsNullOrWhiteSpace(target.Model)
             && target.Fields.Count > 0;
+        if (complete)
+            target.PreferStandalone = true;
+        return complete;
     }
 
     public static string FormatSummary(YomitanSettingsImport import, StandaloneAnkiConfig standalone, int reorderedLocalCount = 0)

@@ -31,9 +31,33 @@ public sealed class GameFrames : IDisposable
     /// <summary>A per-line still JPEG was captured while that line was visible: (line id, jpeg bytes).</summary>
     public event Action<long, byte[]>? LineScreenshotReady;
 
+    private sealed class ViewportLease(IDalamudTextureWrap texture)
+    {
+        private int refs = 1;
+        public IDalamudTextureWrap Texture => texture;
+
+        public bool TryAcquire()
+        {
+            while (true)
+            {
+                var current = System.Threading.Volatile.Read(ref refs);
+                if (current <= 0) return false;
+                if (System.Threading.Interlocked.CompareExchange(ref refs, current + 1, current) == current)
+                    return true;
+            }
+        }
+
+        public void Release()
+        {
+            if (System.Threading.Interlocked.Decrement(ref refs) == 0)
+                texture.Dispose();
+        }
+    }
+
     private readonly object gate = new();
     private Task<IDalamudTextureWrap>? viewport;
-    private TaskCompletionSource<IDalamudTextureWrap>? oneShotWaiter;
+    private volatile ViewportLease? viewportLease;
+    private readonly List<TaskCompletionSource<ViewportLease>> oneShotWaiters = new();
     private long lastFrameTicks;
     private long retryAfter;
     private bool readingFrame;
@@ -45,15 +69,14 @@ public sealed class GameFrames : IDisposable
     public string? Error { get; private set; }
 
     /// <summary>Live pre-ImGui game viewport texture when ready, shared by screenshots, clips, and dialogue blur.</summary>
-    public IDalamudTextureWrap? LiveViewportTexture =>
-        viewport is { IsCompletedSuccessfully: true } ? viewport.Result : null;
+    public IDalamudTextureWrap? LiveViewportTexture => viewportLease?.Texture;
 
     public (string ViewportState, int BufferedFrames, long BufferedBytes, int PendingLines, bool ReadingFrame, bool CapturingLineShot) DiagnosticStats()
     {
-        var vpState = viewport is null
-            ? "off"
-            : viewport.IsCompletedSuccessfully
-                ? "ready"
+        var vpState = viewportLease is not null
+            ? "ready"
+            : viewport is null
+                ? "off"
                 : viewport.IsFaulted
                     ? "faulted"
                     : "initializing";
@@ -69,12 +92,13 @@ public sealed class GameFrames : IDisposable
     /// <summary>Optional predicate checking whether a scheduled line is still open on screen.</summary>
     public Func<long, bool>? IsLineStillOpen { get; set; }
 
-    /// <summary>Releases animation buffers immediately when animated capture is disabled (e.g. switching High -> Low).</summary>
+    /// <summary>Releases animation buffers immediately when animated capture is disabled or dimensions changed.</summary>
     public void ApplyPerformanceSettings()
     {
-        if (!config.CaptureGif)
+        var wantedWidth = Math.Clamp(config.GifWidth, 160, 1280);
+        lock (gate)
         {
-            lock (gate)
+            if (!config.CaptureGif || (frames.First is { } first && first.Value.Frame.Width != wantedWidth))
             {
                 frames.Clear();
                 pendingLines.Clear();
@@ -109,41 +133,53 @@ public sealed class GameFrames : IDisposable
         var now = Stopwatch.GetTimestamp();
         if (needsContinuous)
         {
-            if (viewport is null && now < retryAfter)
-                return;
-            viewport ??= DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(new ImGuiViewportTextureArgs
+            if (viewportLease is null)
             {
-                ViewportId = ImGui.GetMainViewport().ID,
-                TakeBeforeImGuiRender = true,
-                AutoUpdate = true,
-                KeepTransparency = false,
-            }, "Hachidori game frame");
+                if (viewport is null && now < retryAfter)
+                    return;
+                viewport ??= DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(new ImGuiViewportTextureArgs
+                {
+                    ViewportId = ImGui.GetMainViewport().ID,
+                    TakeBeforeImGuiRender = true,
+                    AutoUpdate = true,
+                    KeepTransparency = false,
+                }, "Hachidori game frame");
 
-            if (viewport.IsFaulted)
-            {
-                Error = $"Screen capture is unavailable: {viewport.Exception?.GetBaseException().Message}";
-                viewport = null;
-                retryAfter = now + Stopwatch.Frequency * 10;
-                return;
+                if (viewport.IsFaulted || viewport.IsCanceled)
+                {
+                    Error = viewport.IsFaulted
+                        ? $"Screen capture is unavailable: {viewport.Exception?.GetBaseException().Message}"
+                        : "Screen capture was cancelled.";
+                    viewport = null;
+                    retryAfter = now + Stopwatch.Frequency * 10;
+                    return;
+                }
+
+                if (viewport.IsCompletedSuccessfully)
+                {
+                    viewportLease = new ViewportLease(viewport.Result);
+                    viewport = null;
+                    Error = null;
+                }
             }
-
-            if (viewport.IsCompletedSuccessfully)
-                Error = null;
         }
         else
         {
             // Screenshot-only mode (e.g. Low preset): avoid per-frame GPU backbuffer copies.
             // Release any continuous AutoUpdate texture and take one-shot captures only when needed.
-            if (viewport is not null)
+            if (viewport is not null || viewportLease is not null)
                 ReleaseContinuousViewport();
 
-            TaskCompletionSource<IDalamudTextureWrap>? pendingShot;
+            List<TaskCompletionSource<ViewportLease>>? pendingShots = null;
             lock (gate)
             {
-                pendingShot = oneShotWaiter;
-                oneShotWaiter = null;
+                if (oneShotWaiters.Count > 0)
+                {
+                    pendingShots = new List<TaskCompletionSource<ViewportLease>>(oneShotWaiters);
+                    oneShotWaiters.Clear();
+                }
             }
-            if (pendingShot is not null)
+            if (pendingShots is not null)
             {
                 try
                 {
@@ -159,30 +195,39 @@ public sealed class GameFrames : IDisposable
                         if (t.IsCompletedSuccessfully)
                         {
                             Error = null;
-                            pendingShot.TrySetResult(t.Result);
+                            var lease = new ViewportLease(t.Result);
+                            foreach (var waiter in pendingShots)
+                            {
+                                if (lease.TryAcquire() && !waiter.TrySetResult(lease))
+                                    lease.Release();
+                            }
+                            lease.Release();
                         }
                         else if (t.IsCanceled)
                         {
-                            pendingShot.TrySetCanceled();
+                            foreach (var waiter in pendingShots)
+                                waiter.TrySetCanceled();
                         }
                         else
                         {
                             var ex = t.Exception?.GetBaseException() ?? new InvalidOperationException("One-shot screenshot capture failed.");
                             Error = $"Screen capture is unavailable: {ex.Message}";
-                            pendingShot.TrySetException(ex);
+                            foreach (var waiter in pendingShots)
+                                waiter.TrySetException(ex);
                         }
                     }, TaskScheduler.Default);
                 }
                 catch (Exception ex)
                 {
                     Error = $"Screen capture is unavailable: {ex.Message}";
-                    pendingShot.TrySetException(ex);
+                    foreach (var waiter in pendingShots)
+                        waiter.TrySetException(ex);
                 }
             }
         }
 
         if (config.CaptureScreenshot && config.CacheLineScreenshots && config.MaxCachedScreenshots > 0
-            && (!needsContinuous || viewport is { IsCompletedSuccessfully: true }) && !capturingLineShot)
+            && (!needsContinuous || viewportLease is not null) && !capturingLineShot)
         {
             long? shotLineId = null;
             lock (gate)
@@ -200,7 +245,7 @@ public sealed class GameFrames : IDisposable
             }
         }
 
-        if (!config.CaptureGif || viewport is not { IsCompletedSuccessfully: true })
+        if (!config.CaptureGif || viewportLease is not { } activeLease)
             return;
         var interval = Stopwatch.Frequency / Math.Clamp(config.GifFps, 2, 24);
         if (now - lastFrameTicks < interval)
@@ -210,9 +255,11 @@ public sealed class GameFrames : IDisposable
             PerfTelemetry.Increment("media.frames.skipped_busy");
             return;
         }
+        if (!activeLease.TryAcquire())
+            return;
         lastFrameTicks = now;
         readingFrame = true;
-        _ = SampleAsync(viewport.Result, now);
+        _ = SampleAsync(activeLease, now);
     }
 
     private async Task CaptureLineScreenshotAsync(long lineId)
@@ -236,11 +283,12 @@ public sealed class GameFrames : IDisposable
         }
     }
 
-    private async Task SampleAsync(IDalamudTextureWrap source, long ticks)
+    private async Task SampleAsync(ViewportLease lease, long ticks)
     {
         var started = DiagnosticLog.Now();
         try
         {
+            var source = lease.Texture;
             var width = Math.Clamp(config.GifWidth, 160, 1280);
             var height = Math.Max(2, (int)Math.Round(width * source.Height / (double)Math.Max(1, source.Width)) & ~1);
             var (spec, data) = await DalamudServices.TextureReadback.GetRawImageAsync(source, new TextureModificationArgs
@@ -254,6 +302,12 @@ public sealed class GameFrames : IDisposable
             var ready = new List<(long, List<GifFrame>)>();
             lock (gate)
             {
+                // Flush stale frames if resolution changed (GifWidth slider, preset switch, or window resize).
+                if (frames.Last is { } prev && (prev.Value.Frame.Width != frame.Width || prev.Value.Frame.Height != frame.Height))
+                {
+                    frames.Clear();
+                    pendingLines.Clear();
+                }
                 frames.AddLast((ticks, frame));
                 var length = ClipLength;
                 // Each new line's first seconds are kept as a clip of their own; the rolling buffer
@@ -285,6 +339,7 @@ public sealed class GameFrames : IDisposable
         }
         finally
         {
+            lease.Release();
             readingFrame = false;
         }
     }
@@ -458,20 +513,27 @@ public sealed class GameFrames : IDisposable
     public async Task<byte[]> ScreenshotAsync()
     {
         var started = DiagnosticLog.Now();
-        IDalamudTextureWrap source;
-        IDalamudTextureWrap? ownedOneShot = null;
-        if (viewport is { IsCompletedSuccessfully: true } live)
+        ViewportLease? lease = null;
+        if (viewportLease is { } live && live.TryAcquire())
         {
-            source = live.Result;
+            lease = live;
         }
         else if (!config.CaptureGif && !config.BlurVoicedDialogue && config.CaptureScreenshot)
         {
             // Screenshot-only mode (e.g. Low preset): request a single pre-ImGui snapshot on the next draw frame.
-            TaskCompletionSource<IDalamudTextureWrap> tcs;
+            var tcs = new TaskCompletionSource<ViewportLease>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (gate)
-                tcs = oneShotWaiter ??= new TaskCompletionSource<IDalamudTextureWrap>(TaskCreationOptions.RunContinuationsAsynchronously);
-            ownedOneShot = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            source = ownedOneShot;
+                oneShotWaiters.Add(tcs);
+            try
+            {
+                lease = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch
+            {
+                if (!tcs.TrySetCanceled() && tcs.Task.IsCompletedSuccessfully)
+                    tcs.Task.Result.Release();
+                throw;
+            }
         }
         else
         {
@@ -479,6 +541,7 @@ public sealed class GameFrames : IDisposable
             throw new InvalidOperationException(Error ?? "The game picture is not ready yet.");
         }
 
+        var source = lease.Texture;
         var maxWidth = Math.Clamp(config.ScreenshotMaxWidth, 480, 3840);
         IDalamudTextureWrap? scaled = null;
         try
@@ -509,30 +572,45 @@ public sealed class GameFrames : IDisposable
         finally
         {
             scaled?.Dispose();
-            ownedOneShot?.Dispose();
+            lease.Release();
         }
     }
 
     private void ReleaseContinuousViewport()
     {
-        if (viewport is { IsCompletedSuccessfully: true })
-            viewport.Result.Dispose();
+        var active = System.Threading.Interlocked.Exchange(ref viewportLease, null);
+        active?.Release();
+        var init = viewport;
         viewport = null;
+        if (init is not null)
+        {
+            if (init.IsCompletedSuccessfully)
+                init.Result.Dispose();
+            else
+                _ = init.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result.Dispose(); else if (t.IsFaulted) _ = t.Exception; }, TaskScheduler.Default);
+        }
     }
 
     private void Release()
     {
         ReleaseContinuousViewport();
-        TaskCompletionSource<IDalamudTextureWrap>? pending;
+        List<TaskCompletionSource<ViewportLease>>? pending = null;
         lock (gate)
         {
-            pending = oneShotWaiter;
-            oneShotWaiter = null;
+            if (oneShotWaiters.Count > 0)
+            {
+                pending = new List<TaskCompletionSource<ViewportLease>>(oneShotWaiters);
+                oneShotWaiters.Clear();
+            }
             frames.Clear();
             pendingLines.Clear();
             pendingLineShot = null;
         }
-        pending?.TrySetCanceled();
+        if (pending is not null)
+        {
+            foreach (var p in pending)
+                p.TrySetCanceled();
+        }
     }
 
     public void Dispose() => Release();

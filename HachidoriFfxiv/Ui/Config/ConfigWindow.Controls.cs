@@ -93,6 +93,7 @@ public sealed partial class ConfigWindow
             }
             config.PerformancePreset = PerformancePresets.Detect(config);
             config.Save();
+            media.ApplyPerformanceSettings();
         }
         HelpMarker("Clean game screenshot or short clip with plugin UI hidden.");
     }
@@ -134,6 +135,7 @@ public sealed partial class ConfigWindow
                 config.TtsUrl = "http://127.0.0.1:50021";
             config.PerformancePreset = PerformancePresets.Detect(config);
             config.Save();
+            media.ApplyPerformanceSettings();
         }
         HelpMarker("Records voiced FFXIV lines directly (isolating FFXIV on Windows 10 2004+), with optional TTS fallback for unvoiced lines.");
     }
@@ -514,7 +516,10 @@ public sealed partial class ConfigWindow
         if (ImGui.InputTextWithHint("FFmpeg path", "blank: find automatically", ref ffmpegPath, 512))
             config.FfmpegPath = ffmpegPath.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
+        {
             config.Save();
+            media.RefreshFfmpegPath();
+        }
     }
 
     private void DrawVoiceRecordToggleControl()
@@ -880,7 +885,10 @@ public sealed partial class ConfigWindow
     {
         var recording = recordingKeyTarget == target;
         if (recording)
+        {
+            keyRecorderDrawnThisFrame = true;
             PollKeyRecorder();
+        }
 
         var scale = ImGuiHelpers.GlobalScale;
         var label = recording
@@ -1046,14 +1054,16 @@ public sealed partial class ConfigWindow
     {
         var host = config.RelayHost;
         if (ImGui.InputText("Relay host", ref host, 128))
-        {
             config.RelayHost = host.Trim();
+        if (ImGui.IsItemDeactivatedAfterEdit())
+        {
+            service.Link.Reconnect();
             Changed(true);
         }
     }
 
     private void DrawRelayPortControl() =>
-        PortInput("Relay port", () => config.RelayPort, v => { config.RelayPort = v; Changed(true); }, Defaults.RelayPort);
+        PortInput("Relay port", () => config.RelayPort, v => { config.RelayPort = v; service.Link.Reconnect(); Changed(true); }, Defaults.RelayPort);
 
     private void DrawApiPortControl() =>
         PortInput("Yomitan API port (audio)", () => config.ApiPort, v => { config.ApiPort = v; Changed(true); }, Defaults.ApiPort);

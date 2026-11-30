@@ -67,10 +67,11 @@ public sealed class StatsTracker : IDisposable
     private readonly Func<string, Task<IReadOnlyList<WordSpan>>>? segmenter;
     private readonly Func<DateTime> clock;
     private readonly StatsTrackerOptions options;
-    private readonly Channel<(string Text, DateTime LogicalDay, bool TrackSession)> parseQueue;
+    private readonly Channel<(string Text, DateTime LogicalDay, bool TrackSession, long Epoch)> parseQueue;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Task workerTask;
     private readonly Task saveLoopTask;
+    private long clearEpoch;
 
     private readonly List<EcosystemLine> pendingCsvLines = new();
     private readonly List<EcosystemLine> pendingSqliteLines = new();
@@ -108,7 +109,7 @@ public sealed class StatsTracker : IDisposable
         data = Load(filePath);
         EnsureArrayShapes(data);
 
-        parseQueue = Channel.CreateBounded<(string, DateTime, bool)>(new BoundedChannelOptions(64)
+        parseQueue = Channel.CreateBounded<(string, DateTime, bool, long)>(new BoundedChannelOptions(64)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
@@ -307,7 +308,7 @@ public sealed class StatsTracker : IDisposable
         }
 
         // Tokenize in background for non-trivial word frequency stats.
-        parseQueue.Writer.TryWrite((text, logicalDay, true));
+        parseQueue.Writer.TryWrite((text, logicalDay, true, Interlocked.Read(ref clearEpoch)));
     }
 
     /// <summary>Records a dictionary lookup performed by the user.</summary>
@@ -755,6 +756,8 @@ public sealed class StatsTracker : IDisposable
     {
         lock (sync)
         {
+            Interlocked.Increment(ref clearEpoch);
+            while (parseQueue.Reader.TryRead(out _)) { }
             data = new StatsData();
             session = new DailyBucket();
             pendingCsvLines.Clear();
@@ -793,7 +796,7 @@ public sealed class StatsTracker : IDisposable
         lock (ioSync)
         {
             FlushLocked();
-            if (historyCsvPath is not null && File.Exists(historyCsvPath) && new FileInfo(historyCsvPath).Length > 0)
+            if (ShouldWriteHistoryCsv() && historyCsvPath is not null && File.Exists(historyCsvPath) && new FileInfo(historyCsvPath).Length > 0)
             {
                 File.Copy(historyCsvPath, path, overwrite: true);
                 return path;
@@ -869,7 +872,7 @@ public sealed class StatsTracker : IDisposable
         lock (ioSync)
         {
             FlushLocked();
-            if (tidepoolSqlitePath is not null && File.Exists(tidepoolSqlitePath))
+            if (ShouldWriteTidepoolSqlite() && tidepoolSqlitePath is not null && File.Exists(tidepoolSqlitePath))
             {
                 // VACUUM INTO reads through the WAL, so committed rows not yet checkpointed are included.
                 EcosystemStatsCodec.BackupSqlite(tidepoolSqlitePath, path);
@@ -1139,8 +1142,10 @@ public sealed class StatsTracker : IDisposable
     {
         try
         {
-            await foreach (var (text, logicalDay, includeSession) in parseQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            await foreach (var (text, logicalDay, includeSession, epoch) in parseQueue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
             {
+                if (epoch != Interlocked.Read(ref clearEpoch))
+                    continue;
                 IReadOnlyList<string> words;
                 try
                 {
@@ -1172,10 +1177,21 @@ public sealed class StatsTracker : IDisposable
                     words = NonTrivialWords.ExtractFallbackWords(text);
                 }
 
-                RecordParsedWords(words, logicalDay, includeSession);
+                if (epoch == Interlocked.Read(ref clearEpoch))
+                    RecordParsedWordsIfEpoch(words, logicalDay, includeSession, epoch);
             }
         }
         catch (OperationCanceledException) { }
+    }
+
+    private void RecordParsedWordsIfEpoch(IEnumerable<string> rawWords, DateTime logicalDay, bool includeSession, long epoch)
+    {
+        lock (sync)
+        {
+            if (epoch != Interlocked.Read(ref clearEpoch))
+                return;
+        }
+        RecordParsedWords(rawWords, logicalDay, includeSession);
     }
 
     private async Task SaveLoopAsync(CancellationToken ct)

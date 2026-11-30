@@ -130,12 +130,12 @@ public sealed class HachidoriBundleManager : IDisposable
             LastError = null;
             var wanted = CleanVersion(targetVersion);
 
-            // 1. Custom extension folder override (explicit user path).
+            // 1. Custom extension folder override (explicit user path — never reject on version mismatch).
             if (!string.IsNullOrWhiteSpace(customExtensionPath))
             {
-                if (TryInstallFromLocalDirectory(customExtensionPath.Trim(), wanted, force, out var installedVer, out var installedDir))
+                if (TryInstallFromLocalDirectory(customExtensionPath.Trim(), wanted: null, force, out var installedVer, out var installedDir))
                 {
-                    Activate(installedVer, installedDir, "custom-path");
+                    Activate(installedVer, installedDir, "custom-path", forceNotify: force);
                     return true;
                 }
             }
@@ -190,7 +190,7 @@ public sealed class HachidoriBundleManager : IDisposable
         finally
         {
             Syncing = false;
-            syncLock.Release();
+            try { syncLock.Release(); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -229,14 +229,19 @@ public sealed class HachidoriBundleManager : IDisposable
         }
     }
 
+    private readonly object stateGate = new();
+
     /// <summary>Marks the active bundle version as healthy (becomes the rollback target).</summary>
     public void MarkBootSuccess(string? version)
     {
         var v = CleanVersion(version) ?? ActiveVersion;
         if (v is null) return;
-        state.LastGoodVersion = v;
-        state.FailedVersions.Remove(v);
-        SaveState();
+        lock (stateGate)
+        {
+            state.LastGoodVersion = v;
+            state.FailedVersions.Remove(v);
+            SaveState();
+        }
     }
 
     /// <summary>Marks a bundle version as broken and rolls back to <see cref="LastGoodVersion"/> if available.</summary>
@@ -246,9 +251,12 @@ public sealed class HachidoriBundleManager : IDisposable
         LastError = error;
         if (v is not null)
         {
-            state.FailedVersions.Add(v);
-            DiagnosticLog.Write("webview-bundle", $"Bundle v{v} failed to boot: {error}");
-            SaveState();
+            lock (stateGate)
+            {
+                state.FailedVersions.Add(v);
+                DiagnosticLog.Write("webview-bundle", $"Bundle v{v} failed to boot: {error}");
+                SaveState();
+            }
         }
         return TryActivateFallback(excludeVersion: v);
     }
@@ -322,19 +330,23 @@ public sealed class HachidoriBundleManager : IDisposable
         return s.Length > 0 && s.Length <= 64 ? s : null;
     }
 
-    private bool IsFailed(string version) => state.FailedVersions.Contains(version);
+    private bool IsFailed(string version) { lock (stateGate) return state.FailedVersions.Contains(version); }
 
-    private void Activate(string version, string path, string source)
+    private void Activate(string version, string path, string source, bool forceNotify = false)
     {
-        var changed = !string.Equals(ActivePath, path, StringComparison.OrdinalIgnoreCase)
+        var changed = forceNotify
+                      || !string.Equals(ActivePath, path, StringComparison.OrdinalIgnoreCase)
                       || !string.Equals(ActiveVersion, version, StringComparison.Ordinal);
         ActiveVersion = version;
         ActivePath = path;
         ActiveSource = source;
-        state.ActiveVersion = version;
-        state.SyncedAt = DateTime.UtcNow;
-        state.VersionSources[version] = source;
-        SaveState();
+        lock (stateGate)
+        {
+            state.ActiveVersion = version;
+            state.SyncedAt = DateTime.UtcNow;
+            state.VersionSources[version] = source;
+            SaveState();
+        }
         if (changed)
         {
             catalogLoadedForPath = null;
@@ -345,7 +357,14 @@ public sealed class HachidoriBundleManager : IDisposable
 
     private void ResolveInitialActive()
     {
-        foreach (var candidate in new[] { state.ActiveVersion, state.LastGoodVersion })
+        PruneOrphanedTempDirs();
+        string? activeVer, goodVer;
+        lock (stateGate)
+        {
+            activeVer = state.ActiveVersion;
+            goodVer = state.LastGoodVersion;
+        }
+        foreach (var candidate in new[] { activeVer, goodVer })
         {
             if (candidate is null || IsFailed(candidate)) continue;
             var dir = VersionDir(candidate);
@@ -353,32 +372,59 @@ public sealed class HachidoriBundleManager : IDisposable
             {
                 ActiveVersion = candidate;
                 ActivePath = dir;
-                ActiveSource = state.VersionSources.GetValueOrDefault(candidate, "cached");
+                lock (stateGate)
+                    ActiveSource = state.VersionSources.GetValueOrDefault(candidate, "cached");
                 return;
             }
         }
         TryActivateFallback();
     }
 
+    private void PruneOrphanedTempDirs()
+    {
+        try
+        {
+            if (!Directory.Exists(versionsDir)) return;
+            foreach (var dir in Directory.GetDirectories(versionsDir))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains(".old-", StringComparison.OrdinalIgnoreCase))
+                    TryDeleteDir(dir);
+            }
+        }
+        catch { /* best effort */ }
+    }
+
     private bool TryActivateFallback(string? excludeVersion = null)
     {
-        if (state.LastGoodVersion is { } good && good != excludeVersion && !IsFailed(good))
+        string? good;
+        lock (stateGate) good = state.LastGoodVersion;
+        if (good is not null && good != excludeVersion && !IsFailed(good))
         {
             var goodDir = VersionDir(good);
             if (ValidateBundle(goodDir))
             {
-                Activate(good, goodDir, state.VersionSources.GetValueOrDefault(good, "cached"));
+                string src;
+                lock (stateGate) src = state.VersionSources.GetValueOrDefault(good, "cached");
+                Activate(good, goodDir, src);
                 return true;
             }
         }
         if (!Directory.Exists(versionsDir)) return false;
         foreach (var dir in Directory.GetDirectories(versionsDir).OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
         {
+            var name = Path.GetFileName(dir);
+            if (name.StartsWith(".staging-", StringComparison.OrdinalIgnoreCase)
+                || name.Contains(".old-", StringComparison.OrdinalIgnoreCase))
+                continue;
             var ver = ReadManifestVersion(dir);
             if (ver is null || ver == excludeVersion || IsFailed(ver)) continue;
             if (ValidateBundle(dir))
             {
-                Activate(ver, dir, state.VersionSources.GetValueOrDefault(ver, "cached"));
+                string src;
+                lock (stateGate) src = state.VersionSources.GetValueOrDefault(ver, "cached");
+                Activate(ver, dir, src);
                 return true;
             }
         }

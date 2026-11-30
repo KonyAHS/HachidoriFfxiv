@@ -209,13 +209,14 @@ internal sealed class AnkiFieldMapper
                 labels.Add(string.IsNullOrWhiteSpace(model) ? name : $"{name} ({model})");
                 ids.Add(id);
             }
-            if (advanced)
+            var showStandaloneOverride = advanced || config.StandaloneAnki.PreferStandalone;
+            if (showStandaloneOverride)
             {
                 labels.Add("Built-in template override");
                 ids.Add(Offline.StandaloneDictionaries.StandaloneTemplateId);
             }
 
-            var currentIdx = config.StandaloneAnki.PreferStandalone && advanced
+            var currentIdx = config.StandaloneAnki.PreferStandalone
                 ? ids.Count - 1
                 : Math.Max(0, ids.IndexOf(config.AnkiTemplateId));
             ImGui.SetNextItemWidth(280 * scale);
@@ -233,7 +234,7 @@ internal sealed class AnkiFieldMapper
                 }
                 onChanged();
             }
-            useStandalone = config.StandaloneAnki.PreferStandalone && advanced;
+            useStandalone = config.StandaloneAnki.PreferStandalone;
         }
         else
         {

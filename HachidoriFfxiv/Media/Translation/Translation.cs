@@ -58,33 +58,41 @@ public sealed class Translator : IDisposable
         [TranslationProvider.ClaudeCode] = ("haiku", string.Empty),
     };
 
+    private readonly object settingsGate = new();
+    private readonly CancellationTokenSource lifetime = new();
+
     public AiProviderSettings Settings(TranslationProvider provider)
     {
-        if (!config.AiProviders.TryGetValue(provider, out var settings))
+        lock (settingsGate)
         {
-            var (model, url) = Defaults[provider];
-            config.AiProviders[provider] = settings = new AiProviderSettings { Model = model, Url = url };
-        }
+            if (!config.AiProviders.TryGetValue(provider, out var settings))
+            {
+                var (model, url) = Defaults[provider];
+                config.AiProviders[provider] = settings = new AiProviderSettings { Model = model, Url = url };
+            }
 
-        return settings;
+            return settings;
+        }
     }
 
     public async Task<string> TranslateAsync(string sentence, IReadOnlyList<string> context, string speaker, string gameTitle, CancellationToken ct = default)
     {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.Token);
+        var token = linked.Token;
         var provider = config.TranslationProvider;
         var settings = Settings(provider);
         if (provider == TranslationProvider.DeepL)
-            return await DeepLAsync(sentence, settings, ct).ConfigureAwait(false);
+            return await DeepLAsync(sentence, settings, token).ConfigureAwait(false);
 
         var prompt = TranslationPrompt.Build(config.TranslationLanguage, config.UseCannedTranslationPrompt, config.UseCannedContextPrompt,
             config.CustomTranslationPrompt, config.CustomFullPrompt, config.DialogueContextLength, sentence, context, speaker, gameTitle);
         try
         {
-            return Clean(await AskAsync(provider, settings, settings.Model, prompt, ct).ConfigureAwait(false));
+            return Clean(await AskAsync(provider, settings, settings.Model, prompt, token).ConfigureAwait(false));
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && settings.BackupModel.Trim().Length > 0)
+        catch (Exception ex) when ((ex is not OperationCanceledException || !token.IsCancellationRequested) && settings.BackupModel.Trim().Length > 0)
         {
-            return Clean(await AskAsync(provider, settings, settings.BackupModel.Trim(), prompt, ct).ConfigureAwait(false));
+            return Clean(await AskAsync(provider, settings, settings.BackupModel.Trim(), prompt, token).ConfigureAwait(false));
         }
     }
 
@@ -278,23 +286,25 @@ public sealed class Translator : IDisposable
     private static async Task<string> RunCliAsync(string exe, List<string> args, string prompt, string? answerFileName, CancellationToken ct)
     {
         var workDir = Directory.CreateTempSubdirectory("hachidori-ffxiv-ai-").FullName;
-        var answerPath = answerFileName is null ? null : Path.Combine(workDir, answerFileName);
-        var start = new ProcessStartInfo(exe)
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            WorkingDirectory = workDir,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        foreach (var a in args)
-            start.ArgumentList.Add(a);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException($"{Path.GetFileName(exe)} did not start");
+        Process? process = null;
         try
         {
+            var answerPath = answerFileName is null ? null : Path.Combine(workDir, answerFileName);
+            var start = new ProcessStartInfo(exe)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = workDir,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            foreach (var a in args)
+                start.ArgumentList.Add(a);
+            process = Process.Start(start) ?? throw new InvalidOperationException($"{Path.GetFileName(exe)} did not start");
+
             var output = process.StandardOutput.ReadToEndAsync(ct);
             var errors = process.StandardError.ReadToEndAsync(ct);
             await process.StandardInput.WriteAsync(prompt.AsMemory(), ct).ConfigureAwait(false);
@@ -315,9 +325,14 @@ public sealed class Translator : IDisposable
         }
         finally
         {
-            if (!process.HasExited)
+            if (process is not null)
             {
-                try { process.Kill(true); } catch { /* already gone */ }
+                if (!process.HasExited)
+                {
+                    try { process.Kill(true); } catch { /* already gone */ }
+                    try { process.WaitForExit(3_000); } catch { /* best effort */ }
+                }
+                process.Dispose();
             }
 
             try { Directory.Delete(workDir, true); } catch { /* best effort */ }
@@ -470,5 +485,10 @@ public sealed class Translator : IDisposable
         _ => code,
     };
 
-    public void Dispose() => http.Dispose();
+    public void Dispose()
+    {
+        try { lifetime.Cancel(); } catch { }
+        lifetime.Dispose();
+        http.Dispose();
+    }
 }

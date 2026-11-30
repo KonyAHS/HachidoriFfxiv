@@ -306,11 +306,16 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
             }
         }
 
+        // Dispose textures deferred from the previous frame safely before any Draw() queues ImGui draw commands.
+        FlushDeferredTextures();
+
         // Poll one-shot viewport texture capture.
         if (frameTextureTask is not null && frameTextureTask.IsCompleted)
         {
             if (frameTextureTask.IsCompletedSuccessfully)
                 frameTexture = frameTextureTask.Result;
+            else if (frameTextureTask.IsFaulted)
+                _ = frameTextureTask.Exception;
             frameTextureTask = null;
         }
 
@@ -685,21 +690,44 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
         }
     }
 
-    private void ReleaseTexture()
+    private readonly List<IDalamudTextureWrap> deferredTextureDisposals = new();
+
+    private void FlushDeferredTextures()
     {
-        frameTexture?.Dispose();
-        frameTexture = null;
+        if (deferredTextureDisposals.Count == 0) return;
+        foreach (var tex in deferredTextureDisposals)
+        {
+            try { tex.Dispose(); } catch { }
+        }
+        deferredTextureDisposals.Clear();
+    }
+
+    private void ReleaseTexture(bool immediate = false)
+    {
+        if (frameTexture is not null)
+        {
+            if (immediate) frameTexture.Dispose();
+            else deferredTextureDisposals.Add(frameTexture);
+            frameTexture = null;
+        }
         if (frameTextureTask is { IsCompletedSuccessfully: true })
-            frameTextureTask.Result.Dispose();
+        {
+            if (immediate) frameTextureTask.Result.Dispose();
+            else deferredTextureDisposals.Add(frameTextureTask.Result);
+        }
         else if (frameTextureTask is not null)
-            _ = frameTextureTask.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result.Dispose(); }, TaskScheduler.Default);
+            _ = frameTextureTask.ContinueWith(t => { if (t.IsCompletedSuccessfully) t.Result.Dispose(); else if (t.IsFaulted) _ = t.Exception; }, TaskScheduler.Default);
         frameTextureTask = null;
     }
 
     public void Dispose()
     {
         DalamudServices.Framework.Update -= OnFrameworkUpdate;
-        ReleaseTexture();
+        capturing = false;
+        active = false;
+        IsOpen = false;
+        ReleaseTexture(immediate: true);
+        FlushDeferredTextures();
     }
 
     [DllImport("user32.dll")]

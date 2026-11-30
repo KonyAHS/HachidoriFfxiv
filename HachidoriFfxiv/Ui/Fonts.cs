@@ -21,10 +21,12 @@ public sealed class Fonts : IDisposable
     private readonly Configuration config;
     private float popupSize;
     private float readerSize;
+    private volatile bool refreshPending;
     private (float Scale, IFontHandle Handle)[] popupFonts;
     private (float Scale, IFontHandle Handle)[] readerFonts;
     private readonly List<ILockedImFont> frameLocks = new(8);
     private readonly Dictionary<nint, SizedFontRung[]> frameLadders = new(2);
+    private static readonly Dictionary<nint, SizedFontRung[]> EmptyLadders = new();
     private readonly SizedFontRung[] popupRungs = new SizedFontRung[PopupScales.Length];
     private readonly SizedFontRung[] readerRungs = new SizedFontRung[ReaderScales.Length];
 
@@ -38,9 +40,14 @@ public sealed class Fonts : IDisposable
     public IFontHandle Popup => popupFonts[0].Handle;
     public IFontHandle Reader => readerFonts[0].Handle;
 
-    /// <summary>Rebuilds the handles when the configured sizes change.</summary>
-    public void Refresh()
+    /// <summary>Schedules rebuilding font handles on the next frame before handles are locked.</summary>
+    public void Refresh() => refreshPending = true;
+
+    private void ApplyPendingRefresh()
     {
+        if (!refreshPending)
+            return;
+        refreshPending = false;
         if (Math.Abs(popupSize - config.PopupFontSize) > 0.01f)
         {
             DisposeAll(popupFonts);
@@ -57,6 +64,7 @@ public sealed class Fonts : IDisposable
     /// <summary>Publishes this frame's sized fonts to <see cref="RichText"/> and keeps them alive until disposed (zero allocations per frame).</summary>
     public FrameLocks LockFrame()
     {
+        ApplyPendingRefresh();
         frameLocks.Clear();
         frameLadders.Clear();
         AddLadder(popupFonts, popupRungs, frameLadders, frameLocks);
@@ -114,6 +122,7 @@ public sealed class Fonts : IDisposable
 
     public void Dispose()
     {
+        RichText.SetFontLadders(EmptyLadders);
         DisposeAll(popupFonts);
         DisposeAll(readerFonts);
     }
@@ -122,6 +131,7 @@ public sealed class Fonts : IDisposable
     {
         public void Dispose()
         {
+            RichText.SetFontLadders(EmptyLadders);
             for (var i = 0; i < locks.Count; i++)
                 locks[i].Dispose();
             locks.Clear();

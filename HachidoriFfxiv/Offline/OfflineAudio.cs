@@ -34,11 +34,11 @@ public static partial class OfflineAudio
             if (source["enabled"] is JsonValue e && e.TryGetValue<bool>(out var enabled) && !enabled) continue;
             var type = Str(source["type"]);
             var template = Str(source["url"]);
-            if (template.Length == 0 || (type != "custom" && type != "custom-json")) continue;
+            if (template.Length == 0 || (type != "custom" && type != "custom-json" && type != "url")) continue;
             try
             {
                 var url = SourceUrl(template, expression, reading);
-                var candidates = type == "custom" ? [url] : await ListAsync(http, url, ct).ConfigureAwait(false);
+                var candidates = type is "custom" or "url" ? [url] : await ListAsync(http, url, ct).ConfigureAwait(false);
                 foreach (var candidate in candidates)
                 {
                     if (await DownloadAsync(http, candidate, ct).ConfigureAwait(false) is { Data.Length: > 0 } file)

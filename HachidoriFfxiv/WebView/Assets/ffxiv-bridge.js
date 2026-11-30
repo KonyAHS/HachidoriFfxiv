@@ -1095,6 +1095,7 @@
       lastReportedMatch = "";
       currentMatchLength = 0;
       smokeTestActive = false;
+      try { flushRectsSync(); } catch { /* ignore */ }
     }
   }
 

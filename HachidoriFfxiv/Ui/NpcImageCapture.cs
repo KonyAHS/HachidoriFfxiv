@@ -71,8 +71,11 @@ public sealed class NpcImageCapture : Window, IDisposable
             message = "Connect to a Hachidori host with dictionary upload support (linked-import-v1).";
             return;
         }
-        frame?.Dispose();
-        frame = null;
+        if (frame is not null)
+        {
+            deferredDisposals.Add(frame);
+            frame = null;
+        }
         save = null;
         message = null;
         dragStart = null;
@@ -86,10 +89,23 @@ public sealed class NpcImageCapture : Window, IDisposable
         catch (Exception ex) { message = "Could not capture the game frame: " + ex.Message; }
     }
 
+    private readonly List<IDalamudTextureWrap> deferredDisposals = new();
+
+    private void FlushDeferredDisposals()
+    {
+        if (deferredDisposals.Count == 0) return;
+        foreach (var tex in deferredDisposals)
+        {
+            try { tex.Dispose(); } catch { }
+        }
+        deferredDisposals.Clear();
+    }
+
     // Poll even when closed: closing during GPU capture must not leave the camera
     // permanently busy, and completed operations must still release their textures.
     public void PollOperations()
     {
+        FlushDeferredDisposals();
         if (capture is { IsCompleted: true } result)
         {
             capture = null;
@@ -266,12 +282,15 @@ public sealed class NpcImageCapture : Window, IDisposable
         var pendingSave = save;
         var ownedFrame = frame;
         frame = null;
+        var deferred = new List<IDalamudTextureWrap>(deferredDisposals);
+        deferredDisposals.Clear();
         _ = ReleaseAsync();
         async Task ReleaseAsync()
         {
             // A GPU operation must finish before its input texture is released.
             try { if (pendingSave is not null) await pendingSave.ConfigureAwait(false); } catch { }
             ownedFrame?.Dispose();
+            foreach (var tex in deferred) { try { tex.Dispose(); } catch { } }
             try { if (pendingCapture is not null) (await pendingCapture.ConfigureAwait(false)).Dispose(); } catch { }
             lifetime.Dispose();
         }

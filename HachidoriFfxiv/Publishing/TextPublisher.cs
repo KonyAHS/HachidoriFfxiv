@@ -42,32 +42,57 @@ public sealed class TextPublisher : IDisposable
             gate.Offer(line.Source.ToString(), PublishMessage.Line(line.Speaker, line.Text, config.PublishSpeaker), line.Time);
     }
 
+    private int failedPort;
+
     private void OnUpdate(IFramework framework)
     {
         var now = DateTime.UtcNow;
         if (server is not null && (!config.PublishEnabled || serverPort != config.PublishPort))
             Stop();
         if (!config.PublishEnabled)
+        {
             Error = null;
-        else if (server is null && now >= retryAt)
-            Start(now);
+            retryAt = default;
+            failedPort = 0;
+        }
+        else
+        {
+            if (server is null && failedPort != 0 && config.PublishPort != failedPort)
+            {
+                retryAt = default;
+                failedPort = 0;
+                Error = null;
+            }
+            if (server is null && now >= retryAt)
+                Start(now);
+        }
         foreach (var line in gate.Drain(now))
             server?.Broadcast(PublishMessage.Format(line));
     }
 
     private void Start(DateTime now)
     {
+        var port = config.PublishPort;
+        if (port is < 1 or > 65535)
+        {
+            failedPort = port;
+            retryAt = now.AddSeconds(5);
+            Error = $"Invalid WebSocket port ({port}). Pick a port between 1 and 65535.";
+            return;
+        }
         try
         {
-            server = new TextWebSocketServer(config.PublishPort);
-            serverPort = config.PublishPort;
+            server = new TextWebSocketServer(port);
+            serverPort = port;
+            failedPort = 0;
             Error = null;
             DiagnosticLog.Milestone("publish", $"Listening on port {serverPort}.");
         }
         catch (System.Net.Sockets.SocketException ex)
         {
+            failedPort = port;
             retryAt = now.AddSeconds(5);
-            var message = $"Port {config.PublishPort} is unavailable ({ex.SocketErrorCode}). Another program may be using it.";
+            var message = $"Port {port} is unavailable ({ex.SocketErrorCode}). Another program may be using it.";
             if (message != Error)
                 DiagnosticLog.Write("publish", message);
             Error = message;

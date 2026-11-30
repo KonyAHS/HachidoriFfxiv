@@ -168,9 +168,12 @@ public sealed unsafe class NativeTextHover : IDisposable
                 }
             }
 
-            if (!config.NativeTextHover)
+            if (!config.NativeTextHover && !ControllerScan)
             {
                 SubtitleVisible = false;
+                HasControllerScanSnapshot = false;
+                LastHoveredAddon = string.Empty;
+                FocusedAddonName = string.Empty;
                 regions = [];
                 cache.Clear();
                 return;

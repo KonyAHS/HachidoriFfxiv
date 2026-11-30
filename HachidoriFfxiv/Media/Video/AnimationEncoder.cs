@@ -27,6 +27,13 @@ public static class AnimationEncoder
     {
         if (frames.Count == 0)
             throw new ArgumentException("No frames to encode.", nameof(frames));
+        // Guard against mixed-resolution frames (e.g. GifWidth changed mid-capture or game window resized).
+        if (frames.Count > 1)
+        {
+            var target = frames[^1];
+            if (frames.Any(f => f.Width != target.Width || f.Height != target.Height))
+                frames = frames.Where(f => f.Width == target.Width && f.Height == target.Height).ToList();
+        }
         var caps = ffmpeg is null ? default : Ffmpeg.Capabilities(ffmpeg);
         string? note = null;
         if (format == AnimationFormat.Avif)
@@ -37,7 +44,7 @@ public static class AnimationEncoder
                 {
                     return (await RunAsync(frames, fps, ffmpeg!, AvifArguments(av1, avifCrf), "avif", ct).ConfigureAwait(false), "avif", null);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     note = $"AVIF failed ({ex.Message})";
                 }
@@ -61,7 +68,7 @@ public static class AnimationEncoder
                         "webp", ct).ConfigureAwait(false);
                     return (webp, "webp", note is null ? null : $"{note}, saved WebP");
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     note = $"{(note is null ? string.Empty : note + "; ")}WebP failed ({ex.Message})";
                 }
@@ -153,6 +160,7 @@ public static class AnimationEncoder
             if (!process.HasExited)
             {
                 try { process.Kill(true); } catch { /* already gone */ }
+                try { process.WaitForExit(3_000); } catch { /* best effort */ }
             }
 
             try { File.Delete(output); } catch { /* best effort */ }

@@ -22,7 +22,7 @@ internal sealed class WinMmWaveOut : IDisposable
     private readonly AutoResetEvent doneEvent;
     private readonly Thread watcher;
     private readonly Action? onFinished;
-    private volatile bool disposed;
+    private int disposed;
 
     private WinMmWaveOut(nint handle, GCHandle pcmPin, GCHandle headerPin, AutoResetEvent doneEvent, Action<string>? onError, Action? onFinished)
     {
@@ -35,10 +35,10 @@ internal sealed class WinMmWaveOut : IDisposable
         {
             try
             {
-                while (!disposed)
+                while (Volatile.Read(ref disposed) == 0)
                 {
                     doneEvent.WaitOne(100);
-                    if (disposed) break;
+                    if (Volatile.Read(ref disposed) != 0) break;
                     var hdr = Marshal.PtrToStructure<WaveHdr>(headerPin.AddrOfPinnedObject());
                     if ((hdr.DwFlags & WhdrDone) != 0)
                         break;
@@ -46,7 +46,7 @@ internal sealed class WinMmWaveOut : IDisposable
             }
             catch (Exception ex)
             {
-                if (!disposed) onError?.Invoke(ex.Message);
+                if (Volatile.Read(ref disposed) == 0) onError?.Invoke(ex.Message);
             }
             finally
             {
@@ -152,14 +152,20 @@ internal sealed class WinMmWaveOut : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return;
-        disposed = true;
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         try { doneEvent.Set(); } catch { }
         try { waveOutReset(handle); } catch { }
+        if (Thread.CurrentThread != watcher)
+            watcher.Join(1000);
         try { waveOutUnprepareHeader(handle, headerPin.AddrOfPinnedObject(), (uint)Marshal.SizeOf<WaveHdr>()); } catch { }
-        try { waveOutClose(handle); } catch { }
-        if (headerPin.IsAllocated) headerPin.Free();
-        if (pcmPin.IsAllocated) pcmPin.Free();
+        uint closeResult = 0;
+        try { closeResult = waveOutClose(handle); } catch { closeResult = uint.MaxValue; }
+        // Only unpin native buffers once the driver has released the device handle.
+        if (closeResult == 0)
+        {
+            if (headerPin.IsAllocated) headerPin.Free();
+            if (pcmPin.IsAllocated) pcmPin.Free();
+        }
         try { doneEvent.Dispose(); } catch { }
         try { onFinished?.Invoke(); } catch { }
     }

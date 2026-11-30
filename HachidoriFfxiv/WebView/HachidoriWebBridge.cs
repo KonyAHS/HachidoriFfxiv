@@ -14,8 +14,10 @@ public sealed record WebBridgeOptions
 {
     public float PopupWidth { get; init; } = 480f;
     public float PopupMaxHeight { get; init; } = 460f;
+    public float PopupFontSize { get; init; } = 18f;
     public float PopupBackgroundAlpha { get; init; } = 0.97f;
     public float HideDelaySeconds { get; init; } = 0.25f;
+    public bool AutoHideRootPopup { get; init; } = true;
     public int MaxPopupDepth { get; init; } = 4;
     public bool ScanOnlyJapanese { get; init; } = true;
     public bool UsePersonalDictionary { get; init; } = true;
@@ -228,12 +230,15 @@ public sealed class HachidoriWebBridge
         options["hoverEnabled"] = true;
         options["lookupMode"] = "hover";
         options["scanDelayMs"] = 0;
-        options["popupHideDelayMs"] = (int)Math.Clamp(opts.HideDelaySeconds * 1000f, 0, 10_000);
+        options["popupHideDelayMs"] = opts.AutoHideRootPopup
+            ? (int)Math.Clamp(opts.HideDelaySeconds * 1000f, 0, 10_000)
+            : 86_400_000;
         options["popupWidthPx"] = (int)Math.Clamp(opts.PopupWidth, 260, 1400);
         options["popupHeightPx"] = (int)Math.Clamp(opts.PopupMaxHeight, 200, 1200);
         options["popupNestingMaxDepth"] = Math.Clamp(opts.MaxPopupDepth, 1, 8);
         options["onlyScanJapaneseText"] = opts.ScanOnlyJapanese;
         options["audioAutoplay"] = opts.AutoPlayAudio;
+        options["audioVolume"] = (int)Math.Clamp(MathF.Round(opts.AudioVolume * 100f), 0, 100);
 
         if (!opts.UsePersonalDictionary)
             options["personalDictionaryEnabled"] = false;

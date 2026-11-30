@@ -194,14 +194,15 @@ public sealed class DialogueBacklog : IDisposable
             try
             {
                 var data = await media.GetLineVoiceReplayAsync(lineId).ConfigureAwait(false);
-                if (seq != replaySequence)
+                if (disposed || seq != replaySequence)
                     return;
                 if (data is null || data.Length == 0)
                 {
                     SetReplayNotice("No cached voice for this line", 2.5);
                     return;
                 }
-                audio.Play(data);
+                if (!disposed)
+                    audio.Play(data);
                 SetReplayNotice("Repeating voice", 1.8);
             }
             catch (Exception ex)
@@ -304,6 +305,11 @@ public sealed class DialogueBacklog : IDisposable
 
             var showSidebar = config.CaptureScreenshot || previewTexture is not null;
             DrawHeader(selectedIdx, selectedLine, controllerActive, showSidebar, scale, accentVec);
+            if (!Open)
+            {
+                ImGui.End();
+                return;
+            }
             ImGui.Separator();
             ImGuiHelpers.ScaledDummy(3f);
 
@@ -716,5 +722,11 @@ public sealed class DialogueBacklog : IDisposable
         replayNoticeUntil = DateTime.UtcNow.AddSeconds(seconds);
     }
 
-    public void Dispose() => ReleasePreview();
+    private volatile bool disposed;
+
+    public void Dispose()
+    {
+        disposed = true;
+        ReleasePreview();
+    }
 }

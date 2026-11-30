@@ -48,6 +48,7 @@ await OfflineChecks.Run(Check);
 await AnkiChecks.RunAsync(Check);
 StatsChecks.Run(Check);
 await WebViewChecks.RunAsync(Check);
+await StressRegressionChecks.RunAsync(Check);
 CheckFfxivDictionary(Check);
 CheckGameUiInterop(Check);
 

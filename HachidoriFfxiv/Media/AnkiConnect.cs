@@ -128,6 +128,21 @@ public sealed class AnkiConnect : IDisposable
         return stored?.ToString() is { Length: > 0 } name ? name : filename;
     }
 
+    /// <summary>Best-effort removal of a media file previously uploaded to Anki's collection.media.</summary>
+    public async Task DeleteMediaAsync(string filename, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(filename))
+            return;
+        try
+        {
+            await InvokeAsync("deleteMediaFile", new JsonObject { ["filename"] = filename }, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            DiagnosticLog.Write("anki", $"Could not delete replaced/orphaned media '{filename}': {ex.Message}");
+        }
+    }
+
     /// <summary>The note's fields in order, with their current values.</summary>
     public async Task<List<(string Name, string Value)>> FieldsAsync(long noteId, CancellationToken ct = default)
     {

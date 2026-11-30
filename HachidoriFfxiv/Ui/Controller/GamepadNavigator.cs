@@ -200,6 +200,7 @@ public sealed class GamepadNavigator : IDisposable
         scanState.Reset();
         repeats.Clear();
         var currentButtons = ReadButtons();
+        previous = currentButtons;
         triggerState.RequireReleaseIfDown(IsTriggerDown(currentButtons));
         quickReplayTriggerState.RequireReleaseIfDown(IsQuickReplayDown(currentButtons));
     }
@@ -523,8 +524,8 @@ public sealed class GamepadNavigator : IDisposable
                 if (level == 0 && backlog.Open && backlog.TrySelectLineAt(virtualPointer))
                 {
                     stops = Stops(0, out contexts);
-                    if (stops.Count > 0)
-                        current = FindStopAtPointer(stops, virtualPointer) ?? 0;
+                    if (stops.Count == 0) return;
+                    current = FindStopAtPointer(stops, virtualPointer) ?? 0;
                     moved = true;
                 }
                 else if (FindStopAtPointer(stops, virtualPointer) is { } stickHit)
@@ -545,8 +546,8 @@ public sealed class GamepadNavigator : IDisposable
                 if (level == 0 && backlog.Open && backlog.TrySelectLineAt(virtualPointer))
                 {
                     stops = Stops(0, out contexts);
-                    if (stops.Count > 0)
-                        current = FindStopAtPointer(stops, virtualPointer) ?? 0;
+                    if (stops.Count == 0) return;
+                    current = FindStopAtPointer(stops, virtualPointer) ?? 0;
                     moved = true;
                 }
                 else if (FindStopAtPointer(stops, virtualPointer) is { } padHit)
@@ -567,8 +568,8 @@ public sealed class GamepadNavigator : IDisposable
                     if (!insidePopup && level == 0 && backlog.Open && backlog.TrySelectLineAt(mouse))
                     {
                         stops = Stops(0, out contexts);
-                        if (stops.Count > 0)
-                            current = FindStopAtPointer(stops, mouse) ?? 0;
+                        if (stops.Count == 0) return;
+                        current = FindStopAtPointer(stops, mouse) ?? 0;
                         moved = true;
                     }
                     else if (!insidePopup && FindStopAtPointer(stops, mouse) is { } hitStop)

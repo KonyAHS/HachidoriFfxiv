@@ -70,7 +70,8 @@ public sealed class Plugin : IDalamudPlugin
         var offlineAnki = new OfflineAnkiMiner(
             () => config.StandaloneAnki.PreferStandalone && offline is not null ? offline.EffectiveSnapshot : service.Snapshot,
             () => offline is { Ready: true } o ? o.Loaded() : null,
-            service.Http);
+            service.Http,
+            () => service.UsingOffline);
         service.AttachOffline(localBackend, offlineAnki);
         audio = new AudioPlayer(config);
         fonts = new Fonts(config);
@@ -205,7 +206,13 @@ public sealed class Plugin : IDalamudPlugin
         freezeFrame.BeforeWindowsDraw();
 
         double blurMs = 0, hoverMs = 0, gamepadMs = 0;
-        if (!freezeFrame.Active)
+        if (freezeFrame.Active)
+        {
+            if (gamepad.Active)
+                gamepad.Exit();
+            voicedBlur.Draw(controllerActive: false, freezeFrameActive: true);
+        }
+        else
         {
             var tBlur = DiagnosticLog.Now();
             voicedBlur.Draw(gamepad.Active, freezeFrame.Active);
@@ -258,6 +265,7 @@ public sealed class Plugin : IDalamudPlugin
                 reader.Pinned = !reader.Pinned;
                 config.ReaderEnabled = true;
                 reader.IsOpen = true;
+                config.Save();
                 return;
             case "search":
                 search.Toggle();

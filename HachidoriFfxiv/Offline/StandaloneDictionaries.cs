@@ -33,7 +33,8 @@ public static class StandaloneDictionaries
         NativeEngine native,
         OfflineStore store,
         string zipPath,
-        Action<string>? progress = null)
+        Action<string>? progress = null,
+        Action? beforeDeleteRetired = null)
     {
         if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
             throw new FileNotFoundException("Dictionary archive not found.", zipPath);
@@ -117,6 +118,9 @@ public static class StandaloneDictionaries
                 SyncedAt = DateTimeOffset.UtcNow,
                 Dictionaries = existing,
             });
+            // Unmap memory-mapped dictionary handles before deleting replaced folders on Windows.
+            if (retired.Count > 0)
+                beforeDeleteRetired?.Invoke();
             foreach (var old in retired)
                 OfflineStore.TryDelete(old);
             return entry;
@@ -134,7 +138,8 @@ public static class StandaloneDictionaries
         string url,
         string label,
         Action<string>? progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action? beforeDeleteRetired = null)
     {
         if (!FfxivDictionary.IsAllowedExternalUrl(url))
             throw new OfflineEngineException("Only http/https dictionary URLs are supported.") { Permanent = true };
@@ -156,7 +161,7 @@ public static class StandaloneDictionaries
                 await body.CopyToAsync(file, 1 << 16, ct).ConfigureAwait(false);
             }
 
-            return await Task.Run(() => ImportZip(native, store, archive, progress), ct).ConfigureAwait(false);
+            return await Task.Run(() => ImportZip(native, store, archive, progress, beforeDeleteRetired), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -326,7 +331,7 @@ public static class StandaloneDictionaries
         {
             options["audioSources"] = new JsonArray(new JsonObject
             {
-                ["type"] = "url",
+                ["type"] = "custom",
                 ["enabled"] = true,
                 ["name"] = "JapanesePod101",
                 ["url"] = "https://assets.languagepod101.com/dictionary/japanese/audiomp3.php?kanji={term}&kana={reading}",
@@ -351,10 +356,12 @@ public static class StandaloneDictionaries
             else
                 templates.Add(standalone);
 
-            if (string.IsNullOrWhiteSpace(Str(anki["url"])))
+            if (standaloneAnki!.PreferStandalone || string.IsNullOrWhiteSpace(Str(anki["url"])))
                 anki["url"] = string.IsNullOrWhiteSpace(ankiConnectUrl) ? "http://127.0.0.1:8765" : ankiConnectUrl.Trim();
-            if (string.IsNullOrWhiteSpace(Str(anki["apiKey"])) && !string.IsNullOrWhiteSpace(ankiConnectApiKey))
+            if (!string.IsNullOrWhiteSpace(ankiConnectApiKey) && (standaloneAnki.PreferStandalone || string.IsNullOrWhiteSpace(Str(anki["apiKey"]))))
                 anki["apiKey"] = ankiConnectApiKey.Trim();
+            else if (standaloneAnki.PreferStandalone && string.IsNullOrWhiteSpace(ankiConnectApiKey))
+                anki["apiKey"] = string.Empty;
         }
         anki["templates"] = templates;
         options["anki"] = anki;

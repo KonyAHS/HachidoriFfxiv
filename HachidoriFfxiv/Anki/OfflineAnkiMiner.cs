@@ -41,17 +41,18 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
     };
     private readonly Func<JsonObject> snapshot;
     private readonly Func<LocalEngine?> engine;
+    private readonly Func<bool> isUsingOffline;
     private readonly HttpClient http;
     private readonly SemaphoreSlim writes = new(1, 1);
     private readonly object ankiGate = new();
     private readonly ConcurrentDictionary<string, CachedConfig> configCache = new(StringComparer.Ordinal);
-    private AnkiConnect? anki;
-    private string? ankiEndpoint;
+    private readonly Dictionary<string, AnkiConnect> ankiClients = new(StringComparer.Ordinal);
 
-    public OfflineAnkiMiner(Func<JsonObject> snapshot, Func<LocalEngine?> engine, HttpClient http)
+    public OfflineAnkiMiner(Func<JsonObject> snapshot, Func<LocalEngine?> engine, HttpClient http, Func<bool>? isUsingOffline = null)
     {
         this.snapshot = snapshot;
         this.engine = engine;
+        this.isUsingOffline = isUsingOffline ?? (() => true);
         this.http = http;
     }
 
@@ -69,7 +70,7 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
     /// <summary>reader-options.js ankiTemplateConfig: the Template's settings with the shared Anki address.</summary>
     private JsonObject? TemplateConfig(string? templateId)
     {
-        var settings = EffectiveAnkiOptions();
+        var settings = EffectiveAnkiOptions(templateId);
         var templates = (settings?["templates"] as JsonArray ?? []).OfType<JsonObject>().ToList();
         var template = string.IsNullOrWhiteSpace(templateId)
             ? templates.FirstOrDefault()
@@ -85,8 +86,20 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
         return config;
     }
 
-    private JsonObject? EffectiveAnkiOptions()
+    private JsonObject? EffectiveAnkiOptions(string? templateId = null)
     {
+        // Built-in standalone template is injected at Options["anki"]; prefer it over synced multi-profile templates
+        // whenever standalone is explicitly requested or prioritized at the head of Options["anki"]["templates"].
+        var rootAnki = Options["anki"] as JsonObject;
+        if (rootAnki?["templates"] is JsonArray rootTemplates)
+        {
+            var wantsStandalone = templateId == StandaloneDictionaries.StandaloneTemplateId
+                || (string.IsNullOrWhiteSpace(templateId)
+                    && AnkiFields.Str(rootTemplates.OfType<JsonObject>().FirstOrDefault()?["id"]) == StandaloneDictionaries.StandaloneTemplateId);
+            if (wantsStandalone && rootTemplates.OfType<JsonObject>().Any(t => AnkiFields.Str(t["id"]) == StandaloneDictionaries.StandaloneTemplateId))
+                return rootAnki;
+        }
+
         if (Options["profiles"] is JsonArray profiles && profiles.Count > 0)
         {
             var jaProfile = profiles.OfType<JsonObject>().FirstOrDefault(p =>
@@ -95,7 +108,7 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
             if (jaProfile?["options"]?["anki"] is JsonObject profAnki)
                 return profAnki;
         }
-        return Options["anki"] as JsonObject;
+        return rootAnki;
     }
 
     private AnkiConnect Anki(JsonObject config)
@@ -105,13 +118,12 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
         var endpoint = url + "\n" + key;
         lock (ankiGate)
         {
-            if (anki is null || ankiEndpoint != endpoint)
+            if (!ankiClients.TryGetValue(endpoint, out var client))
             {
-                anki?.Dispose();
-                anki = new AnkiConnect(() => url, () => key);
-                ankiEndpoint = endpoint;
+                client = new AnkiConnect(() => url, () => key);
+                ankiClients[endpoint] = client;
             }
-            return anki;
+            return client;
         }
     }
 
@@ -265,9 +277,13 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
         var current = await ConfigurationAsync(templateId, ct, requireOfflineLimits: true).ConfigureAwait(false);
         if (AnkiFields.Str(request["configKey"]) != current.ConfigKey) throw new InvalidOperationException(ConfigChanged);
         if (current.Errors.Count > 0) throw new InvalidOperationException(string.Join("\n", current.Errors));
-        var local = RequireEngine();
-        if (!JsonNumber.TryGet(request["generation"], out var generation) || (long)generation != local.Generation)
-            throw new InvalidOperationException("The dictionaries changed since this lookup. Look up this result again before adding it.");
+        LocalEngine? local = null;
+        if (isUsingOffline())
+        {
+            local = RequireEngine();
+            if (!JsonNumber.TryGet(request["generation"], out var generation) || (long)generation != local.Generation)
+                throw new InvalidOperationException("The dictionaries changed since this lookup. Look up this result again before adding it.");
+        }
         if (AnkiFields.Str(request["term"]?["expression"]).Length == 0)
             throw new InvalidOperationException("Mining requires a current dictionary result.");
 
@@ -314,7 +330,7 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
         Dictionary<string, string> rendered;
         if (NeedsLocalEngine(needed))
         {
-            if (local is null)
+            if (local is null && isUsingOffline())
                 throw new InvalidOperationException("The offline dictionary engine is unavailable.");
             rendered = Render(request, needed, string.Empty, local, []);
         }
@@ -347,19 +363,26 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
     }
 
     private Dictionary<string, string> Render(JsonObject request, Dictionary<string, FieldTemplate> templates, string audio,
-        LocalEngine local, List<PlannedImage> images) => AnkiNoteRenderer.RenderFields(snapshot(), request, templates, audio, local, images);
+        LocalEngine? local, List<PlannedImage> images) => AnkiNoteRenderer.RenderFields(snapshot(), request, templates, audio, local, images);
 
     /// <summary>anki-duplicates.js ankiNoteOptions.</summary>
     private static JsonObject NoteOptions(JsonObject config, bool allowDuplicate)
     {
-        var deck = AnkiFields.Str(config["duplicateScope"]) == "deck";
+        var scope = AnkiFields.Str(config["duplicateScope"]);
+        var deck = scope is "deck" or "deck-root";
+        var deckName = AnkiFields.Str(config["deck"]);
+        if (scope == "deck-root")
+        {
+            var sep = deckName.IndexOf("::", StringComparison.Ordinal);
+            if (sep > 0) deckName = deckName[..sep];
+        }
         return new JsonObject
         {
             ["allowDuplicate"] = allowDuplicate || AnkiFields.Str(config["duplicateBehavior"]) == "new",
             ["duplicateScope"] = deck ? "deck" : "collection",
             ["duplicateScopeOptions"] = new JsonObject
             {
-                ["deckName"] = deck ? AnkiFields.Str(config["deck"]) : null,
+                ["deckName"] = deck ? deckName : null,
                 ["checkChildren"] = deck,
                 ["checkAllModels"] = false,
             },
@@ -430,9 +453,16 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
     {
         var text = Regex.Replace(firstFieldValue, @"[\\""]", m => "\\" + m.Value);
         var dupe = $"\"dupe:{modelId},{text}\"";
-        if (AnkiFields.Str(config["duplicateScope"]) != "deck")
+        var scope = AnkiFields.Str(config["duplicateScope"]);
+        if (scope is not ("deck" or "deck-root"))
             return dupe;
-        var deck = EscapeAnkiSearchValue(AnkiFields.Str(config["deck"]));
+        var rawDeck = AnkiFields.Str(config["deck"]);
+        if (scope == "deck-root")
+        {
+            var sep = rawDeck.IndexOf("::", StringComparison.Ordinal);
+            if (sep > 0) rawDeck = rawDeck[..sep];
+        }
+        var deck = EscapeAnkiSearchValue(rawDeck);
         return $"{dupe} \"deck:{deck}\"";
     }
 
@@ -546,7 +576,8 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
                     throw new LivePreflightFallbackException();
             }
 
-            var local = engine();
+            var offlineLookup = !liveMode && isUsingOffline();
+            var local = offlineLookup || liveMode ? engine() : null;
             var preparedEntries = new List<BatchEntry>(items.Count);
             foreach (var (index, req) in items)
             {
@@ -558,10 +589,13 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
                             throw new InvalidOperationException(ConfigChanged);
                         if (current.Errors.Count > 0)
                             throw new InvalidOperationException(string.Join("\n", current.Errors));
-                        if (local is null)
-                            throw new InvalidOperationException("The offline dictionary engine is unavailable.");
-                        if (!JsonNumber.TryGet(req["generation"], out var generation) || (long)generation != local.Generation)
-                            throw new InvalidOperationException("The dictionaries changed since this lookup. Look up this result again before adding it.");
+                        if (offlineLookup)
+                        {
+                            if (local is null)
+                                throw new InvalidOperationException("The offline dictionary engine is unavailable.");
+                            if (!JsonNumber.TryGet(req["generation"], out var generation) || (long)generation != local.Generation)
+                                throw new InvalidOperationException("The dictionaries changed since this lookup. Look up this result again before adding it.");
+                        }
                     }
                     if (AnkiFields.Str(req["term"]?["expression"]).Length == 0)
                         throw new InvalidOperationException("Mining requires a current dictionary result.");
@@ -800,12 +834,18 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
 
         var note = prepared.Note;
         var noteFields = (JsonObject)note["fields"]!;
-        var local = RequireEngine();
-        foreach (var image in prepared.Images.Where(i => noteFields.Any(f => AnkiFields.Str(f.Value).Contains(i.Filename, StringComparison.Ordinal))))
+        var referencedImages = prepared.Images
+            .Where(i => noteFields.Any(f => AnkiFields.Str(f.Value).Contains(i.Filename, StringComparison.Ordinal)))
+            .ToList();
+        if (referencedImages.Count > 0)
         {
-            var bytes = local.Media(image.Dictionary, image.Path)
-                ?? throw new InvalidOperationException("The dictionary image is no longer available or is malformed.");
-            files.Add(new MediaFile(image.Filename, Convert.ToBase64String(bytes), "picture", "dictionary image", Required: true));
+            var local = RequireEngine();
+            foreach (var image in referencedImages)
+            {
+                var bytes = local.Media(image.Dictionary, image.Path)
+                    ?? throw new InvalidOperationException("The dictionary image is no longer available or is malformed.");
+                files.Add(new MediaFile(image.Filename, Convert.ToBase64String(bytes), "picture", "dictionary image", Required: true));
+            }
         }
 
         // Overwrite existing duplicate note via updateNoteFields instead of addNote.
@@ -817,6 +857,7 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
             var existingMap = existingFields.ToDictionary(f => f.Name, f => f.Value, StringComparer.Ordinal);
             var merged = MergeOverwriteFields(existingMap, noteFields, prepared.Current.Templates);
             var neededFiles = files.Where(f => merged.Values.Any(v => v.Contains(f.Filename, StringComparison.Ordinal))).ToList();
+            var storedOverwrite = new List<string>();
             if (neededFiles.Count > 0)
             {
                 var replies = await prepared.Anki.MultiAsync(
@@ -832,15 +873,28 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
                 {
                     if (!string.IsNullOrEmpty(replies[i].Error))
                         warnings.Add($"{neededFiles[i].Kind}: {replies[i].Error}");
+                    else
+                        storedOverwrite.Add(AnkiFields.Str(replies[i].Result) is { Length: > 0 } storedName ? storedName : neededFiles[i].Filename);
                 }
             }
             if (merged.Count > 0)
-                await prepared.Anki.UpdateFieldsAsync(targetId, merged, ct).ConfigureAwait(false);
+            {
+                try
+                {
+                    await prepared.Anki.UpdateFieldsAsync(targetId, merged, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await CleanupUploadedMediaAsync(prepared.Anki, storedOverwrite).ConfigureAwait(false);
+                    throw;
+                }
+            }
             foreach (var warning in warnings) DiagnosticLog.Write("anki", $"Offline overwrite warning: {warning}");
             return new AnkiDecision { State = "updated", CanAdd = true, NoteIds = [targetId], Warnings = warnings.ToArray() };
         }
 
-        warnings.AddRange(await AttachMediaAsync(note, files, prepared.Anki, ct).ConfigureAwait(false));
+        var storedRichMedia = new List<string>();
+        warnings.AddRange(await AttachMediaAsync(note, files, prepared.Anki, storedRichMedia, ct).ConfigureAwait(false));
 
         long noteId;
         try
@@ -850,6 +904,7 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
         }
         catch (InvalidOperationException ex) when (IsDuplicateError(ex.Message))
         {
+            await CleanupUploadedMediaAsync(prepared.Anki, storedRichMedia).ConfigureAwait(false);
             var firstValue = AnkiFields.Str(noteFields[prepared.FirstField]).Trim();
             return new AnkiDecision
             {
@@ -859,10 +914,24 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
                         + (firstValue.Length > 0 ? $"“{firstValue}”." : "empty."),
             };
         }
+        catch
+        {
+            await CleanupUploadedMediaAsync(prepared.Anki, storedRichMedia).ConfigureAwait(false);
+            throw;
+        }
         if (noteId <= 0)
+        {
+            await CleanupUploadedMediaAsync(prepared.Anki, storedRichMedia).ConfigureAwait(false);
             throw new InvalidOperationException($"Anki did not return a valid note ID for the added note in deck “{AnkiFields.Str(note["deckName"])}”. Check the note in Anki.");
+        }
         foreach (var warning in warnings) DiagnosticLog.Write("anki", $"Offline note warning: {warning}");
         return new AnkiDecision { State = "added", CanAdd = true, NoteIds = [noteId], Warnings = warnings.ToArray() };
+    }
+
+    private static async Task CleanupUploadedMediaAsync(AnkiConnect anki, List<string> filenames)
+    {
+        foreach (var filename in filenames)
+            await anki.DeleteMediaAsync(filename, CancellationToken.None).ConfigureAwait(false);
     }
 
     private sealed record MediaFile(string Filename, string Data, string Type, string Kind, bool Required);
@@ -872,7 +941,7 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
     /// with addNote, which stores it and fills the field; one inside rich HTML is
     /// stored first so it keeps its place.
     /// </summary>
-    private static async Task<List<string>> AttachMediaAsync(JsonObject note, List<MediaFile> files, AnkiConnect anki, CancellationToken ct)
+    private static async Task<List<string>> AttachMediaAsync(JsonObject note, List<MediaFile> files, AnkiConnect anki, List<string> storedFilenames, CancellationToken ct)
     {
         var warnings = new List<string>();
         var fields = (JsonObject)note["fields"]!;
@@ -917,8 +986,29 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
         {
             var (result, error) = replies[i];
             var stored = AnkiFields.Str(result);
-            if (!string.IsNullOrEmpty(error)) Failed(uploads[i], error);
-            else if (stored != uploads[i].Filename) Failed(uploads[i], "Anki stored media under a different filename.");
+            if (!string.IsNullOrEmpty(error))
+            {
+                try { Failed(uploads[i], error); }
+                catch
+                {
+                    await CleanupUploadedMediaAsync(anki, storedFilenames).ConfigureAwait(false);
+                    throw;
+                }
+            }
+            else if (stored != uploads[i].Filename)
+            {
+                if (stored.Length > 0) storedFilenames.Add(stored);
+                try { Failed(uploads[i], "Anki stored media under a different filename."); }
+                catch
+                {
+                    await CleanupUploadedMediaAsync(anki, storedFilenames).ConfigureAwait(false);
+                    throw;
+                }
+            }
+            else
+            {
+                storedFilenames.Add(stored);
+            }
         }
         return warnings;
     }
@@ -974,7 +1064,12 @@ public sealed class OfflineAnkiMiner : IOfflineAnkiMiner
 
     public void Dispose()
     {
-        anki?.Dispose();
+        lock (ankiGate)
+        {
+            foreach (var client in ankiClients.Values)
+                client.Dispose();
+            ankiClients.Clear();
+        }
         writes.Dispose();
     }
 }

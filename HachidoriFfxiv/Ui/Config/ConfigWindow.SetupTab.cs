@@ -69,6 +69,7 @@ public sealed partial class ConfigWindow
                     config.SetupStyle == SetupStyle.KeepGsm, tileW, rowH))
                 {
                     PerformancePresets.ApplySetupStyle(config, SetupStyle.KeepGsm);
+                    media.ApplyPerformanceSettings();
                     Changed(true);
                     resetNotice = "Applied Keep GSM preset (Shift hover + GSM WebSocket on).";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
@@ -79,6 +80,7 @@ public sealed partial class ConfigWindow
                     config.SetupStyle == SetupStyle.Lightweight, tileW, rowH))
                 {
                     PerformancePresets.ApplySetupStyle(config, SetupStyle.Lightweight);
+                    media.ApplyPerformanceSettings();
                     Changed(true);
                     resetNotice = "Applied Lightweight preset (still screenshots + voice lines).";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
@@ -89,6 +91,7 @@ public sealed partial class ConfigWindow
                     config.SetupStyle == SetupStyle.FullMedia, tileW, rowH))
                 {
                     PerformancePresets.ApplySetupStyle(config, SetupStyle.FullMedia);
+                    media.ApplyPerformanceSettings();
                     Changed(true);
                     resetNotice = "Applied Full Media preset (on-demand clips + voice + WebView2).";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
@@ -338,7 +341,9 @@ public sealed partial class ConfigWindow
                 {
                     confirmResetSetup = false;
                     config.ResetSetup();
+                    media.RefreshFfmpegPath();
                     media.ApplyPerformanceSettings();
+                    service.Link.Reconnect();
                     Changed(true);
                     doctor.RunNow();
                     resetNotice = "Setup and settings reset to defaults. Your immersion stats were kept.";
@@ -367,9 +372,29 @@ public sealed partial class ConfigWindow
                     if (confirmClearStats)
                     {
                         confirmClearStats = false;
-                        clearStats();
-                        resetNotice = "All immersion stats have been cleared.";
-                        resetNoticeUntil = DateTime.UtcNow.AddSeconds(5);
+                        resetNotice = "Clearing immersion stats…";
+                        resetNoticeUntil = DateTime.UtcNow.AddSeconds(10);
+                        var clear = clearStats;
+                        _ = System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try
+                            {
+                                clear();
+                                uiActions.Enqueue(() =>
+                                {
+                                    resetNotice = "All immersion stats have been cleared.";
+                                    resetNoticeUntil = DateTime.UtcNow.AddSeconds(5);
+                                });
+                            }
+                            catch (Exception ex)
+                            {
+                                uiActions.Enqueue(() =>
+                                {
+                                    resetNotice = $"Clear incomplete: {ex.Message}";
+                                    resetNoticeUntil = DateTime.UtcNow.AddSeconds(8);
+                                });
+                            }
+                        });
                     }
                     else
                     {

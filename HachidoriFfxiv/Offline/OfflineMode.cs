@@ -37,7 +37,10 @@ public sealed class OfflineMode : IDisposable
     private string? loadedState;
     private CancellationTokenSource? pendingSave;
     private CancellationTokenSource? pendingSync;
+    private CancellationTokenSource? activeImportCts;
     private Task? syncTask;
+    private Task? importTask;
+    private int importRunning;
     private string? syncedRevisions;
 
     public OfflineMode(Configuration config, HachidoriLink link, string root, string libraryDirectory)
@@ -93,7 +96,7 @@ public sealed class OfflineMode : IDisposable
         if (engineError is not null || lifetime.IsCancellationRequested) return null;
         lock (engineGate)
         {
-            if (engine is not null || engineError is not null) return engine;
+            if (engine is not null || engineError is not null || lifetime.IsCancellationRequested) return engine;
             try
             {
                 native = NativeEngine.LoadFrom(libraryDirectory);
@@ -202,104 +205,147 @@ public sealed class OfflineMode : IDisposable
         }
     }
 
-    /// <summary>Turns offline mode off and deletes the local copy.</summary>
+    /// <summary>Turns offline mode off and deletes the local copy (all local and synced dictionaries).</summary>
     public async Task RemoveAsync()
     {
         config.OfflineMode = false;
         config.Save();
-        pendingSync?.Cancel();
-        if (syncTask is { } running)
+        try { Interlocked.Exchange(ref pendingSync, null)?.Cancel(); } catch (ObjectDisposedException) { }
+        try { Interlocked.Exchange(ref pendingSave, null)?.Cancel(); } catch (ObjectDisposedException) { }
+        try { Interlocked.Exchange(ref activeImportCts, null)?.Cancel(); } catch (ObjectDisposedException) { }
+        if (syncTask is { } runningSync)
         {
-            try { await running.ConfigureAwait(false); }
+            try { await runningSync.ConfigureAwait(false); }
             catch (Exception) { /* reported by the sync itself */ }
+        }
+        if (importTask is { } runningImport)
+        {
+            try { await runningImport.ConfigureAwait(false); }
+            catch (Exception) { /* reported by the import itself */ }
         }
         Invalidate();
         Store.Clear();
         LastSync = null;
         LastSyncError = null;
+        LastImportError = null;
+        LastImportSummary = null;
     }
 
     // --------------------------------------------------- standalone zip import
 
     /// <summary>Imports one or more Yomitan .zip archives directly into the offline engine (no Chrome required).</summary>
-    public Task ImportZipsAsync(IReadOnlyList<string> zipPaths) => Task.Run(() =>
+    public Task ImportZipsAsync(IReadOnlyList<string> zipPaths)
     {
-        if (zipPaths.Count == 0 || Importing)
-            return;
-        if (Engine() is null || native is null)
-        {
-            LastImportError = EngineError ?? "The offline dictionary engine could not load.";
-            return;
-        }
+        if (zipPaths.Count == 0 || Interlocked.CompareExchange(ref importRunning, 1, 0) != 0)
+            return Task.CompletedTask;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        Interlocked.Exchange(ref activeImportCts, cts);
         Importing = true;
-        LastImportError = null;
-        LastImportSummary = null;
-        try
+        var task = Task.Run(() =>
         {
-            var imported = new List<string>();
-            for (var i = 0; i < zipPaths.Count; i++)
+            var ct = cts.Token;
+            if (Engine() is null || native is null)
             {
-                var path = zipPaths[i];
-                var entry = StandaloneDictionaries.ImportZip(native, Store, path,
-                    msg => ImportProgress = zipPaths.Count > 1 ? $"[{i + 1}/{zipPaths.Count}] {msg}" : msg);
-                imported.Add(entry.Title);
+                LastImportError = EngineError ?? "The offline dictionary engine could not load.";
+                return;
             }
-            if (config.YomitanDictionaries.Count > 0)
-                StandaloneDictionaries.ApplyPriorityOrder(Store, config.YomitanDictionaries);
-            config.OfflineMode = true;
-            config.Save();
-            Invalidate();
-            LastImportSummary = imported.Count == 1
-                ? $"Imported “{imported[0]}”."
-                : $"Imported {imported.Count} dictionaries: {string.Join(", ", imported)}.";
-            DiagnosticLog.Milestone("offline", $"Standalone import completed: {LastImportSummary}");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            LastImportError = ex.Message;
-            DiagnosticLog.Fault("offline", ex, "Standalone ZIP dictionary import failed");
-        }
-        finally
-        {
-            ImportProgress = null;
-            Importing = false;
-        }
-    });
+            LastImportError = null;
+            LastImportSummary = null;
+            try
+            {
+                var imported = new List<string>();
+                for (var i = 0; i < zipPaths.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var path = zipPaths[i];
+                    var entry = StandaloneDictionaries.ImportZip(native, Store, path,
+                        msg => ImportProgress = zipPaths.Count > 1 ? $"[{i + 1}/{zipPaths.Count}] {msg}" : msg,
+                        beforeDeleteRetired: Invalidate);
+                    imported.Add(entry.Title);
+                }
+                ct.ThrowIfCancellationRequested();
+                if (config.YomitanDictionaries.Count > 0)
+                    StandaloneDictionaries.ApplyPriorityOrder(Store, config.YomitanDictionaries);
+                config.OfflineMode = true;
+                config.Save();
+                Invalidate();
+                LastImportSummary = imported.Count == 1
+                    ? $"Imported “{imported[0]}”."
+                    : $"Imported {imported.Count} dictionaries: {string.Join(", ", imported)}.";
+                DiagnosticLog.Milestone("offline", $"Standalone import completed: {LastImportSummary}");
+            }
+            catch (OperationCanceledException)
+            {
+                // Canceled by RemoveAsync or Dispose.
+            }
+            catch (Exception ex)
+            {
+                LastImportError = ex.Message;
+                DiagnosticLog.Fault("offline", ex, "Standalone ZIP dictionary import failed");
+            }
+            finally
+            {
+                ImportProgress = null;
+                Importing = false;
+                Interlocked.Exchange(ref importRunning, 0);
+                Interlocked.CompareExchange(ref activeImportCts, null, cts);
+                cts.Dispose();
+            }
+        });
+        importTask = task;
+        return task;
+    }
 
     /// <summary>Downloads a Yomitan .zip dictionary from a URL and imports it directly into offline mode.</summary>
-    public Task ImportFromUrlAsync(string url, string label) => Task.Run(async () =>
+    public Task ImportFromUrlAsync(string url, string label)
     {
-        if (Importing)
-            return;
-        if (Engine() is null || native is null)
-        {
-            LastImportError = EngineError ?? "The offline dictionary engine could not load.";
-            return;
-        }
+        if (Interlocked.CompareExchange(ref importRunning, 1, 0) != 0)
+            return Task.CompletedTask;
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        Interlocked.Exchange(ref activeImportCts, cts);
         Importing = true;
-        LastImportError = null;
-        LastImportSummary = null;
-        try
+        var task = Task.Run(async () =>
         {
-            var entry = await StandaloneDictionaries.ImportFromUrlAsync(
-                native, Store, http, url, label, msg => ImportProgress = msg, lifetime.Token).ConfigureAwait(false);
-            config.OfflineMode = true;
-            config.Save();
-            Invalidate();
-            LastImportSummary = $"Installed “{entry.Title}” ({entry.Revision}).";
-            DiagnosticLog.Milestone("offline", $"Standalone URL import completed: {LastImportSummary}");
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            LastImportError = ex.Message;
-            DiagnosticLog.Fault("offline", ex, $"Standalone URL import failed ({label})");
-        }
-        finally
-        {
-            ImportProgress = null;
-            Importing = false;
-        }
-    });
+            var ct = cts.Token;
+            if (Engine() is null || native is null)
+            {
+                LastImportError = EngineError ?? "The offline dictionary engine could not load.";
+                return;
+            }
+            LastImportError = null;
+            LastImportSummary = null;
+            try
+            {
+                var entry = await StandaloneDictionaries.ImportFromUrlAsync(
+                    native, Store, http, url, label, msg => ImportProgress = msg, ct, beforeDeleteRetired: Invalidate).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                config.OfflineMode = true;
+                config.Save();
+                Invalidate();
+                LastImportSummary = $"Installed “{entry.Title}” ({entry.Revision}).";
+                DiagnosticLog.Milestone("offline", $"Standalone URL import completed: {LastImportSummary}");
+            }
+            catch (OperationCanceledException)
+            {
+                // Canceled by RemoveAsync or Dispose.
+            }
+            catch (Exception ex)
+            {
+                LastImportError = ex.Message;
+                DiagnosticLog.Fault("offline", ex, $"Standalone URL import failed ({label})");
+            }
+            finally
+            {
+                ImportProgress = null;
+                Importing = false;
+                Interlocked.Exchange(ref importRunning, 0);
+                Interlocked.CompareExchange(ref activeImportCts, null, cts);
+                cts.Dispose();
+            }
+        });
+        importTask = task;
+        return task;
+    }
 
     public bool RemoveLocalDictionary(string id)
     {
@@ -363,11 +409,23 @@ public sealed class OfflineMode : IDisposable
 
     private void Schedule(ref CancellationTokenSource? pending, TimeSpan delay, Action action)
     {
-        var next = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        Interlocked.Exchange(ref pending, next)?.Cancel();
+        if (lifetime.IsCancellationRequested) return;
+        CancellationTokenSource next;
+        try { next = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token); }
+        catch (ObjectDisposedException) { return; }
+        var prev = Interlocked.Exchange(ref pending, next);
+        try { prev?.Cancel(); } catch (ObjectDisposedException) { }
         _ = Task.Delay(delay, next.Token).ContinueWith(t =>
         {
-            if (!t.IsCanceled) action();
+            try
+            {
+                if (!t.IsCanceled && !lifetime.IsCancellationRequested)
+                    action();
+            }
+            finally
+            {
+                next.Dispose();
+            }
         }, TaskScheduler.Default);
     }
 
@@ -395,9 +453,14 @@ public sealed class OfflineMode : IDisposable
     {
         link.ConnectionChanged -= OnConnectionChanged;
         link.SnapshotChanged -= OnSnapshotChanged;
+        try { Interlocked.Exchange(ref pendingSync, null)?.Cancel(); } catch (ObjectDisposedException) { }
+        try { Interlocked.Exchange(ref pendingSave, null)?.Cancel(); } catch (ObjectDisposedException) { }
+        try { Interlocked.Exchange(ref activeImportCts, null)?.Cancel(); } catch (ObjectDisposedException) { }
         lifetime.Cancel();
         try { syncTask?.Wait(TimeSpan.FromSeconds(5)); }
         catch (AggregateException ex) { DiagnosticLog.Fault("offline", ex.GetBaseException(), "Sync task faulted during shutdown"); }
+        try { importTask?.Wait(TimeSpan.FromSeconds(5)); }
+        catch (AggregateException ex) { DiagnosticLog.Fault("offline", ex.GetBaseException(), "Import task faulted during shutdown"); }
         lock (engineGate)
         lock (gate)
         {
@@ -405,5 +468,6 @@ public sealed class OfflineMode : IDisposable
             engine = null;
         }
         http.Dispose();
+        lifetime.Dispose();
     }
 }
