@@ -77,16 +77,15 @@ Dalamud plugin for FFXIV aimed at Japanese Learners.
 **Also included:**
 - **Built-in & offline dictionaries** — Import Yomitan `.zip` archives directly into the plugin or auto-sync from Hachidori, with full offline Anki mining.
 - **Performance & cache presets** — Choose **Low / Steam Deck**, **Balanced**, or **High / Instant** in **Performance**, view live memory footprint and cache counts, tune individual cache sizes, or clear caches on demand.
-- **Reader, search, katakana character name & NPC pictures** — Optional line-history overlay, manual search, natural player name readings, and in-game NPC portrait cropping (`/hachidori pictures`).
 - **FFXIV JP–EN dictionary** — Optional 37,729-entry dictionary for patch 7.58 with 190 portraits, installable directly from **Setup** ([guide & sources](dictionaries/ffxiv/README.md)).
 
 ---
 
 ## Built-in, Extension & GSM
 
-Choose your dictionary source and mining style in `/hachidori` → **Setup** — irrelevant settings stay hidden for your chosen setup, and you can switch anytime (or reset setup without touching your immersion stats).
+Choose your dictionary source and mining style in `/hachidori` → **Setup** — irrelevant settings stay hidden for your chosen setup, and you can switch anytime.
 
-| Capability | Built-in Dictionaries | Hachidori Extension | Keep GSM |
+| Capability | Built-in Dictionaries | Hachidori Extension | Keep GSM Mode|
 | --- | :---: | :---: | :---: |
 | Browser extension required | No | Yes *(optional offline sync)* | Optional |
 | Direct Yomitan `.zip` import | Yes | Via extension | — |
@@ -97,6 +96,8 @@ Choose your dictionary source and mining style in `/hachidori` → **Setup** —
 | AI sentence translation | Built-in | Built-in | Via GSM |
 | NPC picture edits | Needs extension | Yes | — |
 | Local WebSocket text hook | — | — | Enabled (`:6677`) |
+
+In **Keep GSM** mode, that same hooked text goes straight to GameSentenceMiner over the WebSocket, so your existing GSM setup no longer needs OCR.
 
 ---
 
@@ -140,9 +141,9 @@ Want to dig into configuration, platform fallbacks, or building from source?
 
 This plugin builds on these open-source projects (separate works under their own licenses, unaffiliated with this plugin):
 
-- **Works with:** [Hachidori](https://github.com/bee-san/hachidori) & [Hachidori Relay](https://github.com/bee-san/hachidori-anki) (dictionaries, web frontend, mining), [hoshidicts](https://github.com/Manhhao/hoshidicts) / [bee-san/hoshidicts](https://github.com/bee-san/hoshidicts) (lookup engine & reading tables), and [GameSentenceMiner](https://github.com/bpwhelan/GameSentenceMiner) (optional text feed & translation import).
-- **Built on:** [Dalamud](https://github.com/goatcorp/Dalamud) & [XIVLauncher](https://github.com/goatcorp/FFXIVQuickLauncher), [FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs), [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/), and [NAudio](https://github.com/naudio/NAudio) / [NVorbis](https://github.com/NVorbis/NVorbis) / [Concentus](https://github.com/lostromb/concentus) for audio.
-- **Inspired by:** [Yomitan](https://github.com/yomidevs/yomitan), [JL](https://github.com/rampaa/JL), and [TextToTalk](https://github.com/karashiiro/TextToTalk).
+- **Works with:** [Hachidori](https://github.com/bee-san/hachidori) (with [Hachidori Relay](https://github.com/bee-san/hachidori-anki)), [Yomitan](https://github.com/yomidevs/yomitan) dictionaries, and existing [GameSentenceMiner](https://github.com/bpwhelan/GameSentenceMiner) setups.
+- **Built on:** [hoshidicts](https://github.com/Manhhao/hoshidicts) / [bee-san/hoshidicts](https://github.com/bee-san/hoshidicts) and [Hachidori](https://github.com/bee-san/hachidori), plus [Dalamud](https://github.com/goatcorp/Dalamud) & [XIVLauncher](https://github.com/goatcorp/FFXIVQuickLauncher), [FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs), [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/), and [NAudio](https://github.com/naudio/NAudio) / [NVorbis](https://github.com/NVorbis/NVorbis) / [Concentus](https://github.com/lostromb/concentus) for audio.
+- **Inspired by:** [Hachidori](https://github.com/bee-san/hachidori), [GameSentenceMiner](https://github.com/bpwhelan/GameSentenceMiner), and bee-san's [Rubi](https://github.com/bee-san/Rubi_for_vita).
 
 Dictionary data has [its own attribution](dictionaries/ffxiv/README.md#sources-and-attribution) (including [XIVAPI's datamining tables](https://github.com/xivapi/ffxiv-datamining)). Bundled library licenses are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 
