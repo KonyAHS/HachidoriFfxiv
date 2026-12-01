@@ -14,7 +14,18 @@ public sealed record MsqQuestEntry(
     string GenreName,
     int QuestChars,
     long CumulativeBeforeChars,
-    long ExpansionBeforeChars);
+    long ExpansionBeforeChars,
+    uint GenreId = 0,
+    string GenreEnglishName = "");
+
+/// <summary>Live MSQ story position resolved from FFXIV's <c>QuestManager</c>.</summary>
+public sealed record MsqLivePosition(
+    MsqQuestEntry Quest,
+    bool IsAccepted,
+    bool AllCompleted,
+    int CompletedQuests,
+    int TotalQuests,
+    long PositionChars);
 
 /// <summary>
 /// Searchable chronological index of FFXIV MSQ quests used to resolve a quest name (in Japanese or English)
@@ -32,6 +43,18 @@ public sealed class MsqQuestIndex
         foreach (var q in orderedQuests)
             grand += q.QuestChars;
         TotalMsqChars = grand;
+    }
+
+    public MsqQuestEntry? FindByRowId(uint rowId)
+    {
+        if (rowId == 0)
+            return null;
+        for (var i = 0; i < Quests.Count; i++)
+        {
+            if (Quests[i].RowId == rowId)
+                return Quests[i];
+        }
+        return null;
     }
 
     /// <summary>
@@ -98,6 +121,29 @@ public sealed class MsqQuestIndex
         4 => "6.x",
         5 => "7.x",
         _ => $"{expansionIndex + 2}.x",
+    };
+
+    /// <summary>
+    /// Human-readable patch range label for an FFXIV MSQ <c>JournalGenre</c> row (base X.0 vs post-patch arcs).
+    /// </summary>
+    public static string PatchLabelForGenre(uint genreId, uint expansionIndex, bool isFirstGenreInExpansion) => genreId switch
+    {
+        1 => "2.0",
+        2 => "2.1–2.55",
+        3 => "3.0",
+        4 => "3.1–3.3",
+        5 => "3.4–3.56",
+        6 => "4.0",
+        7 => "4.1–4.56",
+        8 => "5.0",
+        9 => "5.1–5.3",
+        10 => "5.4–5.55",
+        11 => "6.0",
+        12 => "6.1–6.55",
+        13 => "7.0",
+        14 => "7.1–7.3",
+        15 => "7.4–7.x",
+        _ => isFirstGenreInExpansion ? $"{expansionIndex + 2}.0" : $"{expansionIndex + 2}.x",
     };
 
     /// <summary>

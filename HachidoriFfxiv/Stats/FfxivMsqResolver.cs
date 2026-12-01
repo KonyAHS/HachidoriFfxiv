@@ -12,8 +12,8 @@ namespace HachidoriFfxiv.Stats;
 
 /// <summary>
 /// Builds a live <see cref="MsqQuestIndex"/> from the player's installed FFXIV Excel sheets
-/// (so future patches and expansions work automatically) and detects the character's current MSQ
-/// via <see cref="QuestManager"/>.
+/// (so current patches and future expansions work automatically) and detects the character's
+/// real MSQ position via <see cref="QuestManager"/>.
 /// </summary>
 public sealed class FfxivMsqResolver
 {
@@ -53,7 +53,7 @@ public sealed class FfxivMsqResolver
                 var built = BuildIndex();
                 index = built;
                 loadError = null;
-                DiagnosticLog.Milestone("stats", $"Indexed {built.Quests.Count} live FFXIV MSQ quests ({built.TotalMsqChars:N0} Japanese dialogue chars).");
+                DiagnosticLog.Milestone("stats", $"Indexed {built.Quests.Count} live FFXIV MSQ quests ({built.TotalMsqChars:N0} Japanese dialogue chars across {ExpansionEstimates.All.Count} expansions).");
             }
             catch (Exception ex)
             {
@@ -68,31 +68,44 @@ public sealed class FfxivMsqResolver
     }
 
     /// <summary>
-    /// Detects the logged-in character's current MSQ quest from <see cref="QuestManager"/>.
-    /// Must be called on the main game/UI thread.
+    /// Detects the logged-in character's exact MSQ position from <see cref="QuestManager"/>,
+    /// ignoring New Game+ replays of already-completed quests and distinguishing caught-up
+    /// completion from an active quest. Must be called on the main game/UI thread.
     /// </summary>
-    public unsafe (MsqQuestEntry? Quest, bool IsAccepted) DetectCurrentMsq()
+    public unsafe MsqLivePosition? DetectLivePosition()
     {
         var idx = index;
         if (idx is null || idx.Quests.Count == 0)
-            return (null, false);
+            return null;
+
+        if (DalamudServices.PlayerState is not { IsLoaded: true })
+            return null;
 
         var qm = QuestManager.Instance();
         if (qm == null)
-            return (null, false);
+            return null;
 
-        // 1. Prefer an actively accepted MSQ quest (pick the latest one in chronological order if multiple).
-        MsqQuestEntry? accepted = null;
+        // 1. Prefer an actively accepted, not-yet-completed MSQ quest (ignoring New Game+ replays).
+        var acceptedIdx = -1;
         for (var i = 0; i < idx.Quests.Count; i++)
         {
             var q = idx.Quests[i];
-            if (qm->IsQuestAccepted(q.RowId))
-                accepted = q;
+            if (qm->IsQuestAccepted(q.RowId) && !QuestManager.IsQuestComplete(q.RowId))
+                acceptedIdx = i;
         }
-        if (accepted is not null)
-            return (accepted, true);
+        if (acceptedIdx >= 0)
+        {
+            var accepted = idx.Quests[acceptedIdx];
+            return new MsqLivePosition(
+                Quest: accepted,
+                IsAccepted: true,
+                AllCompleted: false,
+                CompletedQuests: acceptedIdx,
+                TotalQuests: idx.Quests.Count,
+                PositionChars: accepted.CumulativeBeforeChars);
+        }
 
-        // 2. Otherwise find the highest completed MSQ quest and return the next uncompleted MSQ quest after it.
+        // 2. Otherwise find the highest completed MSQ quest and point to the next uncompleted quest.
         var lastCompletedIdx = -1;
         for (var i = 0; i < idx.Quests.Count; i++)
         {
@@ -101,13 +114,38 @@ public sealed class FfxivMsqResolver
         }
 
         if (lastCompletedIdx < 0)
-            return (null, false);
+            return null;
 
         if (lastCompletedIdx + 1 < idx.Quests.Count)
-            return (idx.Quests[lastCompletedIdx + 1], false);
+        {
+            var next = idx.Quests[lastCompletedIdx + 1];
+            return new MsqLivePosition(
+                Quest: next,
+                IsAccepted: false,
+                AllCompleted: false,
+                CompletedQuests: lastCompletedIdx + 1,
+                TotalQuests: idx.Quests.Count,
+                PositionChars: next.CumulativeBeforeChars);
+        }
 
         // Player has completed every MSQ quest currently in the game!
-        return (idx.Quests[lastCompletedIdx], false);
+        return new MsqLivePosition(
+            Quest: idx.Quests[lastCompletedIdx],
+            IsAccepted: false,
+            AllCompleted: true,
+            CompletedQuests: idx.Quests.Count,
+            TotalQuests: idx.Quests.Count,
+            PositionChars: idx.TotalMsqChars);
+    }
+
+    /// <summary>
+    /// Detects the logged-in character's current MSQ quest from <see cref="QuestManager"/>.
+    /// Must be called on the main game/UI thread.
+    /// </summary>
+    public unsafe (MsqQuestEntry? Quest, bool IsAccepted) DetectCurrentMsq()
+    {
+        var pos = DetectLivePosition();
+        return pos is null ? (null, false) : (pos.Quest, pos.IsAccepted);
     }
 
     private MsqQuestIndex BuildIndex()
@@ -117,10 +155,11 @@ public sealed class FfxivMsqResolver
         var exJa = dataManager.GetExcelSheet<ExVersion>(ClientLanguage.Japanese);
         var exEn = dataManager.GetExcelSheet<ExVersion>(ClientLanguage.English);
         var catEn = dataManager.GetExcelSheet<JournalCategory>(ClientLanguage.English);
+        var genEn = dataManager.GetExcelSheet<JournalGenre>(ClientLanguage.English);
         if (qJa is null)
             return new MsqQuestIndex([]);
 
-        var raw = new List<(uint RowId, uint Exp, uint GenreId, ushort SortKey, string GenreName, string Ja, string En, int Chars)>();
+        var raw = new List<(uint RowId, uint Exp, uint GenreId, ushort SortKey, string GenreJa, string GenreEn, string Ja, string En, int Chars, int Lines)>();
 
         foreach (var q in qJa)
         {
@@ -142,6 +181,7 @@ public sealed class FfxivMsqResolver
                 folder = (num / 100).ToString("D3");
 
             var jpChars = 0;
+            var jpLines = 0;
             try
             {
                 var sheet = dataManager.GetExcelSheet<RawRow>(ClientLanguage.Japanese, $"quest/{folder}/{id}");
@@ -158,7 +198,11 @@ public sealed class FfxivMsqResolver
                             || key.Contains("_SYSTEM_", StringComparison.Ordinal))
                             continue;
                         var (c, _, _) = NonTrivialWords.CountJapaneseChars(val);
-                        jpChars += c;
+                        if (c > 0)
+                        {
+                            jpChars += c;
+                            jpLines++;
+                        }
                     }
                 }
             }
@@ -169,9 +213,10 @@ public sealed class FfxivMsqResolver
 
             var jaName = q.Name.ExtractText();
             var enName = qEn?.GetRowOrDefault(q.RowId)?.Name.ExtractText() ?? string.Empty;
-            var genreName = genre?.Name.ExtractText() ?? string.Empty;
+            var genreJa = genre?.Name.ExtractText() ?? string.Empty;
+            var genreEn = genEn?.GetRowOrDefault(gid)?.Name.ExtractText() ?? string.Empty;
 
-            raw.Add((q.RowId, q.Expansion.RowId, gid, q.SortKey, genreName, jaName, enName, jpChars));
+            raw.Add((q.RowId, q.Expansion.RowId, gid, q.SortKey, genreJa, genreEn, jaName, enName, jpChars, jpLines));
         }
 
         // Order chronologically across all expansions and patch arcs.
@@ -189,10 +234,12 @@ public sealed class FfxivMsqResolver
         var entries = new List<MsqQuestEntry>(raw.Count);
         long cumulative = 0;
         var expCumulative = new Dictionary<uint, long>();
+        var expLines = new Dictionary<uint, int>();
 
         foreach (var item in raw)
         {
             expCumulative.TryGetValue(item.Exp, out var expBefore);
+            expLines.TryGetValue(item.Exp, out var linesBefore);
             var expId = MsqQuestIndex.ExpansionIdFromIndex(item.Exp);
             var shortCode = MsqQuestIndex.ExpansionShortCodeFromIndex(item.Exp);
 
@@ -202,42 +249,68 @@ public sealed class FfxivMsqResolver
                 ExpansionShortCode: shortCode,
                 JapaneseName: item.Ja,
                 EnglishName: item.En,
-                GenreName: item.GenreName,
+                GenreName: item.GenreJa,
                 QuestChars: item.Chars,
                 CumulativeBeforeChars: cumulative,
-                ExpansionBeforeChars: expBefore));
+                ExpansionBeforeChars: expBefore,
+                GenreId: item.GenreId,
+                GenreEnglishName: item.GenreEn));
 
             cumulative += item.Chars;
             expCumulative[item.Exp] = expBefore + item.Chars;
+            expLines[item.Exp] = linesBefore + item.Lines;
         }
 
         var built = new MsqQuestIndex(entries);
 
-        // Dynamically register any future expansions (8.0+ / ExVersion >= 6) from live Lumina sheets.
-        var extraExpansions = new List<FfxivExpansion>();
-        foreach (var expIndex in expCumulative.Keys.Where(k => k > 5).OrderBy(k => k))
+        // Build live expansion + patch-arc definitions from the installed game sheets for EVERY
+        // expansion (2.x–7.x and any future 8.0+ expansions) so patch quests are always accounted for.
+        var liveExpansions = new List<FfxivExpansion>();
+        foreach (var expGroup in raw.GroupBy(r => r.Exp).OrderBy(g => g.Key))
         {
+            var expIndex = expGroup.Key;
             var expId = MsqQuestIndex.ExpansionIdFromIndex(expIndex);
             var shortCode = MsqQuestIndex.ExpansionShortCodeFromIndex(expIndex);
             var enName = exEn?.GetRowOrDefault(expIndex)?.Name.ExtractText();
             var jaName = exJa?.GetRowOrDefault(expIndex)?.Name.ExtractText();
             var msqChars = Math.Max(1L, expCumulative[expIndex]);
-            var questCount = entries.Count(e => string.Equals(e.ExpansionId, expId, StringComparison.OrdinalIgnoreCase));
-            extraExpansions.Add(new FfxivExpansion(
+            var lines = Math.Max(1, expLines[expIndex]);
+
+            var arcs = new List<FfxivStoryArc>();
+            var firstGenre = true;
+            foreach (var genreGroup in expGroup.GroupBy(r => r.GenreId).OrderBy(g => g.Key))
+            {
+                var first = genreGroup.First();
+                var arcChars = genreGroup.Sum(r => (long)r.Chars);
+                var arcCount = genreGroup.Count();
+                var patchLabel = MsqQuestIndex.PatchLabelForGenre(genreGroup.Key, expIndex, firstGenre);
+                var arcEn = !string.IsNullOrWhiteSpace(first.GenreEn) ? first.GenreEn : (!string.IsNullOrWhiteSpace(first.GenreJa) ? first.GenreJa : patchLabel);
+                var arcJa = !string.IsNullOrWhiteSpace(first.GenreJa) ? first.GenreJa : arcEn;
+                arcs.Add(new FfxivStoryArc(
+                    GenreId: genreGroup.Key,
+                    PatchLabel: patchLabel,
+                    Name: arcEn,
+                    JapaneseName: arcJa,
+                    EstimatedMsqChars: arcChars,
+                    QuestCount: arcCount,
+                    IsPostPatch: !firstGenre));
+                firstGenre = false;
+            }
+
+            liveExpansions.Add(new FfxivExpansion(
                 Id: expId,
                 ShortCode: shortCode,
                 Name: !string.IsNullOrWhiteSpace(enName) ? enName : $"Expansion {shortCode}",
                 JapaneseName: !string.IsNullOrWhiteSpace(jaName) ? jaName : shortCode,
                 EstimatedMsqChars: msqChars,
                 EstimatedAllQuestsChars: msqChars * 3,
-                EstimatedMsqLines: Math.Max(1, questCount * 80),
-                AccentRgba: 0xFF7FD4E6));
+                EstimatedMsqLines: lines,
+                AccentRgba: 0xFF7FD4E6,
+                Arcs: arcs));
         }
-        if (extraExpansions.Count > 0)
-        {
-            ExpansionEstimates.RegisterExtraExpansions(extraExpansions);
-            DiagnosticLog.Write("stats", $"Registered {extraExpansions.Count} dynamic post-7.x expansion(s): {string.Join(", ", extraExpansions.Select(e => $"{e.ShortCode} {e.Name}"))}");
-        }
+
+        if (liveExpansions.Count > 0)
+            ExpansionEstimates.ApplyLiveExpansions(liveExpansions);
 
         return built;
     }

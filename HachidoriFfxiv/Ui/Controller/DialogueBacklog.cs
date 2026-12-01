@@ -223,6 +223,9 @@ public sealed class DialogueBacklog : IDisposable
             SetReplayNotice("No dialogue line captured yet", 2.0);
     }
 
+    /// <summary>Shows a brief foreground feedback pill (used for voice replay and outside-controller toggles).</summary>
+    public void ShowNotice(string text, double seconds = 1.8) => SetReplayNotice(text, seconds);
+
     /// <summary>Draws a subtle foreground feedback pill when replaying a line while the backlog drawer is closed.</summary>
     public void DrawReplayNoticeOverlay()
     {

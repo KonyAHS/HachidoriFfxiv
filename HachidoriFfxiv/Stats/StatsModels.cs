@@ -22,7 +22,9 @@ public sealed record GoalSettings(
     string CustomGoalLabel = "",
     string GoalExpansionId = ExpansionEstimates.AllMsqId,
     long ExpansionStartingChars = 0,
-    int DayStartHour = 0)
+    int DayStartHour = 0,
+    long? LiveMsqPositionChars = null,
+    int ExpansionCatalogVersion = 0)
 {
     public bool HasAnyDailyGoal => DailyCharGoal > 0 || DailyMinutesGoal > 0 || DailyCardsGoal > 0;
 }

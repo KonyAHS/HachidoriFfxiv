@@ -34,6 +34,7 @@ public sealed class GamepadNavigator : IDisposable
     private readonly HachidoriService service;
     private readonly TextCapture capture;
     private readonly DialogueBacklog backlog;
+    private readonly Action? toggleBlur;
 
     private const int VkShift = 0x10;
     private const int VkControl = 0x11;
@@ -42,8 +43,10 @@ public sealed class GamepadNavigator : IDisposable
     private GamepadButtons previous;
     private readonly ControllerTriggerState triggerState = new();
     private readonly ControllerTriggerState quickReplayTriggerState = new();
+    private readonly ControllerTriggerState blurToggleTriggerState = new();
     private bool toggleKeyWasDown;
     private bool replayKeyWasDown;
+    private bool blurToggleKeyWasDown;
     private readonly Dictionary<string, DateTime> repeats = new();
     private DateTime? noTextSince;
     private bool seenText;
@@ -69,7 +72,8 @@ public sealed class GamepadNavigator : IDisposable
         NativeTextHover nativeHover,
         HachidoriService service,
         TextCapture capture,
-        DialogueBacklog backlog)
+        DialogueBacklog backlog,
+        Action? toggleBlur = null)
     {
         this.config = config;
         this.popups = popups;
@@ -77,6 +81,7 @@ public sealed class GamepadNavigator : IDisposable
         this.service = service;
         this.capture = capture;
         this.backlog = backlog;
+        this.toggleBlur = toggleBlur;
         wordMode = config.ControllerStartInWordMode;
     }
 
@@ -90,6 +95,9 @@ public sealed class GamepadNavigator : IDisposable
 
     /// <summary>Prevents the just-recorded replay key press from triggering replay while still held.</summary>
     public void NotifyReplayKeyBound() => replayKeyWasDown = true;
+
+    /// <summary>Prevents the just-recorded blur toggle key press from triggering immediately while still held.</summary>
+    public void NotifyBlurToggleKeyBound() => blurToggleKeyWasDown = true;
 
     /// <summary>Repeats the cached voice line for the selected backlog entry, active live dialogue, or latest dialogue line.</summary>
     public void ReplayCurrentOrLatestLine()
@@ -174,6 +182,7 @@ public sealed class GamepadNavigator : IDisposable
         previous = ReadButtons();
         triggerState.RequireReleaseIfDown(IsTriggerDown(previous));
         quickReplayTriggerState.RequireReleaseIfDown(IsQuickReplayDown(previous));
+        blurToggleTriggerState.RequireReleaseIfDown(IsBlurToggleDown(previous));
         Notice = null;
         // Dalamud also hands the controller to ImGui navigation: no plugin window may hold
         // focus, or A would press its buttons.
@@ -203,6 +212,7 @@ public sealed class GamepadNavigator : IDisposable
         previous = currentButtons;
         triggerState.RequireReleaseIfDown(IsTriggerDown(currentButtons));
         quickReplayTriggerState.RequireReleaseIfDown(IsQuickReplayDown(currentButtons));
+        blurToggleTriggerState.RequireReleaseIfDown(IsBlurToggleDown(currentButtons));
     }
 
     private bool IsTriggerDown(GamepadButtons raw)
@@ -214,6 +224,12 @@ public sealed class GamepadNavigator : IDisposable
     private bool IsQuickReplayDown(GamepadButtons raw)
     {
         var button = config.ControllerQuickReplayButton;
+        return button != GamepadButtons.None && (raw & button) == button;
+    }
+
+    private bool IsBlurToggleDown(GamepadButtons raw)
+    {
+        var button = config.ControllerBlurToggleButton;
         return button != GamepadButtons.None && (raw & button) == button;
     }
 
@@ -236,10 +252,15 @@ public sealed class GamepadNavigator : IDisposable
     {
         if (PollReplayKey())
             ReplayCurrentOrLatestLine();
+        if (PollBlurToggleKey())
+            toggleBlur?.Invoke();
 
-        // Fast path when controller features are disabled and no quick-replay button is bound:
+        // Fast path when controller features are disabled and no outside-mode button is bound:
         // avoid polling all 15+ gamepad inputs every frame.
-        if (!Active && !config.ControllerEnabled && config.ControllerQuickReplayButton == GamepadButtons.None)
+        if (!Active
+            && !config.ControllerEnabled
+            && config.ControllerQuickReplayButton == GamepadButtons.None
+            && config.ControllerBlurToggleButton == GamepadButtons.None)
         {
             previous = GamepadButtons.None;
             if (backlog.Open)
@@ -258,6 +279,7 @@ public sealed class GamepadNavigator : IDisposable
         {
             Exit();
             PollOutsideQuickReplay(raw, now);
+            PollOutsideBlurToggle(raw, now);
             if (backlog.Open)
                 backlog.Draw(controllerActive: false);
             else
@@ -284,6 +306,7 @@ public sealed class GamepadNavigator : IDisposable
                 return;
             }
             PollOutsideQuickReplay(raw, now);
+            PollOutsideBlurToggle(raw, now);
             if (backlog.Open)
                 backlog.Draw(controllerActive: false);
             else
@@ -292,6 +315,7 @@ public sealed class GamepadNavigator : IDisposable
         }
 
         quickReplayTriggerState.RequireReleaseIfDown(IsQuickReplayDown(raw));
+        blurToggleTriggerState.RequireReleaseIfDown(IsBlurToggleDown(raw));
 
         if (triggerState.WaitingForRelease && triggerDown)
             pressed &= ~trigger;
@@ -834,6 +858,21 @@ public sealed class GamepadNavigator : IDisposable
             ReplayCurrentOrLatestLine();
     }
 
+    private void PollOutsideBlurToggle(GamepadButtons raw, DateTime now)
+    {
+        var allowed = ControllerBacklogState.ShouldFireGamepadBlurToggle(
+            config.ControllerBlurToggleButton != GamepadButtons.None,
+            config.ControllerBlurToggleCutsceneOnly,
+            IsCutsceneOrDialogueActive());
+        var fired = blurToggleTriggerState.Update(
+            allowed && IsBlurToggleDown(raw),
+            config.ControllerBlurToggleTriggerMode,
+            config.ControllerHoldSeconds,
+            now);
+        if (fired)
+            toggleBlur?.Invoke();
+    }
+
     private static bool IsDialogueAddon(string addon) =>
         addon is "Talk" or "TalkSubtitle" or "_BattleTalk";
 
@@ -1109,6 +1148,9 @@ public sealed class GamepadNavigator : IDisposable
 
     private bool PollReplayKey() =>
         PollKeybind(config.ReplayVoiceKey, config.ReplayVoiceKeyCtrl, config.ReplayVoiceKeyShift, config.ReplayVoiceKeyAlt, ref replayKeyWasDown);
+
+    private bool PollBlurToggleKey() =>
+        PollKeybind(config.ToggleBlurKey, config.ToggleBlurKeyCtrl, config.ToggleBlurKeyShift, config.ToggleBlurKeyAlt, ref blurToggleKeyWasDown);
 
     private bool PollKeybind(int vk, bool reqCtrl, bool reqShift, bool reqAlt, ref bool wasDown)
     {

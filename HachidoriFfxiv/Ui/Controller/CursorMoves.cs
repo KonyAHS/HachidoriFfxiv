@@ -127,6 +127,12 @@ public enum ControllerTriggerMode
     Press,
 }
 
+public enum VoicedBlurToggleAction
+{
+    ToggleSetting,
+    RevealCurrentLine,
+}
+
 /// <summary>
 /// Tracks controller-mode enter/exit trigger timing (hold or instant press) so the same
 /// button or combo reliably toggles the mode without bouncing while still held.
@@ -427,6 +433,10 @@ public sealed class ControllerBacklogState
     /// <summary>True when the outside-controller-mode gamepad quick-replay bind is allowed to fire.</summary>
     public static bool ShouldFireGamepadQuickReplay(bool hasBinding, bool cutsceneOnly, bool inCutsceneOrDialogue, bool backlogOpen) =>
         hasBinding && (!cutsceneOnly || inCutsceneOrDialogue || backlogOpen);
+
+    /// <summary>True when the outside-controller-mode gamepad blur-toggle bind is allowed to fire.</summary>
+    public static bool ShouldFireGamepadBlurToggle(bool hasBinding, bool cutsceneOnly, bool inCutsceneOrDialogue) =>
+        hasBinding && (!cutsceneOnly || inCutsceneOrDialogue);
 
     /// <summary>Opens the backlog at an offset back from the newest line (0 = latest, 1 = previous), or at an explicit line id.</summary>
     public bool OpenAt(

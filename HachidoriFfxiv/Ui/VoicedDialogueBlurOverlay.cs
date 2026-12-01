@@ -42,6 +42,8 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
     private readonly HashSet<string> blurredAddons = new(StringComparer.Ordinal);
     private readonly HashSet<long> blurredLineIds = new();
     private readonly Dictionary<string, HoverState> hoverStates = new(StringComparer.Ordinal);
+    private long manualRevealedLineId;
+    private long activeDialogueLineId;
 
     public VoicedDialogueBlurOverlay(Configuration config, MediaMiner media, PopupManager popups)
     {
@@ -56,6 +58,40 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
 
     /// <summary>True if <paramref name="line"/> is currently blurred (used to keep ReaderWindow in sync).</summary>
     public bool IsLineBlurred(GameLine line) => blurredLineIds.Contains(line.Id);
+
+    /// <summary>
+    /// Handles the outside-controller-mode blur button or keybind: either toggles global voiced
+    /// dialogue blur on/off, or reveals/re-blurs only the currently visible voiced dialogue line.
+    /// Returns a short user-facing status label for the foreground feedback pill.
+    /// </summary>
+    public string ToggleFromController()
+    {
+        if (config.ControllerBlurToggleAction == VoicedBlurToggleAction.RevealCurrentLine
+            && config.BlurVoicedDialogue)
+        {
+            var currentId = activeDialogueLineId;
+            if (currentId <= 0)
+                currentId = media.Timeline.CurrentOpenSpan(LineSource.Talk)?.Line.Id
+                            ?? media.Timeline.CurrentOpenSpan(LineSource.BattleTalk)?.Line.Id
+                            ?? 0;
+            if (currentId <= 0)
+                return "No voiced dialogue to reveal";
+
+            if (manualRevealedLineId == currentId)
+            {
+                manualRevealedLineId = 0;
+                return "Dialogue blurred";
+            }
+
+            manualRevealedLineId = currentId;
+            return "Dialogue revealed";
+        }
+
+        config.BlurVoicedDialogue = !config.BlurVoicedDialogue;
+        manualRevealedLineId = 0;
+        config.Save();
+        return config.BlurVoicedDialogue ? "Voiced blur: ON" : "Voiced blur: OFF";
+    }
 
     private void OnFrameworkUpdate(IFramework framework)
     {
@@ -90,7 +126,12 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
 
         var snapshot = targets;
         if (snapshot.Length == 0)
+        {
+            activeDialogueLineId = 0;
             return;
+        }
+
+        activeDialogueLineId = 0;
 
         var vp = ImGui.GetMainViewport();
         if (vp.Size.X <= 1f || vp.Size.Y <= 1f)
@@ -135,8 +176,13 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
                     Stopwatch.Frequency,
                     config.VoicedBlurExcludedSpeakers))
             {
+                if (activeDialogueLineId == 0 || target.Source == LineSource.Talk)
+                    activeDialogueLineId = span.Line.Id;
+                if (manualRevealedLineId > 0 && manualRevealedLineId != span.Line.Id && target.Source == LineSource.Talk)
+                    manualRevealedLineId = 0;
+
                 var state = GetOrCreateHoverState(target.Addon, span.Line.Id);
-                var revealed = controllerActive;
+                var revealed = controllerActive || manualRevealedLineId == span.Line.Id;
 
                 if (!revealed && config.VoicedBlurRevealOnHover)
                 {

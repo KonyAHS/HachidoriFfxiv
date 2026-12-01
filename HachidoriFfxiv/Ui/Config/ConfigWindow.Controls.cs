@@ -804,6 +804,46 @@ public sealed partial class ConfigWindow
         HelpMarker("Press repeats immediately on tap (best for R3/L3 in cutscenes or combos). Hold avoids conflicting with single-press game actions.");
     }
 
+    private void DrawControllerBlurToggleButtonControl()
+    {
+        var ps = config.ControllerPlayStationLabels;
+        var index = Math.Max(0, Array.IndexOf(QuickReplayChoices, config.ControllerBlurToggleButton));
+        var labels = QuickReplayChoices.Select(b => FormatGamepadComboChoice(b, ps, "Off")).ToArray();
+        if (ImGui.Combo("Blur toggle button", ref index, labels, labels.Length))
+        {
+            config.ControllerBlurToggleButton = QuickReplayChoices[index];
+            config.Save();
+        }
+        HelpMarker("Controller button or combo to toggle voiced dialogue blur without entering controller reading mode. Works even when controller reading mode is disabled.");
+    }
+
+    private void DrawControllerBlurToggleTriggerModeControl()
+    {
+        // Enum order: ControllerTriggerMode.Hold == 0, ControllerTriggerMode.Press == 1.
+        var modes = new[] { "Hold to toggle", "Press to toggle" };
+        var mode = (int)config.ControllerBlurToggleTriggerMode;
+        if (ImGui.Combo("Blur trigger style", ref mode, modes, modes.Length))
+        {
+            config.ControllerBlurToggleTriggerMode = (ControllerTriggerMode)mode;
+            config.Save();
+        }
+        HelpMarker("Press toggles immediately on tap; Hold avoids conflicting with single-press game actions.");
+    }
+
+    private void DrawControllerBlurToggleActionControl()
+    {
+        var actions = new[] { "Toggle blur on / off", "Reveal current line (re-blurs next line)" };
+        var action = (int)config.ControllerBlurToggleAction;
+        if (action < 0 || action >= actions.Length)
+            action = 0;
+        if (ImGui.Combo("Blur button action", ref action, actions, actions.Length))
+        {
+            config.ControllerBlurToggleAction = (VoicedBlurToggleAction)action;
+            config.Save();
+        }
+        HelpMarker("Toggle blur on/off flips voiced dialogue blur globally (same as /hachidori blur). Reveal current line peeks at the current line and automatically blurs the next voiced line.");
+    }
+
     private void DrawControllerReplayVoiceButtonControl()
     {
         var ps = config.ControllerPlayStationLabels;
@@ -889,6 +929,25 @@ public sealed partial class ConfigWindow
                 config.Save();
             },
             "Optional single-press keyboard, mouse, or controller back-paddle keybind (e.g. F13–F24, Mouse 4/5, Alt+R) to repeat the current or selected line's cached voice without opening controller mode.");
+
+    private void DrawToggleBlurKeyControl() =>
+        DrawKeybindControl(
+            KeybindRecordTarget.ToggleBlur,
+            "Toggle blur keybind",
+            "toggle-blur-key",
+            config.ToggleBlurKey,
+            config.ToggleBlurKeyCtrl,
+            config.ToggleBlurKeyShift,
+            config.ToggleBlurKeyAlt,
+            () =>
+            {
+                config.ToggleBlurKey = 0;
+                config.ToggleBlurKeyCtrl = false;
+                config.ToggleBlurKeyShift = false;
+                config.ToggleBlurKeyAlt = false;
+                config.Save();
+            },
+            "Optional single-press keyboard, mouse, or controller back-paddle keybind (e.g. F13–F24, Mouse 4/5, Alt+B) to toggle voiced dialogue blur without opening controller mode.");
 
     private void DrawKeybindControl(
         KeybindRecordTarget target,
@@ -988,6 +1047,15 @@ public sealed partial class ConfigWindow
                 config.ReplayVoiceKeyAlt = alt;
                 config.Save();
                 gamepad?.NotifyReplayKeyBound();
+            }
+            else if (target == KeybindRecordTarget.ToggleBlur)
+            {
+                config.ToggleBlurKey = vk;
+                config.ToggleBlurKeyCtrl = ctrl;
+                config.ToggleBlurKeyShift = shift;
+                config.ToggleBlurKeyAlt = alt;
+                config.Save();
+                gamepad?.NotifyBlurToggleKeyBound();
             }
             return;
         }

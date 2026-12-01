@@ -329,6 +329,62 @@ internal static class StatsChecks
               && journey.EstimatedDaysAtGoal is > 17 and < 18,
             "FFXIV expansion estimates track cumulative MSQ progress, starting offsets, and goal ETAs");
 
+        // Live MSQ tracking + post-expansion patch arcs: side-quest/raid reading never spills into the next expansion.
+        check(ExpansionEstimates.All.All(e => e.EffectiveArcs.Count >= 2
+                  && e.BaseMsqChars > 0
+                  && e.PatchMsqChars > 0
+                  && e.BaseMsqChars + e.PatchMsqChars == e.EstimatedMsqChars),
+            "every baseline FFXIV expansion splits into base (X.0) and post-patch (X.1-X.5x) story arcs summing to its MSQ total");
+
+        var hwPatchMid = ExpansionEstimates.CumulativeBefore("hw") + 96_000 + 22_000; // halfway through 3.1-3.3 Dragonsong War
+        var liveJourney = ExpansionEstimates.Compute(
+            lifetimeJapaneseChars: 900_000, // huge side-quest / raid / chat reading that would otherwise spill into ShB
+            focusExpansionId: ExpansionEstimates.CurrentExpansionId,
+            startingOffsetChars: 400_000,
+            charsPerHour: 10_000,
+            dailyCharGoal: 5_000,
+            liveMsqPositionChars: hwPatchMid);
+        var hwItem = liveJourney.Expansions.First(x => x.Expansion.Id == "hw");
+        var sbItem = liveJourney.Expansions.First(x => x.Expansion.Id == "sb");
+        check(liveJourney.UsesLiveMsqPosition
+              && liveJourney.FocusExpansion?.Id == "hw"
+              && liveJourney.ActiveArc is { Arc.PatchLabel: "3.1–3.3", Active: true }
+              && hwItem.EffectiveArcs[0].Completed
+              && Math.Abs(hwItem.EffectiveArcs[1].PercentComplete - 50.0) < 0.1
+              && hwItem.EffectiveArcs[2].EarnedChars == 0
+              && sbItem.EarnedChars == 0 && !sbItem.Active,
+            "live MSQ tracking follows exact base/patch arc position and prevents side-quest/chat spillover into the next expansion");
+
+        check(MsqQuestIndex.PatchLabelForGenre(3, 1, isFirstGenreInExpansion: true) == "3.0"
+              && MsqQuestIndex.PatchLabelForGenre(4, 1, isFirstGenreInExpansion: false) == "3.1–3.3"
+              && MsqQuestIndex.PatchLabelForGenre(15, 5, isFirstGenreInExpansion: false) == "7.4–7.x"
+              && MsqQuestIndex.PatchLabelForGenre(90, 6, isFirstGenreInExpansion: true) == "8.0"
+              && MsqQuestIndex.PatchLabelForGenre(91, 6, isFirstGenreInExpansion: false) == "8.x",
+            "MSQ patch label resolver labels 2.0-7.x arcs and future 8.0+ expansions cleanly");
+
+        // Live Lumina expansion & patch total updates (e.g. when a new 7.5 patch adds quests to Dawntrail).
+        var versionBeforeLive = ExpansionEstimates.Version;
+        try
+        {
+            ExpansionEstimates.ApplyLiveExpansions([
+                new FfxivExpansion("dt", "7.x", "Dawntrail", "黄金のレガシー", 390_000, 1_170_000, 11_500, 0xFF68D698,
+                [
+                    new(13, "7.0", "Dawntrail", "黄金のレガシー", 242_000, 100, IsPostPatch: false),
+                    new(14, "7.1–7.3", "The New Dawn", "黄金のレガシー 完結編", 78_000, 25, IsPostPatch: true),
+                    new(15, "7.4–7.x", "Winter's Prelude", "ウィンタラーの策動編", 70_000, 32, IsPostPatch: true),
+                ]),
+            ]);
+            var updatedDt = ExpansionEstimates.FindById("dt");
+            check(ExpansionEstimates.Version > versionBeforeLive
+                  && updatedDt is { EstimatedMsqChars: 390_000, PatchMsqChars: 148_000 }
+                  && updatedDt.EffectiveArcs.Count == 3,
+                "ExpansionEstimates.ApplyLiveExpansions updates live patch totals and bumps catalog version");
+        }
+        finally
+        {
+            ExpansionEstimates.ApplyLiveExpansions([]);
+        }
+
         // MSQ quest name -> cumulative offset lookup (JP & EN, exact/partial, without double-counting tracked chars)
         var msqIndex = new MsqQuestIndex(
         [
@@ -537,6 +593,13 @@ internal static class StatsChecks
             Set("ControllerTriggerMode", Enum.Parse(triggerModeType, "Press"));
             Set("ControllerToggleKey", 0x7C);
             Set("ControllerToggleKeyCtrl", true);
+            Set("ControllerBlurToggleButton", Enum.Parse(gamepadButtonsType, "L3"));
+            Set("ControllerBlurToggleTriggerMode", Enum.Parse(triggerModeType, "Hold"));
+            var blurActionType = cfgType.GetProperty("ControllerBlurToggleAction")!.PropertyType;
+            Set("ControllerBlurToggleAction", Enum.Parse(blurActionType, "RevealCurrentLine"));
+            Set("ControllerBlurToggleCutsceneOnly", true);
+            Set("ToggleBlurKey", 0x7D);
+            Set("ToggleBlurKeyAlt", true);
             Set("ReaderFontSize", 40f);
             Set("CaptureChat", false);
             Set("PublishPort", 9001);
@@ -563,6 +626,11 @@ internal static class StatsChecks
                   && Get<object>("ControllerScanButton").ToString() == "South"
                   && Get<object>("ControllerTriggerMode").ToString() == "Hold"
                   && Get<int>("ControllerToggleKey") == 0 && !Get<bool>("ControllerToggleKeyCtrl")
+                  && Get<object>("ControllerBlurToggleButton").ToString() == "None"
+                  && Get<object>("ControllerBlurToggleTriggerMode").ToString() == "Press"
+                  && Get<object>("ControllerBlurToggleAction").ToString() == "ToggleSetting"
+                  && !Get<bool>("ControllerBlurToggleCutsceneOnly")
+                  && Get<int>("ToggleBlurKey") == 0 && !Get<bool>("ToggleBlurKeyAlt")
                   && Get<float>("ReaderFontSize") == 26f
                   && Get<bool>("CaptureChat") && Get<int>("PublishPort") == 6677 && Get<int>("RelayPort") == 8771,
                 "all remaining per-tab ResetDefaults restore exact Configuration defaults");

@@ -82,8 +82,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
         GamepadButtons.L1 | GamepadButtons.R1,
         GamepadButtons.L2 | GamepadButtons.R2,
         GamepadButtons.L3 | GamepadButtons.R3,
+        GamepadButtons.L1 | GamepadButtons.L3,
+        GamepadButtons.R1 | GamepadButtons.L3,
         GamepadButtons.L1 | GamepadButtons.R3,
         GamepadButtons.R1 | GamepadButtons.R3,
+        GamepadButtons.Select | GamepadButtons.L3,
         GamepadButtons.Select | GamepadButtons.R3,
         GamepadButtons.Select | GamepadButtons.DpadDown,
     ];
@@ -93,6 +96,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         None,
         ControllerToggle,
         ReplayVoice,
+        ToggleBlur,
     }
 
     private static readonly GamepadButtons[] BindChoices =
@@ -649,6 +653,10 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Add("Controller", "Voice Repeat", "Cutscene repeat button", "replay repeat voice cutscene gamepad r3 l3", false, DrawControllerQuickReplayButtonControl);
         Add("Controller", "Voice Repeat", "Repeat trigger style", "hold press repeat voice", false, DrawControllerQuickReplayTriggerModeControl);
         Add("Controller", "Voice Repeat", "Repeat line keybind", "keyboard hotkey repeat replay voice", true, DrawReplayVoiceKeyControl);
+        Add("Controller", "Voiced Blur", "Blur toggle button", "blur voiced toggle reveal peek cutscene gamepad controller l3 r3", false, DrawControllerBlurToggleButtonControl);
+        Add("Controller", "Voiced Blur", "Blur trigger style", "hold press blur toggle controller", false, DrawControllerBlurToggleTriggerModeControl);
+        Add("Controller", "Voiced Blur", "Blur button action", "blur toggle reveal current line peek controller", false, DrawControllerBlurToggleActionControl);
+        Add("Controller", "Voiced Blur", "Toggle blur keybind", "keyboard hotkey blur voiced paddle", true, DrawToggleBlurKeyControl);
         Add("Controller", "Behavior", "Auto-scan under cursor", "auto scan manual button lookup", false,
             () => Checkbox("Auto-scan under cursor", () => config.ControllerAutoScan, v => config.ControllerAutoScan = v));
         Add("Controller", "Behavior", "PlayStation labels", "cross circle square triangle xbox", false,

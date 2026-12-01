@@ -24,7 +24,7 @@ namespace HachidoriFfxiv.Ui;
 /// (exSTATic, GameSentenceMiner, Rubi, Tidepool, Kechimochi, SubMiner), chattiest NPCs,
 /// live dialogue feed, most parsed non-trivial words, kanji explorer, and Anki cards.
 /// </summary>
-public sealed class StatsWindow : Window
+public sealed partial class StatsWindow : Window
 {
     // Palette: blue for reading data, lavender for level and people, gold for streaks and
     // achievements, green for goals met, red for errors. Everything else uses the theme.
@@ -85,9 +85,12 @@ public sealed class StatsWindow : Window
 
     // MSQ quest offset lookup & live detection state
     private string msqSearchQuery = string.Empty;
-    private MsqQuestEntry? detectedMsq;
-    private bool detectedMsqAccepted;
+    private MsqLivePosition? liveMsqPosition;
+    private bool msqIndexSeen;
     private DateTime lastMsqDetectUtc = DateTime.MinValue;
+    private readonly HashSet<string> expandedPatchExpansions = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> collapsedPatchExpansions = new(StringComparer.OrdinalIgnoreCase);
+    private bool showAllPatches;
 
     // Ecosystem import / GSM sync UI state
     private string importPath = string.Empty;
@@ -122,6 +125,8 @@ public sealed class StatsWindow : Window
     public override void OnOpen()
     {
         ankiFeed.RefreshIfStale(TimeSpan.FromMinutes(2));
+        msqResolver.EnsureLoaded();
+        lastMsqDetectUtc = DateTime.MinValue;
     }
 
     public override void Draw()
@@ -129,6 +134,7 @@ public sealed class StatsWindow : Window
         while (uiActions.TryDequeue(out var uiAction))
             uiAction();
 
+        RefreshLiveMsqPosition(force: false);
         var snap = GetCurrentSnapshot();
         var scale = ImGuiHelpers.GlobalScale;
 
@@ -214,7 +220,9 @@ public sealed class StatsWindow : Window
         CustomGoalLabel: config.CustomGoalLabel ?? string.Empty,
         GoalExpansionId: string.IsNullOrWhiteSpace(config.GoalExpansionId) ? ExpansionEstimates.AllMsqId : config.GoalExpansionId,
         ExpansionStartingChars: Math.Max(0, config.ExpansionStartingChars),
-        DayStartHour: Math.Clamp(config.StatsDayStartHour, 0, 12));
+        DayStartHour: Math.Clamp(config.StatsDayStartHour, 0, 12),
+        LiveMsqPositionChars: EffectiveLiveMsqPositionChars(),
+        ExpansionCatalogVersion: ExpansionEstimates.Version);
 
     private StatsSnapshot GetCurrentSnapshot()
     {
@@ -397,44 +405,6 @@ public sealed class StatsWindow : Window
             ImGui.TextDisabled(label);
             Bar(ratio, new Vector2(-1, 0), value, met ? Good : Accent);
         }
-    }
-
-    private static void DrawExpansionJourneyStrip(ExpansionJourneySummary journey, float width, float scale)
-    {
-        var lastExpName = journey.Expansions.Count > 0 ? journey.Expansions[^1].Expansion.Name : "Dawntrail";
-        ImGui.TextUnformatted(journey.FocusExpansion is { } f ? $"{f.Name} MSQ" : $"Full MSQ (ARR to {lastExpName})");
-
-        var pos = ImGui.GetCursorScreenPos();
-        var draw = ImGui.GetWindowDrawList();
-        var barH = 10 * scale;
-        draw.AddRectFilled(pos, pos + new Vector2(width, barH), ImGui.GetColorU32(ImGuiCol.FrameBg));
-
-        // One segment per expansion, sized by its share of the MSQ.
-        var fillCol = ImGui.ColorConvertFloat4ToU32(Accent);
-        var sepCol = ImGui.GetColorU32(ImGuiCol.WindowBg);
-        var x = pos.X;
-        for (var i = 0; i < journey.Expansions.Count; i++)
-        {
-            var item = journey.Expansions[i];
-            var segW = width * item.Expansion.EstimatedMsqChars / Math.Max(1, journey.TotalMsqChars);
-            var fillW = segW * (float)(item.PercentComplete / 100.0);
-            if (fillW > 1f)
-                draw.AddRectFilled(new Vector2(x, pos.Y), new Vector2(x + fillW, pos.Y + barH), fillCol);
-            if (i > 0)
-                draw.AddLine(new Vector2(x, pos.Y), new Vector2(x, pos.Y + barH), sepCol, 2f);
-            x += segW;
-        }
-        ImGui.Dummy(new Vector2(width, barH + 2 * scale));
-
-        var etaParts = new List<string>
-        {
-            $"{journey.FocusCurrentChars:N0} of about {journey.FocusTargetChars:N0} chars ({journey.FocusPercent:0.0}%)",
-        };
-        if (journey.EstimatedHoursRemaining is { } hrs)
-            etaParts.Add($"about {hrs:0.0} h left at your pace");
-        if (journey.EstimatedDaysAtGoal is { } days)
-            etaParts.Add($"{Math.Ceiling(days):0} days at your daily goal");
-        ImGui.TextDisabled(string.Join("  ·  ", etaParts));
     }
 
     private static void DrawDailyBarChart(IReadOnlyList<DayPoint> series, float width, float height, int goalChars, float scale)
@@ -671,373 +641,6 @@ public sealed class StatsWindow : Window
             Tooltip("Look up");
         ImGui.SameLine();
         ImGui.TextDisabled(detail);
-    }
-
-    // -------------------------------------------------------------- Goals
-
-    private void DrawGoalsAndExpansionsTab(StatsSnapshot snap, float scale)
-    {
-        var changed = false;
-
-        SectionTitle("Daily goals");
-        ImGui.TextDisabled("Set a goal to 0 to turn it off.");
-
-        using (var table = ImRaii.Table("##daily-goals", 3, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.RowBg))
-        {
-            if (table.Success)
-            {
-                ImGui.TableSetupColumn("Goal", ImGuiTableColumnFlags.WidthFixed, 110 * scale);
-                ImGui.TableSetupColumn("Target", ImGuiTableColumnFlags.WidthFixed, 200 * scale);
-                ImGui.TableSetupColumn("Today", ImGuiTableColumnFlags.WidthStretch);
-
-                changed |= DrawGoalRow("Characters", config.DailyCharGoal, ReadingTimeRule.CharGoalSteps,
-                    val => config.DailyCharGoal = Math.Clamp(val, 0, 500_000),
-                    snap.Goals?.TodayChars ?? 0, snap.Goals?.CharGoalDaysMet ?? 0, snap.Goals?.PeriodDayCount ?? 1, "chars", scale);
-                changed |= DrawGoalRow("Reading time", config.DailyMinutesGoal, ReadingTimeRule.MinuteGoalSteps,
-                    val => config.DailyMinutesGoal = Math.Clamp(val, 0, 1440),
-                    (int)Math.Round((snap.Goals?.TodayActiveSeconds ?? 0) / 60.0), snap.Goals?.TimeGoalDaysMet ?? 0, snap.Goals?.PeriodDayCount ?? 1, "min", scale);
-                changed |= DrawGoalRow("Anki cards", config.DailyCardsGoal, ReadingTimeRule.CardGoalSteps,
-                    val => config.DailyCardsGoal = Math.Clamp(val, 0, 500),
-                    snap.Goals?.TodayCardsMined ?? 0, snap.Goals?.CardGoalDaysMet ?? 0, snap.Goals?.PeriodDayCount ?? 1, "cards", scale);
-            }
-        }
-
-        if (snap.Goals is { Settings.HasAnyDailyGoal: true } gp)
-        {
-            ImGui.TextDisabled($"Goal streak {gp.CurrentGoalStreak} days (best {gp.BestGoalStreak}) · all goals met on {gp.AllGoalsDaysMet} of {gp.PeriodDayCount} days");
-        }
-
-        if (ImGui.TreeNode("Time tracking options##goal-options"))
-        {
-            var useAdaptive = config.StatsUseRubiAdaptiveTime;
-            if (ImGui.Checkbox("Adaptive reading time (Rubi rule)", ref useAdaptive))
-            {
-                config.StatsUseRubiAdaptiveTime = useAdaptive;
-                changed = true;
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Times each line from your own pace (75th percentile, 2.5× cap, 2 s–5 min), so idle time and skipped cutscenes don't count. Same rule as Rubi and LearnFromGames.");
-
-            var nightOwlDay = config.StatsDayStartHour == 4;
-            if (ImGui.Checkbox("Day starts at 04:00", ref nightOwlDay))
-            {
-                config.StatsDayStartHour = nightOwlDay ? 4 : 0;
-                changed = true;
-            }
-            if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Reading after midnight counts toward the previous day's goals.");
-            ImGui.TreePop();
-        }
-
-        SectionTitle("Milestone");
-
-        var label = config.CustomGoalLabel ?? string.Empty;
-        ImGui.SetNextItemWidth(220 * scale);
-        if (ImGui.InputTextWithHint("##custom-goal-label", "Name (e.g. Clear Heavensward)", ref label, 64))
-        {
-            config.CustomGoalLabel = label;
-            changed = true;
-        }
-        ImGui.SameLine(0, 8 * scale);
-        var customTarget = (int)Math.Clamp(config.CustomCharGoal, 0, int.MaxValue);
-        ImGui.SetNextItemWidth(150 * scale);
-        if (ImGui.InputInt("chars##custom-goal-target", ref customTarget, 10_000, 50_000))
-        {
-            config.CustomCharGoal = Math.Max(0, customTarget);
-            changed = true;
-        }
-        ImGui.SameLine(0, 8 * scale);
-        foreach (var (presetLabel, presetVal) in new[] { ("Off", 0L), ("100k", 100_000L), ("250k", 250_000L), ("500k", 500_000L), ("1M", 1_000_000L) })
-        {
-            if (ImGui.SmallButton($"{presetLabel}##cg-{presetVal}"))
-            {
-                config.CustomCharGoal = presetVal;
-                changed = true;
-            }
-            ImGui.SameLine(0, 4 * scale);
-        }
-        ImGui.NewLine();
-
-        if (config.CustomCharGoal > 0)
-        {
-            var cur = snap.AllTimeJapaneseChars;
-            var pct = Math.Clamp((float)cur / config.CustomCharGoal, 0f, 1f);
-            var rem = Math.Max(0L, config.CustomCharGoal - cur);
-            var title = string.IsNullOrWhiteSpace(config.CustomGoalLabel) ? "Milestone" : config.CustomGoalLabel.Trim();
-            var eta = new List<string>();
-            if (rem == 0)
-            {
-                eta.Add("complete");
-            }
-            else
-            {
-                eta.Add($"{rem:N0} left");
-                if (snap.CharsPerHour >= 100)
-                    eta.Add($"about {rem / snap.CharsPerHour:0.0} h at your pace");
-                if (config.DailyCharGoal > 0)
-                    eta.Add($"{Math.Ceiling((double)rem / config.DailyCharGoal):0} days at your daily goal");
-            }
-            ImGui.TextUnformatted($"{title}: {cur:N0} / {config.CustomCharGoal:N0}");
-            ImGui.SameLine();
-            ImGui.TextDisabled(string.Join(" · ", eta));
-            Bar(pct, new Vector2(-1, 0), $"{pct * 100f:0.0}%", rem == 0 ? Good : Gold);
-        }
-
-        SectionTitle("MSQ progress");
-        ImGui.TextDisabled("Estimated from the Japanese MSQ scripts. Side quests, raids and chat come on top.");
-        ImGui.Spacing();
-
-        // MSQ quest name -> automatic offset (from installed game data + QuestManager)
-        msqResolver.EnsureLoaded();
-        var msqIndex = msqResolver.Index;
-        if (msqIndex is not null && (DateTime.UtcNow - lastMsqDetectUtc).TotalSeconds > 5.0)
-        {
-            (detectedMsq, detectedMsqAccepted) = msqResolver.DetectCurrentMsq();
-            lastMsqDetectUtc = DateTime.UtcNow;
-        }
-
-        if (msqResolver.IsLoading)
-            ImGui.TextDisabled("Indexing MSQ quests…");
-
-        // A small form: detected quest, quest search, and which expansion to track. One font throughout.
-        using (var form = ImRaii.Table("##msq-form", 2, ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.RowBg))
-        {
-            if (form.Success)
-            {
-                ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, 100 * scale);
-                ImGui.TableSetupColumn("value", ImGuiTableColumnFlags.WidthStretch);
-
-                if (!msqResolver.IsLoading && msqIndex is { Quests.Count: > 0 })
-                {
-                    if (detectedMsq is { } liveQ)
-                    {
-                        FormLabel(detectedMsqAccepted ? "Current MSQ" : "Next MSQ");
-                        ImGui.TextColored(Gold, $"[{liveQ.ExpansionShortCode}]");
-                        ImGui.SameLine();
-                        ImGui.TextUnformatted(liveQ.JapaneseName);
-                        if (!string.IsNullOrEmpty(liveQ.EnglishName) && liveQ.EnglishName != liveQ.JapaneseName)
-                        {
-                            ImGui.SameLine();
-                            ImGui.TextDisabled(liveQ.EnglishName);
-                        }
-                        ImGui.SameLine(0, 10 * scale);
-                        if (ImGui.SmallButton("Use this quest"))
-                        {
-                            ApplyMsqQuestOffset(liveQ, snap.AllTimeJapaneseChars);
-                            changed = true;
-                        }
-                        Tooltip($"Counts the roughly {liveQ.CumulativeBeforeChars:N0} MSQ characters before this quest as already read.");
-                    }
-
-                    FormLabel("Find quest");
-                    var setW = ImGui.CalcTextSize("Set").X + ImGui.GetStyle().FramePadding.X * 2;
-                    ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - setW - 6 * scale);
-                    var submitted = ImGui.InputTextWithHint("##msq-quest-name", "Japanese or English quest name", ref msqSearchQuery, 128, ImGuiInputTextFlags.EnterReturnsTrue);
-                    ImGui.SameLine(0, 6 * scale);
-                    if (ImGui.Button("Set") || submitted)
-                    {
-                        var best = msqIndex.FindBest(msqSearchQuery);
-                        if (best is not null)
-                        {
-                            ApplyMsqQuestOffset(best, snap.AllTimeJapaneseChars);
-                            changed = true;
-                        }
-                        else
-                        {
-                            SetStatus($"No MSQ quest matched \"{msqSearchQuery.Trim()}\".", isError: true);
-                        }
-                    }
-
-                    // Live suggestions while typing (once the query differs from the applied quest).
-                    var trimmedQuery = msqSearchQuery.Trim();
-                    if (trimmedQuery.Length >= 2 && !string.Equals(trimmedQuery, config.GoalMsqQuestName, StringComparison.Ordinal))
-                    {
-                        var matches = msqIndex.Search(trimmedQuery, maxResults: 6);
-                        for (var i = 0; i < matches.Count; i++)
-                        {
-                            var q = matches[i];
-                            using var id = ImRaii.PushId(i);
-                            var rowLabel = string.IsNullOrEmpty(q.EnglishName) || q.EnglishName == q.JapaneseName
-                                ? $"[{q.ExpansionShortCode}] {q.JapaneseName}"
-                                : $"[{q.ExpansionShortCode}] {q.JapaneseName} / {q.EnglishName}";
-                            if (ImGui.Selectable(rowLabel))
-                            {
-                                ApplyMsqQuestOffset(q, snap.AllTimeJapaneseChars);
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-
-                var focusId = string.IsNullOrWhiteSpace(config.GoalExpansionId) ? ExpansionEstimates.AllMsqId : config.GoalExpansionId;
-                var focusDisplay = focusId == ExpansionEstimates.AllMsqId
-                    ? "Full MSQ"
-                    : ExpansionEstimates.FindById(focusId) is { } fe
-                        ? fe.Name
-                        : "Full MSQ";
-                FormLabel("Track");
-                ImGui.SetNextItemWidth(Math.Min(260 * scale, ImGui.GetContentRegionAvail().X));
-                using var combo = ImRaii.Combo("##exp-focus", focusDisplay);
-                if (combo.Success)
-                {
-                    if (ImGui.Selectable($"Full MSQ ({ExpansionEstimates.TotalMsqChars:N0} chars)", focusId == ExpansionEstimates.AllMsqId))
-                    {
-                        config.GoalExpansionId = ExpansionEstimates.AllMsqId;
-                        changed = true;
-                    }
-                    foreach (var exp in ExpansionEstimates.All)
-                    {
-                        if (ImGui.Selectable($"{exp.Name} ({exp.EstimatedMsqChars:N0} chars)", string.Equals(focusId, exp.Id, StringComparison.OrdinalIgnoreCase)))
-                        {
-                            config.GoalExpansionId = exp.Id;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (ImGui.TreeNode("Set starting point manually##msq-manual"))
-        {
-            var offsetInt = (int)Math.Clamp(config.ExpansionStartingChars, 0, int.MaxValue);
-            ImGui.SetNextItemWidth(160 * scale);
-            if (ImGui.InputInt("MSQ characters already read##exp-offset", ref offsetInt, 25_000, 100_000))
-            {
-                config.ExpansionStartingChars = Math.Max(0, offsetInt);
-                config.GoalMsqQuestName = string.Empty;
-                changed = true;
-            }
-
-            ImGui.TextDisabled("Start of:");
-            foreach (var exp in ExpansionEstimates.All)
-            {
-                ImGui.SameLine(0, 4 * scale);
-                if (ImGui.SmallButton($"{exp.ShortCode}##offset-{exp.Id}"))
-                {
-                    config.ExpansionStartingChars = ExpansionEstimates.CumulativeBefore(exp.Id);
-                    config.GoalExpansionId = exp.Id;
-                    config.GoalMsqQuestName = string.Empty;
-                    msqSearchQuery = string.Empty;
-                    changed = true;
-                }
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip(exp.Name);
-            }
-            ImGui.TreePop();
-        }
-
-        ImGui.Spacing();
-
-        if (snap.ExpansionJourney is { } journey)
-        {
-            DrawExpansionJourneyStrip(journey, ImGui.GetContentRegionAvail().X, scale);
-            ImGui.Spacing();
-
-            var barMaxW = Math.Max(90 * scale, ImGui.GetContentRegionAvail().X * 0.20f);
-            using var table = ImRaii.Table("##expansion-estimates-table", 5,
-                ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp);
-            if (table.Success)
-            {
-                ImGui.TableSetupColumn("Expansion", ImGuiTableColumnFlags.WidthStretch, 0.28f);
-                ImGui.TableSetupColumn("MSQ chars", ImGuiTableColumnFlags.WidthFixed, 100 * scale);
-                ImGui.TableSetupColumn("Progress", ImGuiTableColumnFlags.WidthFixed, barMaxW + 58 * scale);
-                ImGui.TableSetupColumn("Remaining", ImGuiTableColumnFlags.WidthStretch, 0.22f);
-                ImGui.TableSetupColumn("With side quests", ImGuiTableColumnFlags.WidthFixed, 108 * scale);
-                ImGui.TableHeadersRow();
-
-                for (var i = 0; i < journey.Expansions.Count; i++)
-                {
-                    var item = journey.Expansions[i];
-                    var exp = item.Expansion;
-                    ImGui.TableNextRow();
-
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(exp.Name);
-                    using (fonts.Popup.Push())
-                        ImGui.TextDisabled(exp.JapaneseName);
-
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted($"{exp.EstimatedMsqChars:N0}");
-                    ImGui.TextDisabled($"{exp.EstimatedMsqLines:N0} lines");
-
-                    ImGui.TableNextColumn();
-                    var pctLbl = item.Completed ? "100%" : $"{item.PercentComplete:0.0}%";
-                    DrawInlineBar((float)(item.PercentComplete / 100.0), barMaxW + 50 * scale, pctLbl, item.Completed ? Good : null);
-
-                    ImGui.TableNextColumn();
-                    var rem = Math.Max(0L, exp.EstimatedMsqChars - item.EarnedChars);
-                    if (rem == 0)
-                    {
-                        ImGui.TextColored(Good, "Cleared");
-                    }
-                    else
-                    {
-                        var etaText = $"{rem:N0} chars";
-                        if (config.DailyCharGoal > 0)
-                            etaText += $" ({Math.Ceiling((double)rem / config.DailyCharGoal):0} days)";
-                        else if (snap.CharsPerHour >= 100)
-                            etaText += $" ({rem / snap.CharsPerHour:0.0} h)";
-                        ImGui.TextDisabled(etaText);
-                    }
-
-                    ImGui.TableNextColumn();
-                    ImGui.TextDisabled($"{exp.EstimatedAllQuestsChars / 1_000_000.0:0.00}M");
-                }
-            }
-        }
-
-        if (changed)
-            config.Save();
-    }
-
-    private static bool DrawGoalRow(string title, int currentGoal, int[] steps, Action<int> setGoal,
-        int todayValue, int daysMet, int periodDays, string unit, float scale)
-    {
-        var changed = false;
-        using var id = ImRaii.PushId(title);
-        ImGui.TableNextRow();
-
-        ImGui.TableNextColumn();
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextUnformatted(title);
-
-        ImGui.TableNextColumn();
-        if (ImGui.Button("-", new Vector2(ImGui.GetFrameHeight(), 0)))
-        {
-            setGoal(ReadingTimeRule.StepValue(steps, currentGoal, up: false));
-            changed = true;
-        }
-        ImGui.SameLine(0, 4 * scale);
-        var val = currentGoal;
-        ImGui.SetNextItemWidth(90 * scale);
-        if (ImGui.InputInt("##goal", ref val, 0, 0))
-        {
-            setGoal(Math.Max(0, val));
-            changed = true;
-        }
-        ImGui.SameLine(0, 4 * scale);
-        if (ImGui.Button("+", new Vector2(ImGui.GetFrameHeight(), 0)))
-        {
-            setGoal(ReadingTimeRule.StepValue(steps, currentGoal, up: true));
-            changed = true;
-        }
-        ImGui.SameLine();
-        ImGui.TextDisabled(unit);
-
-        ImGui.TableNextColumn();
-        if (currentGoal <= 0)
-        {
-            ImGui.AlignTextToFramePadding();
-            ImGui.TextDisabled($"Off · {todayValue:N0} {unit} today");
-        }
-        else
-        {
-            var met = todayValue >= currentGoal;
-            Bar((float)todayValue / currentGoal, new Vector2(-1, 0), $"{todayValue:N0} / {currentGoal:N0}", met ? Good : Accent);
-            Tooltip($"Met on {daysMet} of {periodDays} days in this period.");
-        }
-
-        return changed;
     }
 
     // -------------------------------------------------------------- Data (export, import, sync)
@@ -1288,19 +891,6 @@ public sealed class StatsWindow : Window
     {
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             ImGui.SetTooltip(text);
-    }
-
-    private void ApplyMsqQuestOffset(MsqQuestEntry quest, long alreadyTrackedChars)
-    {
-        var offset = MsqQuestIndex.ComputeStartingOffset(quest, alreadyTrackedChars);
-        var displayName = string.IsNullOrEmpty(quest.EnglishName) || quest.EnglishName == quest.JapaneseName
-            ? quest.JapaneseName
-            : $"{quest.JapaneseName} / {quest.EnglishName}";
-        config.ExpansionStartingChars = offset;
-        config.GoalExpansionId = quest.ExpansionId;
-        config.GoalMsqQuestName = displayName;
-        msqSearchQuery = displayName;
-        SetStatus($"MSQ offset set from [{quest.ExpansionShortCode}] {displayName}: about {quest.CumulativeBeforeChars:N0} MSQ chars before it (prior offset {offset:N0}).");
     }
 
     private void RunExport(string label, Func<string, string> export)

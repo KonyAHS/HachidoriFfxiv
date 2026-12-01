@@ -198,5 +198,11 @@ static class CursorChecks
               && ControllerBacklogState.ShouldFireGamepadQuickReplay(hasBinding: true, cutsceneOnly: true, inCutsceneOrDialogue: false, backlogOpen: true)
               && ControllerBacklogState.ShouldFireGamepadQuickReplay(hasBinding: true, cutsceneOnly: false, inCutsceneOrDialogue: false, backlogOpen: false),
             "gamepad quick replay enforces cutscene/dialogue guard when enabled and allows anytime replay when disabled");
+
+        check(!ControllerBacklogState.ShouldFireGamepadBlurToggle(hasBinding: false, cutsceneOnly: false, inCutsceneOrDialogue: true)
+              && !ControllerBacklogState.ShouldFireGamepadBlurToggle(hasBinding: true, cutsceneOnly: true, inCutsceneOrDialogue: false)
+              && ControllerBacklogState.ShouldFireGamepadBlurToggle(hasBinding: true, cutsceneOnly: true, inCutsceneOrDialogue: true)
+              && ControllerBacklogState.ShouldFireGamepadBlurToggle(hasBinding: true, cutsceneOnly: false, inCutsceneOrDialogue: false),
+            "outside-controller-mode gamepad blur toggle respects binding and optional cutscene/dialogue guard");
     }
 }

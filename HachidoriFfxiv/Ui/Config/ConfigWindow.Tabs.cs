@@ -780,6 +780,28 @@ public sealed partial class ConfigWindow
             }
         }
 
+        using (var card = ConfigStyle.Card("ctrl-blur", "Voiced Dialogue Blur Toggle", ConfigStyle.Secondary,
+            badge: config.ControllerBlurToggleButton != GamepadButtons.None ? GamepadNavigator.ButtonComboLabel(config.ControllerBlurToggleButton, ps) : null,
+            badgeColor: ConfigStyle.Primary,
+            subtitle: "Toggle voiced dialogue blur with a controller input without opening controller mode."))
+        {
+            if (card.IsOpen)
+            {
+                DrawControllerBlurToggleButtonControl();
+                if (config.ControllerBlurToggleButton != GamepadButtons.None)
+                {
+                    using var indent = ImRaii.PushIndent();
+                    DrawControllerBlurToggleActionControl();
+                    DrawControllerBlurToggleTriggerModeControl();
+                    if (config.ControllerBlurToggleTriggerMode == ControllerTriggerMode.Hold)
+                        DrawControllerHoldSecondsControl();
+                    Checkbox("Only during cutscenes / dialogue##blur-cutscene-only", () => config.ControllerBlurToggleCutsceneOnly, v => config.ControllerBlurToggleCutsceneOnly = v);
+                }
+                if (Advanced)
+                    DrawToggleBlurKeyControl();
+            }
+        }
+
         if (!config.ControllerEnabled)
             return;
 
@@ -895,6 +917,12 @@ public sealed partial class ConfigWindow
                     Checkbox("Include battle talk", () => config.VoicedBlurIncludeBattleTalk, v => config.VoicedBlurIncludeBattleTalk = v);
                     DrawVoicedBlurStrengthControl();
                     DrawVoicedBlurOpacityControl();
+                    DrawControllerBlurToggleButtonControl();
+                    if (config.ControllerBlurToggleButton != GamepadButtons.None)
+                    {
+                        using var blurIndent = ImRaii.PushIndent();
+                        DrawControllerBlurToggleActionControl();
+                    }
 
                     if (Advanced)
                     {

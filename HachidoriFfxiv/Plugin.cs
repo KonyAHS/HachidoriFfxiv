@@ -113,8 +113,15 @@ public sealed class Plugin : IDalamudPlugin
         popups.WebView = webView;
         nativeHover.ChatLinesChanged += OnChatLinesChanged;
         backlog = new DialogueBacklog(config, capture, media, popups, service, audio, fonts);
-        gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog);
         voicedBlur = new VoicedDialogueBlurOverlay(config, media, popups);
+        gamepad = new GamepadNavigator(
+            config,
+            popups,
+            nativeHover,
+            service,
+            capture,
+            backlog,
+            toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8));
         nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
         reader = new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred);
         search = new SearchWindow(config, popups, fonts);

@@ -593,7 +593,8 @@ public sealed class StatsTracker : IDisposable
                 goalSettings?.GoalExpansionId ?? ExpansionEstimates.AllMsqId,
                 goalSettings?.ExpansionStartingChars ?? 0,
                 etaCph,
-                goalSettings?.DailyCharGoal ?? 0);
+                goalSettings?.DailyCharGoal ?? 0,
+                goalSettings?.LiveMsqPositionChars);
 
             var totalNpcChars = Math.Max(1, npcMap.Values.Sum(v => (long)v.Chars));
             var topNpcs = npcMap
