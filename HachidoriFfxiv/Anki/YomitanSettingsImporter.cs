@@ -502,12 +502,17 @@ public static partial class YomitanSettingsImporter
     private static string NormalizeUrl(string raw)
     {
         var trimmed = raw.Trim();
-        if (trimmed.Length == 0)
+        if (trimmed.Length == 0 || trimmed.Any(c => c < 0x20 || c == 0x7f))
             return string.Empty;
-        return trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+        var candidate = trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             ? trimmed
-            : "http://" + trimmed;
+            : trimmed.Contains("://", StringComparison.Ordinal)
+                ? string.Empty
+                : "http://" + trimmed;
+        if (candidate.Length == 0 || !Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+            return string.Empty;
+        return uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 ? candidate : string.Empty;
     }
 
     private static string NormalizeDuplicateBehavior(string raw) => raw.Trim().ToLowerInvariant() switch

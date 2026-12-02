@@ -84,7 +84,18 @@ public sealed class OfflineStore
 
     public bool HasDictionaries => Manifest.Dictionaries.Count > 0;
 
-    public string PathOf(OfflineDictionary dictionary) => Path.Combine(DictionariesDirectory, dictionary.Folder);
+    public string PathOf(OfflineDictionary dictionary)
+    {
+        var folder = (dictionary.Folder ?? string.Empty).Trim();
+        if (folder.Length == 0 || folder is "." or ".." || folder.IndexOfAny(['/', '\\', ':', '\0']) >= 0)
+            throw new OfflineEngineException("Offline manifest contains an invalid dictionary folder name.") { Permanent = true };
+        var rootFull = Path.GetFullPath(DictionariesDirectory);
+        var rootPrefix = rootFull.EndsWith(Path.DirectorySeparatorChar) ? rootFull : rootFull + Path.DirectorySeparatorChar;
+        var candidate = Path.GetFullPath(Path.Combine(rootFull, folder));
+        if (!candidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new OfflineEngineException("Offline manifest dictionary folder escapes the dictionaries directory.") { Permanent = true };
+        return candidate;
+    }
 
     public long DiskBytes => Manifest.Dictionaries.Sum(d => d.Bytes);
 

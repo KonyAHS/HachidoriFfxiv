@@ -24,6 +24,7 @@ public sealed class HachidoriLink : IDisposable
     public const int MaxProtocolVersion = 1;
     public const int ProtocolVersion = MaxProtocolVersion;
     private const string NativeOrigin = "hoshi://hoshidicts";
+    private const int MaxFrameBytes = 64 * 1024 * 1024;
     private static readonly TimeSpan ByeCloseTimeout = TimeSpan.FromSeconds(2);
     private static readonly string[] Capabilities = ["linked-anki-v1", "linked-anki-v2", "linked-import-v1"];
 
@@ -277,6 +278,13 @@ public sealed class HachidoriLink : IDisposable
             var result = await ws.ReceiveAsync(buffer, handshakeDeadline.Token).ConfigureAwait(false);
             if (result.MessageType == WebSocketMessageType.Close)
                 return;
+            if (message.Length + result.Count > MaxFrameBytes)
+            {
+                Error = "Hachidori relay sent an oversized frame.";
+                DiagnosticLog.Warn("relay", $"Aborted relay connection after frame exceeded {MaxFrameBytes} bytes.");
+                ws.Abort();
+                return;
+            }
             message.Write(buffer, 0, result.Count);
             if (!result.EndOfMessage)
                 continue;

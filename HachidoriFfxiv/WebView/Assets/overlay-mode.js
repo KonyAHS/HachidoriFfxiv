@@ -8,8 +8,8 @@ export const OVERLAY_MODE = true;
 export const HOST_CAPABILITIES = Object.freeze({
   browserShortcuts: false,
   customLinks: true,
-  customJavaScript: true,
-  pageWorldUserScripts: true,
+  customJavaScript: false,
+  pageWorldUserScripts: false,
   linkButtons: true,
   externalLinkHost: true,
   localFileAccessPrompt: false,

@@ -56,13 +56,13 @@ internal static partial class DiagnosticLog
     [GeneratedRegex(@"(?:https?|wss?)://[^\s""<>]+", RegexOptions.IgnoreCase)]
     private static partial Regex RedactUrlRegex();
 
-    [GeneratedRegex(@"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"\b(Bearer|DeepL-Auth-Key)\s+[A-Za-z0-9._~+/=:-]{8,}", RegexOptions.IgnoreCase)]
     private static partial Regex RedactBearerRegex();
 
     [GeneratedRegex(@"\b(api[_-]?key|token|secret|authorization)\s*([:=])\s*""?[^\s""',;}{}]{6,}""?", RegexOptions.IgnoreCase)]
     private static partial Regex RedactKeyValueRegex();
 
-    [GeneratedRegex(@"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,})")]
+    [GeneratedRegex(@"\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9_-]{16,}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}:fx)\b")]
     private static partial Regex RedactProviderKeyRegex();
 
     // Failure wording that marks an unlevelled Write as a warning.
@@ -128,7 +128,7 @@ internal static partial class DiagnosticLog
     {
         if (string.IsNullOrEmpty(text)) return string.Empty;
         var safe = RedactUrlRegex().Replace(text, "<url>");
-        safe = RedactBearerRegex().Replace(safe, "Bearer <redacted>");
+        safe = RedactBearerRegex().Replace(safe, "$1 <redacted>");
         safe = RedactKeyValueRegex().Replace(safe, "$1$2<redacted>");
         safe = RedactProviderKeyRegex().Replace(safe, "<redacted>");
         foreach (var home in UserProfileDirs)

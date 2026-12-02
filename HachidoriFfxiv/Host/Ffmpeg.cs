@@ -5,6 +5,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -13,6 +15,28 @@ namespace HachidoriFfxiv;
 public static class Ffmpeg
 {
     public const string ManagedDownloadUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+    public const string ManagedChecksumUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256";
+    private const long MaxDownloadArchiveBytes = 256 * 1024 * 1024;
+    private const long MaxExtractedExeBytes = 256 * 1024 * 1024;
+
+    internal static bool IsAllowedDownloadUri(Uri? uri) =>
+        uri is not null
+        && uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && string.IsNullOrEmpty(uri.UserInfo)
+        && uri.IsDefaultPort
+        && (uri.Host.Equals("www.gyan.dev", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("gyan.dev", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase));
+
+    internal static string ParseSha256Hex(string raw)
+    {
+        var token = (raw ?? string.Empty).Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+        if (token.Length != 64 || !token.All(Uri.IsHexDigit))
+            throw new InvalidDataException("FFmpeg SHA-256 checksum file had an unexpected format.");
+        return token.ToLowerInvariant();
+    }
 
     public readonly record struct Caps(string? Av1, bool Webp);
 
@@ -44,25 +68,49 @@ public static class Ffmpeg
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("HachidoriFfxiv/2.0");
-            progress?.Invoke("Downloading FFmpeg essentials (~90 MB)…");
 
+            progress?.Invoke("Fetching FFmpeg SHA-256 checksum…");
+            string expectedSha256;
+            using (var checksumResp = await http.GetAsync(ManagedChecksumUrl, ct).ConfigureAwait(false))
+            {
+                checksumResp.EnsureSuccessStatusCode();
+                if (!IsAllowedDownloadUri(checksumResp.RequestMessage?.RequestUri))
+                    throw new InvalidOperationException("Refused FFmpeg checksum redirect to an untrusted host.");
+                expectedSha256 = ParseSha256Hex(await checksumResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            }
+
+            progress?.Invoke("Downloading FFmpeg essentials (~90 MB)…");
+            string actualSha256;
             using (var response = await http.GetAsync(ManagedDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
             {
                 response.EnsureSuccessStatusCode();
+                if (!IsAllowedDownloadUri(response.RequestMessage?.RequestUri))
+                    throw new InvalidOperationException("Refused FFmpeg download redirect to an untrusted host.");
                 var total = response.Content.Headers.ContentLength;
+                if (total is > MaxDownloadArchiveBytes)
+                    throw new InvalidDataException("FFmpeg archive exceeds maximum allowed size.");
                 await using var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 await using var output = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true);
+                using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 var buffer = new byte[1 << 16];
                 long readTotal = 0;
                 int read;
                 while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
                 {
-                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     readTotal += read;
+                    if (readTotal > MaxDownloadArchiveBytes)
+                        throw new InvalidDataException("FFmpeg archive exceeds maximum allowed size.");
+                    sha.AppendData(buffer, 0, read);
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                     if (total is > 0)
                         progress?.Invoke($"Downloading FFmpeg… {readTotal * 100 / total.Value}% ({readTotal / (1024 * 1024)} / {total.Value / (1024 * 1024)} MB)");
                 }
+                actualSha256 = Convert.ToHexStringLower(sha.GetHashAndReset());
             }
+
+            progress?.Invoke("Verifying FFmpeg SHA-256 checksum…");
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(actualSha256), Encoding.ASCII.GetBytes(expectedSha256)))
+                throw new InvalidDataException("Downloaded FFmpeg archive failed SHA-256 verification.");
 
             progress?.Invoke("Extracting ffmpeg.exe…");
             using (var zip = ZipFile.OpenRead(tempZip))
@@ -72,7 +120,27 @@ public static class Ffmpeg
                     || string.Equals(Path.GetFileName(e.FullName), "ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
                 if (entry is null)
                     throw new InvalidDataException("Downloaded archive did not contain ffmpeg.exe.");
-                entry.ExtractToFile(tempExe, overwrite: true);
+                using var src = entry.Open();
+                using var dst = new FileStream(tempExe, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
+                var buffer = new byte[1 << 16];
+                long extracted = 0;
+                int read;
+                var firstChunk = true;
+                while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (firstChunk)
+                    {
+                        firstChunk = false;
+                        if (read < 2 || buffer[0] != 'M' || buffer[1] != 'Z')
+                            throw new InvalidDataException("Extracted ffmpeg.exe is not a valid Windows executable.");
+                    }
+                    extracted += read;
+                    if (extracted > MaxExtractedExeBytes)
+                        throw new InvalidDataException("Extracted ffmpeg.exe exceeds maximum allowed size.");
+                    dst.Write(buffer, 0, read);
+                }
+                if (firstChunk)
+                    throw new InvalidDataException("Extracted ffmpeg.exe was empty.");
             }
 
             File.Move(tempExe, finalExe, overwrite: true);

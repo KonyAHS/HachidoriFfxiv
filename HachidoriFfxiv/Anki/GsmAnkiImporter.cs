@@ -54,9 +54,7 @@ public static class GsmAnkiImporter
         if (anki is null)
             return new GsmAnkiMapping { HasAiSection = true, HasAnkiSection = false };
 
-        var url = Str(anki["url"]).Trim();
-        if (url.Length > 0 && !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-            url = "http://" + url;
+        var url = NormalizeHttpUrl(Str(anki["url"]));
 
         var model = Str(anki["note_type"]).Trim();
         var deck = FirstNonEmpty(Str(anki["deck"]), Str(anki["deck_name"]));
@@ -216,6 +214,22 @@ public static class GsmAnkiImporter
         }
 
         return Str(anki[legacyKey]).Trim();
+    }
+
+    private static string NormalizeHttpUrl(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0 || trimmed.Any(c => c < 0x20 || c == 0x7f))
+            return string.Empty;
+        var candidate = trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : trimmed.Contains("://", StringComparison.Ordinal)
+                ? string.Empty
+                : "http://" + trimmed;
+        if (candidate.Length == 0 || !Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+            return string.Empty;
+        return uri.Scheme is "http" or "https" && uri.UserInfo.Length == 0 ? candidate : string.Empty;
     }
 
     private static string FirstNonEmpty(params string[] values) =>

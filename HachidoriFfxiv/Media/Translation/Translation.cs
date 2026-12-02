@@ -120,11 +120,39 @@ public sealed class Translator : IDisposable
         return url.EndsWith("/v1", StringComparison.Ordinal) ? url : $"{url}/v1";
     }
 
+    internal static string ValidateApiBaseUrl(string raw, bool requireHttpsForRemote)
+    {
+        var trimmed = (raw ?? string.Empty).Trim().TrimEnd('/');
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https")
+            || uri.UserInfo.Length > 0)
+        {
+            throw new InvalidOperationException("Translation API address must be an HTTP(S) URL without embedded credentials.");
+        }
+        if (requireHttpsForRemote && !uri.IsLoopback && !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Remote translation API endpoints with an API key must use HTTPS.");
+        return trimmed;
+    }
+
+    internal static string ValidateCliModel(string model)
+    {
+        var trimmed = (model ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+            return string.Empty;
+        if (!Regex.IsMatch(trimmed, @"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$"))
+            throw new InvalidOperationException("Translation CLI model name contains unsupported characters.");
+        return trimmed;
+    }
+
+    private static bool IsWindowsBatchFile(string path) =>
+        path.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+
     // ------------------------------------------------------------- HTTP APIs
 
     private async Task<string> GeminiAsync(AiProviderSettings s, string model, string prompt, CancellationToken ct)
     {
-        var root = (s.Url.Trim().Length > 0 ? s.Url : Defaults[TranslationProvider.Gemini].Url).TrimEnd('/');
+        var root = ValidateApiBaseUrl(s.Url.Trim().Length > 0 ? s.Url : Defaults[TranslationProvider.Gemini].Url, requireHttpsForRemote: true);
         var generation = new JsonObject
         {
             ["temperature"] = config.TranslationTemperature,
@@ -156,6 +184,7 @@ public sealed class Translator : IDisposable
     /// <summary>OpenAI-compatible chat completions: OpenAI, Groq, LM Studio, Z.ai and Ollama.</summary>
     private async Task<string> ChatAsync(string url, string key, string model, string reasoning, string prompt, CancellationToken ct)
     {
+        var safeRoot = ValidateApiBaseUrl(url, requireHttpsForRemote: key.Trim().Length > 0);
         async Task<string> Once(string tokenField)
         {
             var body = new JsonObject
@@ -168,7 +197,7 @@ public sealed class Translator : IDisposable
             };
             if (reasoning.Trim().Length > 0)
                 body["reasoning_effort"] = reasoning.Trim();
-            using var request = new HttpRequestMessage(HttpMethod.Post, $"{url.TrimEnd('/')}/chat/completions")
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{safeRoot}/chat/completions")
             {
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
             };
@@ -194,8 +223,10 @@ public sealed class Translator : IDisposable
     private async Task<string> DeepLAsync(string sentence, AiProviderSettings s, CancellationToken ct)
     {
         var key = s.ApiKey.Trim();
-        var root = s.Url.Trim().Length > 0 ? s.Url.TrimEnd('/')
-            : key.EndsWith(":fx", StringComparison.Ordinal) ? "https://api-free.deepl.com/v2" : "https://api.deepl.com/v2";
+        var root = ValidateApiBaseUrl(
+            s.Url.Trim().Length > 0 ? s.Url
+            : key.EndsWith(":fx", StringComparison.Ordinal) ? "https://api-free.deepl.com/v2" : "https://api.deepl.com/v2",
+            requireHttpsForRemote: true);
         var target = (config.DeepLTargetLanguage.Trim().Length > 0 ? config.DeepLTargetLanguage.Trim() : "EN-US").ToUpperInvariant();
         if (target == "EN") target = "EN-US";
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{root}/translate")
@@ -226,8 +257,9 @@ public sealed class Translator : IDisposable
     private Task<string> CodexAsync(string model, string prompt, CancellationToken ct)
     {
         const string answerFileName = "answer.txt";
+        var safeModel = ValidateCliModel(model);
         var args = new List<string> { "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never", "-o", answerFileName };
-        if (model.Trim().Length > 0) { args.Add("-m"); args.Add(model.Trim()); }
+        if (safeModel.Length > 0) { args.Add("-m"); args.Add(safeModel); }
         args.Add("-");
         return RunCliAsync(Cli("codex", config.CodexPath), args, prompt, answerFileName, ct);
     }
@@ -235,8 +267,9 @@ public sealed class Translator : IDisposable
     /// <summary>Claude Code in print mode with no tools and no saved session; the prompt goes in on stdin.</summary>
     private Task<string> ClaudeAsync(string model, string prompt, CancellationToken ct)
     {
+        var safeModel = ValidateCliModel(model);
         var args = new List<string> { "-p", "--output-format", "text", "--tools", "", "--no-session-persistence", "--strict-mcp-config" };
-        if (model.Trim().Length > 0) { args.Add("--model"); args.Add(model.Trim()); }
+        if (safeModel.Length > 0) { args.Add("--model"); args.Add(safeModel); }
         return RunCliAsync(Cli("claude", config.ClaudeCodePath), args, prompt, null, ct);
     }
 
@@ -282,6 +315,14 @@ public sealed class Translator : IDisposable
 
     private static async Task<string> RunCliAsync(string exe, List<string> args, string prompt, string? answerFileName, CancellationToken ct)
     {
+        if (IsWindowsBatchFile(exe))
+        {
+            foreach (var a in args)
+            {
+                if (a.IndexOfAny(['&', '|', '<', '>', '^', '%', '!', '\r', '\n', '"', ';', '`']) >= 0)
+                    throw new InvalidOperationException("Refused unsafe argument for Windows batch CLI wrapper.");
+            }
+        }
         var workDir = Directory.CreateTempSubdirectory("hachidori-ffxiv-ai-").FullName;
         Process? process = null;
         try
@@ -356,7 +397,7 @@ public sealed class Translator : IDisposable
             if (model.Length > 0) s.Model = model;
             s.BackupModel = backup;
             if (key.Length > 0) s.ApiKey = key;
-            if (url.Length > 0) s.Url = url;
+            if (NormalizeImportedHttpUrl(url) is { Length: > 0 } safeUrl) s.Url = safeUrl;
             s.ReasoningEffort = reasoning;
         }
 
@@ -409,9 +450,9 @@ public sealed class Translator : IDisposable
                 return A(legacyKey);
             }
 
-            if (A("url") is { Length: > 0 } ankiUrl)
+            if (NormalizeImportedHttpUrl(A("url")) is { Length: > 0 } ankiUrl)
             {
-                config.AnkiConnectUrl = ankiUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? ankiUrl : "http://" + ankiUrl;
+                config.AnkiConnectUrl = ankiUrl;
                 extras.Add("AnkiConnect URL");
             }
             if (FieldName("sentence_audio", "sentence_audio_field") is { Length: > 0 } audioField)
@@ -489,6 +530,24 @@ public sealed class Translator : IDisposable
         }
 
         return null;
+    }
+
+    internal static string NormalizeImportedHttpUrl(string raw)
+    {
+        var trimmed = (raw ?? string.Empty).Trim();
+        if (trimmed.Length == 0 || trimmed.Any(c => c < 0x20 || c == 0x7f))
+            return string.Empty;
+        var candidate = trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : trimmed.Contains("://", StringComparison.Ordinal)
+                ? string.Empty
+                : "http://" + trimmed;
+        if (candidate.Length == 0 || !Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+            return string.Empty;
+        if (uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0)
+            return string.Empty;
+        return candidate;
     }
 
     private static string LanguageName(string code) => code.ToLowerInvariant() switch

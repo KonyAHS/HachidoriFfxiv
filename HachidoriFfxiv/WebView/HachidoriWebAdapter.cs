@@ -272,6 +272,9 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
 
     private async Task<JsonObject> HandleLiveAsync(string target, string type, JsonObject message, CancellationToken ct)
     {
+        if (!HachidoriWebBridge.IsAllowedRpc(target, type))
+            return new JsonObject { ["ok"] = false, ["error"] = $"Unsupported WebView RPC: {target}/{type}" };
+
         var payload = (JsonObject)message.DeepClone();
         payload.Remove("target");
         payload.Remove("type");

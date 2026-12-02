@@ -353,9 +353,17 @@ public sealed class GameFrames : IDisposable
     /// </summary>
     internal static unsafe GifFrame ToRgba(int width, int height, int pitch, int dxgiFormat, byte[] data)
     {
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "Frame dimensions must be positive.");
+        var rowBytes = checked(width * 4);
+        if (pitch < rowBytes)
+            throw new ArgumentOutOfRangeException(nameof(pitch), "Frame pitch is smaller than row byte width.");
+        var requiredBytes = checked((long)(height - 1) * pitch + rowBytes);
+        if (data.Length < requiredBytes)
+            throw new ArgumentException("Frame buffer is smaller than the declared dimensions and pitch.", nameof(data));
+
         // 87/91: B8G8R8A8 (UNORM/SRGB); 28/29: R8G8B8A8.
         var bgra = dxgiFormat is 87 or 88 or 91 or 93;
-        var rowBytes = width * 4;
         fixed (byte* basePtr = data)
         {
             if (bgra && Avx2.IsSupported)

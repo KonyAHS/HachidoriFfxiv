@@ -428,10 +428,17 @@ public static class EcosystemStatsCodec
     {
         if (string.IsNullOrWhiteSpace(gsmBaseUrl))
             return (false, "GSM URL is empty.");
+        var baseUrl = gsmBaseUrl.Trim().TrimEnd('/');
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri)
+            || baseUri.Scheme is not ("http" or "https")
+            || baseUri.UserInfo.Length > 0)
+        {
+            return (false, "GSM URL must be a valid http:// or https:// address without embedded credentials.");
+        }
         if (!File.Exists(exStaticCsvPath))
             return (false, "No history CSV found yet. Read some dialogue first.");
 
-        var url = gsmBaseUrl.Trim().TrimEnd('/') + "/api/import-exstatic";
+        var url = baseUrl + "/api/import-exstatic";
         var bytes = await File.ReadAllBytesAsync(exStaticCsvPath, ct).ConfigureAwait(false);
 
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };

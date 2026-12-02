@@ -24,6 +24,8 @@ public static class StandaloneDictionaries
     public const string StarterJmdictUrl = "https://github.com/yomidevs/jmdict-yomitan/releases/latest/download/JMdict_english.zip";
 
     private const string MarkerPrefix = ".hoshidicts_";
+    private const long MaxDownloadArchiveBytes = 1024L * 1024 * 1024;
+    private const long MaxZipIndexBytes = 1 * 1024 * 1024;
 
     /// <summary>
     /// Compiles a Yomitan dictionary .zip into <paramref name="store"/> using <paramref name="native"/>.
@@ -63,10 +65,8 @@ public static class StandaloneDictionaries
             var title = NonEmpty(Str(result["title"]), zipTitle, Path.GetFileNameWithoutExtension(zipPath));
             var revision = NonEmpty(Str(result["revision"]), zipRevision, DateTime.UtcNow.ToString("yyyy.MM.dd"));
 
-            // hdw_import writes into stagedOut/<title>, or directly into stagedOut if single child folder.
-            var packageDir = Path.Combine(stagedOut, title);
-            if (!Directory.Exists(packageDir))
-                packageDir = Directory.EnumerateDirectories(stagedOut).FirstOrDefault() ?? stagedOut;
+            // hdw_import writes into stagedOut/<sanitized-title>; never trust raw title for path resolution.
+            var packageDir = ResolveStagedPackageDir(stagedOut, title);
 
             var format = DetectFormatMarker(packageDir);
             if (format == 0)
@@ -156,9 +156,22 @@ public static class StandaloneDictionaries
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                     throw new OfflineEngineException($"Download failed for {label} (HTTP {(int)response.StatusCode}).");
+                if (response.RequestMessage?.RequestUri is { } finalUri && !FfxivDictionary.IsAllowedExternalUrl(finalUri.AbsoluteUri))
+                    throw new OfflineEngineException("Refused dictionary download redirect to an unsupported URL scheme.") { Permanent = true };
+                if (response.Content.Headers.ContentLength is > MaxDownloadArchiveBytes)
+                    throw new OfflineEngineException($"Download for {label} exceeds maximum allowed archive size.") { Permanent = true };
                 await using var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 await using var file = new FileStream(archive, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16, useAsync: true);
-                await body.CopyToAsync(file, 1 << 16, ct).ConfigureAwait(false);
+                var copyBuffer = new byte[1 << 16];
+                long written = 0;
+                int read;
+                while ((read = await body.ReadAsync(copyBuffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    written += read;
+                    if (written > MaxDownloadArchiveBytes)
+                        throw new OfflineEngineException($"Download for {label} exceeds maximum allowed archive size.") { Permanent = true };
+                    await file.WriteAsync(copyBuffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                }
             }
 
             return await Task.Run(() => ImportZip(native, store, archive, progress, beforeDeleteRetired), ct).ConfigureAwait(false);
@@ -406,6 +419,21 @@ public static class StandaloneDictionaries
         };
     }
 
+    internal static string ResolveStagedPackageDir(string stagedOut, string title)
+    {
+        var stagedFull = Path.GetFullPath(stagedOut);
+        var stagedPrefix = stagedFull.EndsWith(Path.DirectorySeparatorChar) ? stagedFull : stagedFull + Path.DirectorySeparatorChar;
+        if (!string.IsNullOrWhiteSpace(title)
+            && title is not ("." or "..")
+            && title.IndexOfAny(['/', '\\', ':', '\0']) < 0)
+        {
+            var candidate = Path.GetFullPath(Path.Combine(stagedFull, title));
+            if (candidate.StartsWith(stagedPrefix, StringComparison.OrdinalIgnoreCase) && Directory.Exists(candidate))
+                return candidate;
+        }
+        return Directory.EnumerateDirectories(stagedFull).FirstOrDefault() ?? stagedFull;
+    }
+
     private static (string Title, string Revision) ReadZipIndex(string zipPath)
     {
         try
@@ -415,7 +443,20 @@ public static class StandaloneDictionaries
                 string.Equals(e.FullName.Replace('\\', '/'), "index.json", StringComparison.OrdinalIgnoreCase));
             if (entry is null)
                 return (string.Empty, string.Empty);
-            using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+            using var src = entry.Open();
+            using var ms = new MemoryStream();
+            var buffer = new byte[16 * 1024];
+            long total = 0;
+            int read;
+            while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > MaxZipIndexBytes)
+                    return (string.Empty, string.Empty);
+                ms.Write(buffer, 0, read);
+            }
+            ms.Position = 0;
+            using var reader = new StreamReader(ms, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             var node = JsonNode.Parse(reader.ReadToEnd()) as JsonObject;
             return (Str(node?["title"]), Str(node?["revision"]));
         }

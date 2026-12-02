@@ -183,7 +183,18 @@ public static partial class AnkiFields
         string FirstDictionary() => glossaries.Count > 0 ? Str(glossaries[0]["dictionary"]) : string.Empty;
         string Alias(string dictionary) => request["dictionaryAliases"] is JsonObject aliases && aliases.ContainsKey(dictionary)
             ? Str(aliases[dictionary]) : dictionary;
-        string PageUrl() => request["pageUrl"] is JsonValue u && u.GetValueKind() == JsonValueKind.String ? EscapeHtml(u.GetValue<string>()) : string.Empty;
+        string RawPageUrl() => request["pageUrl"] is JsonValue u && u.GetValueKind() == JsonValueKind.String ? u.GetValue<string>().Trim() : string.Empty;
+        string PageUrlPlain() => EscapeHtml(RawPageUrl());
+        string PageUrlLink()
+        {
+            var raw = RawPageUrl();
+            if (raw.Length == 0 || raw.Any(c => c < 0x20 || c == 0x7f))
+                return string.Empty;
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0)
+                return string.Empty;
+            var escaped = EscapeHtml(raw);
+            return $"<a href=\"{escaped}\">{escaped}</a>";
+        }
         var frequencies = (term["frequencies"] as JsonArray ?? []).OfType<JsonObject>().ToList();
         var pitches = (term["pitches"] as JsonArray ?? []).OfType<JsonObject>().ToList();
 
@@ -221,8 +232,8 @@ public static partial class AnkiFields
             ["search-query"] = () => EscapeHtml(Str(request["searchQuery"])),
             ["document-title"] = () => EscapeHtml(Str(request["documentTitle"])),
             ["miscinfo"] = () => EscapeHtml(Str(request["miscInfo"]) is { Length: > 0 } misc ? misc : Str(request["documentTitle"])),
-            ["url"] = () => PageUrl() is { Length: > 0 } address ? $"<a href=\"{address}\">{address}</a>" : string.Empty,
-            ["url-plain"] = PageUrl,
+            ["url"] = PageUrlLink,
+            ["url-plain"] = PageUrlPlain,
             ["sentence"] = Sentence,
             ["sentence-furigana"] = () => SentenceFurigana(false),
             ["sentence-furigana-plain"] = () => SentenceFurigana(true),

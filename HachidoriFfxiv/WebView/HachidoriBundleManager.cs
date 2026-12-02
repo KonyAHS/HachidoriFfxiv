@@ -4,6 +4,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -34,7 +35,10 @@ public sealed record HachidoriThemeDescriptor(
 public sealed class HachidoriBundleManager : IDisposable
 {
     public const string DefaultRepository = "bee-san/hachidori";
+    private const long MaxDownloadZipBytes = 64 * 1024 * 1024;
     private const long MaxExtractFileBytes = 8 * 1024 * 1024;
+    private const long MaxExtractTotalBytes = 64 * 1024 * 1024;
+    private const long MaxManifestBytes = 256 * 1024;
     private const int MaxExtractFiles = 1024;
 
     private static readonly string[] RequiredFiles =
@@ -318,16 +322,46 @@ public sealed class HachidoriBundleManager : IDisposable
 
     // ------------------------------------------------------------------ private helpers
 
-    private string VersionDir(string version) => Path.Combine(versionsDir, SanitizeVersionFolder(version));
+    private string VersionDir(string version)
+    {
+        var folder = SanitizeVersionFolder(version);
+        var rootFull = Path.GetFullPath(versionsDir);
+        var rootPrefix = rootFull.EndsWith(Path.DirectorySeparatorChar) ? rootFull : rootFull + Path.DirectorySeparatorChar;
+        var candidate = Path.GetFullPath(Path.Combine(rootFull, folder));
+        if (!candidate.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Bundle version escapes cache directory.");
+        return candidate;
+    }
 
-    private static string SanitizeVersionFolder(string version) =>
-        Regex.Replace(version, @"[^A-Za-z0-9._-]", "_");
+    internal static string SanitizeVersionFolder(string version)
+    {
+        var safe = Regex.Replace(version, @"[^A-Za-z0-9._-]", "_").Trim('.');
+        if (safe.Length == 0 || safe.Contains("..", StringComparison.Ordinal))
+            throw new InvalidOperationException("Invalid Hachidori bundle version identifier.");
+        return safe;
+    }
 
-    private static string? CleanVersion(string? raw)
+    internal static string? CleanVersion(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var s = raw.Trim().TrimStart('v', 'V');
-        return s.Length > 0 && s.Length <= 64 ? s : null;
+        if (s.Length == 0 || s.Length > 64) return null;
+        if (s is "." or ".." || s.Contains("..", StringComparison.Ordinal) || s.IndexOfAny(['/', '\\', ':', '\0']) >= 0)
+            return null;
+        if (!Regex.IsMatch(s, @"^[A-Za-z0-9][A-Za-z0-9._-]*$"))
+            return null;
+        return s;
+    }
+
+    internal static bool IsAllowedGitHubDownloadUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrEmpty(uri.UserInfo) || !uri.IsDefaultPort) return false;
+        return uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("codeload.github.com", StringComparison.OrdinalIgnoreCase);
     }
 
     private bool IsFailed(string version) { lock (stateGate) return state.FailedVersions.Contains(version); }
@@ -466,11 +500,27 @@ public sealed class HachidoriBundleManager : IDisposable
     {
         Directory.CreateDirectory(destDir);
         var rootFull = Path.GetFullPath(sourceDir);
+        var destFull = Path.GetFullPath(destDir);
+        var destPrefix = destFull.EndsWith(Path.DirectorySeparatorChar) ? destFull : destFull + Path.DirectorySeparatorChar;
+        var fileCount = 0;
+        long totalBytes = 0;
         foreach (var file in Directory.EnumerateFiles(rootFull, "*", SearchOption.AllDirectories))
         {
+            var info = new FileInfo(file);
+            if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
             var rel = Path.GetRelativePath(rootFull, file).Replace('\\', '/');
             if (!ShouldIncludeBundleEntry(rel)) continue;
-            var dest = Path.Combine(destDir, rel.Replace('/', Path.DirectorySeparatorChar));
+            if (++fileCount > MaxExtractFiles)
+                throw new InvalidOperationException("Hachidori bundle directory exceeds file count limit.");
+            if (info.Length > MaxExtractFileBytes)
+                continue;
+            totalBytes += info.Length;
+            if (totalBytes > MaxExtractTotalBytes)
+                throw new InvalidOperationException("Hachidori bundle directory exceeds total size limit.");
+            var dest = Path.GetFullPath(Path.Combine(destFull, rel.Replace('/', Path.DirectorySeparatorChar)));
+            if (!dest.StartsWith(destPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Bundle entry escapes destination directory.");
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             File.Copy(file, dest, overwrite: true);
         }
@@ -513,12 +563,27 @@ public sealed class HachidoriBundleManager : IDisposable
 
                 foreach (var extIdDir in extDirs)
                 {
+                    var extId = Path.GetFileName(extIdDir);
+                    if (!Regex.IsMatch(extId, "^[a-p]{32}$", RegexOptions.CultureInvariant))
+                        continue;
+                    try
+                    {
+                        if ((File.GetAttributes(extIdDir) & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                    }
+                    catch { continue; }
                     IEnumerable<string> verDirs;
                     try { verDirs = Directory.EnumerateDirectories(extIdDir); }
                     catch { continue; }
 
                     foreach (var verDir in verDirs)
                     {
+                        try
+                        {
+                            if ((File.GetAttributes(verDir) & FileAttributes.ReparsePoint) != 0)
+                                continue;
+                        }
+                        catch { continue; }
                         if (!IsHachidoriExtensionDirectory(verDir)) continue;
                         var ver = ReadManifestVersion(verDir);
                         if (ver is null) continue;
@@ -546,18 +611,35 @@ public sealed class HachidoriBundleManager : IDisposable
         return true;
     }
 
-    private static bool IsHachidoriExtensionDirectory(string dir)
+    internal static bool IsHachidoriExtensionDirectory(string dir)
     {
-        if (!File.Exists(Path.Combine(dir, "theme-host.js"))
-            || !File.Exists(Path.Combine(dir, "render", "popup.js"))
-            || !File.Exists(Path.Combine(dir, "vendor", "themes", "index.json")))
+        if (!ValidateBundle(dir))
             return false;
         var manifestPath = Path.Combine(dir, "manifest.json");
-        if (!File.Exists(manifestPath)) return false;
         try
         {
-            var text = File.ReadAllText(manifestPath, Encoding.UTF8);
-            return text.Contains("\"Hachidori\"", StringComparison.Ordinal);
+            var info = new FileInfo(manifestPath);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length > MaxManifestBytes)
+                return false;
+            var node = JsonNode.Parse(File.ReadAllText(manifestPath, Encoding.UTF8)) as JsonObject;
+            if (node is null) return false;
+            if (node["manifest_version"] is not JsonValue mv || !mv.TryGetValue<int>(out var mvNum) || mvNum != 3)
+                return false;
+            var name = node["name"]?.ToString()?.Trim();
+            if (!string.Equals(name, "Hachidori", StringComparison.Ordinal))
+                return false;
+            if (node["content_scripts"] is not JsonArray { Count: > 0 } csArr || csArr[0] is not JsonObject cs)
+                return false;
+            var scripts = (cs["js"] as JsonArray ?? []).Select(n => n?.ToString() ?? string.Empty).ToList();
+            if (!scripts.Contains("content.js", StringComparer.Ordinal) || !scripts.Contains("theme-host.js", StringComparer.Ordinal))
+                return false;
+            foreach (var asset in scripts.Concat((cs["css"] as JsonArray ?? []).Select(n => n?.ToString() ?? string.Empty)))
+            {
+                if (asset.Length == 0 || asset.Contains("..", StringComparison.Ordinal) || asset.Contains("://", StringComparison.Ordinal)
+                    || asset.StartsWith('/') || asset.Contains('\\'))
+                    return false;
+            }
+            return true;
         }
         catch (Exception ex)
         {
@@ -619,12 +701,38 @@ public sealed class HachidoriBundleManager : IDisposable
         var downloadUrl = asset?["browser_download_url"]?.ToString();
         if (string.IsNullOrWhiteSpace(downloadUrl))
             throw new InvalidOperationException("Hachidori GitHub release has no Chrome bundle archive.");
+        if (!IsAllowedGitHubDownloadUrl(downloadUrl))
+            throw new InvalidOperationException("Refused to download Hachidori Web bundle from an untrusted host.");
 
+        var expectedDigest = asset?["digest"]?.ToString()?.Trim();
         DiagnosticLog.Write("webview-bundle", $"Downloading Hachidori Web bundle from {downloadUrl}");
         using var zipResponse = await http.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         zipResponse.EnsureSuccessStatusCode();
+        if (zipResponse.RequestMessage?.RequestUri is { } finalUri && !IsAllowedGitHubDownloadUrl(finalUri.AbsoluteUri))
+            throw new InvalidOperationException("Refused Hachidori Web bundle redirect to an untrusted host.");
+        if (zipResponse.Content.Headers.ContentLength is > MaxDownloadZipBytes)
+            throw new InvalidOperationException("Hachidori Web bundle archive exceeds maximum allowed size.");
         using var ms = new MemoryStream();
-        await zipResponse.Content.CopyToAsync(ms, ct).ConfigureAwait(false);
+        await using (var body = await zipResponse.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+        {
+            var buffer = new byte[1 << 16];
+            long readTotal = 0;
+            int read;
+            while ((read = await body.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            {
+                readTotal += read;
+                if (readTotal > MaxDownloadZipBytes)
+                    throw new InvalidOperationException("Hachidori Web bundle archive exceeds maximum allowed size.");
+                ms.Write(buffer, 0, read);
+            }
+        }
+        if (!string.IsNullOrEmpty(expectedDigest) && expectedDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+        {
+            var expectedHex = expectedDigest["sha256:".Length..].Trim();
+            var actualHex = Convert.ToHexStringLower(SHA256.HashData(ms.GetBuffer().AsSpan(0, (int)ms.Length)));
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(actualHex), Encoding.ASCII.GetBytes(expectedHex.ToLowerInvariant())))
+                throw new InvalidDataException("Downloaded Hachidori Web bundle failed SHA-256 digest verification.");
+        }
         ms.Position = 0;
         return ExtractZipToVersions(ms, CleanVersion(release["tag_name"]?.ToString()));
     }
@@ -642,6 +750,8 @@ public sealed class HachidoriBundleManager : IDisposable
                 // Detect optional common top-level wrapper folder (e.g. "extension/").
                 var prefix = DetectCommonPrefix(archive);
                 var count = 0;
+                long totalExtracted = 0;
+                var copyBuffer = new byte[1 << 16];
                 foreach (var entry in archive.Entries)
                 {
                     if (string.IsNullOrEmpty(entry.Name)) continue;
@@ -660,7 +770,18 @@ public sealed class HachidoriBundleManager : IDisposable
                     Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                     using var src = entry.Open();
                     using var dst = File.Create(target);
-                    src.CopyTo(dst);
+                    long entryBytes = 0;
+                    int read;
+                    while ((read = src.Read(copyBuffer, 0, copyBuffer.Length)) > 0)
+                    {
+                        entryBytes += read;
+                        totalExtracted += read;
+                        if (entryBytes > MaxExtractFileBytes)
+                            throw new InvalidDataException($"Hachidori bundle entry '{normalized}' exceeds per-file extraction limit.");
+                        if (totalExtracted > MaxExtractTotalBytes)
+                            throw new InvalidDataException("Hachidori bundle archive exceeds total extracted size limit.");
+                        dst.Write(copyBuffer, 0, read);
+                    }
                 }
             }
 

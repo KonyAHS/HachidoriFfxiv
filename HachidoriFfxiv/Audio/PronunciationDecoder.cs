@@ -81,6 +81,8 @@ public static class PronunciationDecoder
         }
     }
 
+    private const long MaxDecodedWavBytes = 48000L * 2 * 2 * 120 + 4096;
+
     internal static byte[] DecodeWithFfmpeg(byte[] data, string ffmpeg)
     {
         var start = new ProcessStartInfo(ffmpeg)
@@ -96,7 +98,22 @@ public static class PronunciationDecoder
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("FFmpeg did not start.");
         using var stdout = new MemoryStream();
-        var readOut = Task.Run(() => process.StandardOutput.BaseStream.CopyTo(stdout));
+        var overflowed = false;
+        var readOut = Task.Run(() =>
+        {
+            var buf = new byte[16 * 1024];
+            int n;
+            while ((n = process.StandardOutput.BaseStream.Read(buf, 0, buf.Length)) > 0)
+            {
+                if (stdout.Length + n > MaxDecodedWavBytes)
+                {
+                    overflowed = true;
+                    try { process.Kill(true); } catch { }
+                    return;
+                }
+                stdout.Write(buf, 0, n);
+            }
+        });
         var readErr = process.StandardError.ReadToEndAsync();
         try
         {
@@ -111,6 +128,8 @@ public static class PronunciationDecoder
             throw new TimeoutException("FFmpeg timed out decoding pronunciation audio.");
         }
         readOut.Wait(2_000);
+        if (overflowed)
+            throw new InvalidDataException("Pronunciation audio exceeds two minutes.");
         var wav = stdout.ToArray();
         if (process.ExitCode != 0 || wav.Length < 44 || !wav.AsSpan(0, 4).SequenceEqual("RIFF"u8))
         {

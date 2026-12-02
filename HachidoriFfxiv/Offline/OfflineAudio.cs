@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -19,6 +22,7 @@ namespace HachidoriFfxiv.Offline;
 public static partial class OfflineAudio
 {
     private const int MaxAudioBytes = 16 * 1024 * 1024;
+    private const int MaxAudioListBytes = 1 * 1024 * 1024;
 
     public static async Task<byte[]?> FetchAsync(HttpClient http, JsonNode? sources, string expression, string reading, CancellationToken ct) =>
         (await FetchFileAsync(http, sources, expression, reading, ct).ConfigureAwait(false))?.Data;
@@ -38,10 +42,11 @@ public static partial class OfflineAudio
             try
             {
                 var url = SourceUrl(template, expression, reading);
-                var candidates = type is "custom" or "url" ? [url] : await ListAsync(http, url, ct).ConfigureAwait(false);
+                var allowPrivate = IsLocalOrPrivateUri(new Uri(url, UriKind.Absolute));
+                var candidates = type is "custom" or "url" ? [url] : await ListAsync(http, url, allowPrivate, ct).ConfigureAwait(false);
                 foreach (var candidate in candidates)
                 {
-                    if (await DownloadAsync(http, candidate, ct).ConfigureAwait(false) is { Data.Length: > 0 } file)
+                    if (await DownloadAsync(http, candidate, allowPrivate, ct).ConfigureAwait(false) is { Data.Length: > 0 } file)
                         return file;
                 }
             }
@@ -67,23 +72,90 @@ public static partial class OfflineAudio
         return HttpUrl(Placeholder().Replace(template, m => values.TryGetValue(m.Groups[1].Value, out var v) ? v : m.Value));
     }
 
-    private static async Task<IReadOnlyList<string>> ListAsync(HttpClient http, string url, CancellationToken ct)
+    private static async Task<IReadOnlyList<string>> ListAsync(HttpClient http, string url, bool allowPrivateCandidates, CancellationToken ct)
     {
-        using var response = await http.GetAsync(url, ct).ConfigureAwait(false);
+        using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new OfflineEngineException($"The pronunciation list returned HTTP {(int)response.StatusCode}.");
-        var list = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var raw = await ReadBoundedBytesAsync(response.Content, MaxAudioListBytes, ct).ConfigureAwait(false)
+            ?? throw new OfflineEngineException("The audio provider list exceeded the maximum allowed size.");
+        var list = JsonNode.Parse(Encoding.UTF8.GetString(raw));
         if (Str(list?["type"]) != "audioSourceList" || list?["audioSources"] is not JsonArray candidates)
             throw new OfflineEngineException("The audio provider returned an invalid Yomitan audioSourceList.");
-        return candidates.OfType<JsonObject>().Select(c => HttpUrl(Str(c["url"]))).ToList();
+        var results = new List<string>();
+        foreach (var c in candidates.OfType<JsonObject>())
+        {
+            var candidateUrl = HttpUrl(Str(c["url"]));
+            if (!allowPrivateCandidates && IsLocalOrPrivateUri(new Uri(candidateUrl, UriKind.Absolute)))
+                continue;
+            results.Add(candidateUrl);
+        }
+        return results;
     }
 
-    private static async Task<AudioFile?> DownloadAsync(HttpClient http, string url, CancellationToken ct)
+    private static async Task<AudioFile?> DownloadAsync(HttpClient http, string url, bool allowPrivate, CancellationToken ct)
     {
         using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) return null;
-        if (response.Content.Headers.ContentLength > MaxAudioBytes) return null;
-        var data = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-        return data.Length <= MaxAudioBytes ? new AudioFile(data, response.Content.Headers.ContentType?.MediaType, url) : null;
+        if (response.RequestMessage?.RequestUri is { } finalUri)
+        {
+            if (finalUri.Scheme is not ("http" or "https") || finalUri.UserInfo.Length > 0)
+                return null;
+            if (!allowPrivate && IsLocalOrPrivateUri(finalUri))
+                return null;
+        }
+        var data = await ReadBoundedBytesAsync(response.Content, MaxAudioBytes, ct).ConfigureAwait(false);
+        return data is { Length: > 0 } ? new AudioFile(data, response.Content.Headers.ContentType?.MediaType, url) : null;
+    }
+
+    private static async Task<byte[]?> ReadBoundedBytesAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength > maxBytes)
+            return null;
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+                return null;
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
+    }
+
+    internal static bool IsLocalOrPrivateUri(Uri uri)
+    {
+        if (uri.IsLoopback)
+            return true;
+        var host = uri.Host.Trim('[', ']');
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!IPAddress.TryParse(host, out var ip))
+            return false;
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any))
+            return true;
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            return b[0] == 10
+                || b[0] == 127
+                || b[0] == 0
+                || (b[0] == 169 && b[1] == 254)
+                || (b[0] == 172 && b[1] >= 16 && b[1] <= 31)
+                || (b[0] == 192 && b[1] == 168)
+                || (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+        }
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            var b = ip.GetAddressBytes();
+            return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (b[0] & 0xFE) == 0xFC;
+        }
+        return false;
     }
 
     private static string HttpUrl(string value)

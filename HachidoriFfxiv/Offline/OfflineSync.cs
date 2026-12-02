@@ -38,6 +38,11 @@ public sealed class OfflineSync
     private const string PackagePrefix = "dictionaries/0/";
     private const string MarkerPrefix = ".hoshidicts_";
     private const string BackupIndex = "hachidori-backup.json";
+    private const long MaxDownloadArchiveBytes = 2L * 1024 * 1024 * 1024;
+    private const long MaxBackupIndexBytes = 8 * 1024 * 1024;
+    private const long MaxExtractFileBytes = 512L * 1024 * 1024;
+    private const long MaxExtractTotalBytes = 2L * 1024 * 1024 * 1024;
+    private const int MaxExtractFiles = 4096;
 
     private readonly OfflineStore store;
     private readonly HttpClient http;
@@ -177,9 +182,20 @@ public sealed class OfflineSync
                 if (!response.IsSuccessStatusCode)
                     throw new OfflineEngineException($"{dictionary.Title}: download failed (HTTP {(int)response.StatusCode}).");
                 var expected = response.Content.Headers.ContentLength;
+                if (expected is > MaxDownloadArchiveBytes)
+                    throw new OfflineEngineException($"{dictionary.Title}: download exceeds maximum allowed archive size.") { Permanent = true };
                 await using var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
                 await using var file = new FileStream(archive, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, useAsync: true);
-                await body.CopyToAsync(file, 1 << 20, ct).ConfigureAwait(false);
+                var copyBuffer = new byte[1 << 16];
+                long written = 0;
+                int read;
+                while ((read = await body.ReadAsync(copyBuffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    written += read;
+                    if (written > MaxDownloadArchiveBytes)
+                        throw new OfflineEngineException($"{dictionary.Title}: download exceeds maximum allowed archive size.") { Permanent = true };
+                    await file.WriteAsync(copyBuffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                }
                 // The relay ends a failed transfer early rather than send a wrong body.
                 if (expected is { } length && file.Length != length)
                     throw new OfflineEngineException($"{dictionary.Title}: the download stopped at {file.Length} of {length} bytes.");
@@ -191,8 +207,12 @@ public sealed class OfflineSync
                     $"{dictionary.Title} uses dictionary format {format}, newer than this plugin's engine reads ({newestFormat}). Update the plugin; live lookups still work.")
                 { Permanent = true };
             var source = backupRow ?? row;
-            var folder = $"{dictionary.Id}-{token}";
-            var destination = Path.Combine(store.DictionariesDirectory, folder);
+            var folder = SafeFolderName(dictionary.Id, token);
+            var dictRoot = Path.GetFullPath(store.DictionariesDirectory);
+            var dictPrefix = dictRoot.EndsWith(Path.DirectorySeparatorChar) ? dictRoot : dictRoot + Path.DirectorySeparatorChar;
+            var destination = Path.GetFullPath(Path.Combine(dictRoot, folder));
+            if (!destination.StartsWith(dictPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new OfflineEngineException($"{dictionary.Title}: dictionary identifier escapes offline storage.") { Permanent = true };
             Directory.Move(staged, destination);
             return new OfflineDictionary
             {
@@ -228,22 +248,42 @@ public sealed class OfflineSync
         var format = 0;
         using (var zip = ZipFile.OpenRead(archive))
         {
+            var extractedFiles = 0;
+            long totalExtracted = 0;
+            var buffer = new byte[1 << 16];
             foreach (var entry in zip.Entries)
             {
                 var name = entry.FullName.Replace('\\', '/');
                 if (name == BackupIndex)
                 {
-                    using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
-                    row = (JsonNode.Parse(reader.ReadToEnd())?["snapshot"]?["state"]?["dictionaries"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault();
+                    var indexText = ReadBoundedUtf8(entry, MaxBackupIndexBytes, $"{title}: backup index exceeds size limit.");
+                    row = (JsonNode.Parse(indexText)?["snapshot"]?["state"]?["dictionaries"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault();
                     continue;
                 }
                 if (!name.StartsWith(PackagePrefix, StringComparison.Ordinal) || name.EndsWith('/')) continue;
+                if (++extractedFiles > MaxExtractFiles)
+                    throw new OfflineEngineException($"{title}: archive exceeds file count limit.") { Permanent = true };
                 var relative = name[PackagePrefix.Length..];
                 var target = Path.GetFullPath(Path.Combine(destination, relative));
                 if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                     throw new OfflineEngineException($"{title}: the archive names a file outside its package.") { Permanent = true };
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                entry.ExtractToFile(target, overwrite: true);
+                using (var src = entry.Open())
+                using (var dst = File.Create(target))
+                {
+                    long fileBytes = 0;
+                    int read;
+                    while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        fileBytes += read;
+                        totalExtracted += read;
+                        if (fileBytes > MaxExtractFileBytes)
+                            throw new OfflineEngineException($"{title}: archive entry exceeds per-file extraction limit.") { Permanent = true };
+                        if (totalExtracted > MaxExtractTotalBytes)
+                            throw new OfflineEngineException($"{title}: archive exceeds total extracted size limit.") { Permanent = true };
+                        dst.Write(buffer, 0, read);
+                    }
+                }
                 var file = Path.GetFileName(relative);
                 if (file.StartsWith(MarkerPrefix, StringComparison.Ordinal) && int.TryParse(file[MarkerPrefix.Length..], out var marker))
                     format = Math.Max(format, marker);
@@ -252,6 +292,39 @@ public sealed class OfflineSync
         if (format == 0)
             throw new OfflineEngineException($"{title}: the archive holds no compiled hoshidicts package.") { Permanent = true };
         return (format, row);
+    }
+
+    internal static string SafeFolderName(string dictionaryId, string token)
+    {
+        var sb = new StringBuilder(dictionaryId.Length);
+        foreach (var ch in dictionaryId)
+        {
+            if (char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_')
+                sb.Append(ch);
+        }
+        var prefix = sb.Length > 0
+            ? sb.ToString(0, Math.Min(sb.Length, 48))
+            : "dict-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(dictionaryId)))[..12];
+        return $"{prefix}-{token}";
+    }
+
+    private static string ReadBoundedUtf8(ZipArchiveEntry entry, long maxBytes, string limitError)
+    {
+        using var src = entry.Open();
+        using var ms = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        long total = 0;
+        int read;
+        while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new OfflineEngineException(limitError) { Permanent = true };
+            ms.Write(buffer, 0, read);
+        }
+        ms.Position = 0;
+        using var reader = new StreamReader(ms, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return reader.ReadToEnd();
     }
 
     /// <summary>The host's dictionary-state rows by id (schema 1 and 2 share the package list).</summary>

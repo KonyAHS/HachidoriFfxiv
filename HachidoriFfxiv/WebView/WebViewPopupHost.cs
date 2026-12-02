@@ -800,9 +800,27 @@ public sealed class WebViewPopupHost : IDisposable
             webView.Settings.IsWebMessageEnabled = true;
             webView.Settings.AreDefaultScriptDialogsEnabled = false;
             webView.Settings.IsStatusBarEnabled = false;
+#if DEBUG
             webView.Settings.AreDevToolsEnabled = true;
+#else
+            webView.Settings.AreDevToolsEnabled = false;
+#endif
             webView.Settings.AreDefaultContextMenusEnabled = false;
 
+            webView.NavigationStarting += (_, args) =>
+            {
+                if (!IsTrustedHostUrl(args.Uri))
+                {
+                    args.Cancel = true;
+                    DiagnosticLog.Warn("webview", $"Blocked WebView2 navigation outside host origin: {args.Uri}");
+                }
+            };
+            webView.NewWindowRequested += (_, args) =>
+            {
+                args.Handled = true;
+                if (args.IsUserInitiated && !string.IsNullOrWhiteSpace(args.Uri))
+                    bridge.OnOpenExternalUrl?.Invoke(args.Uri);
+            };
             webView.WebMessageReceived += OnWebMessageReceived;
             webView.NavigationCompleted += (_, args) =>
             {
@@ -866,8 +884,23 @@ public sealed class WebViewPopupHost : IDisposable
         await Task.CompletedTask;
     }
 
+    /// <summary>True only for the embedded FFXIV WebView host document.</summary>
+    internal static bool IsTrustedHostUrl(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && uri.Host.Equals(OverlayHost, StringComparison.OrdinalIgnoreCase)
+        && uri.AbsolutePath.Equals("/host.html", StringComparison.OrdinalIgnoreCase)
+        && uri.IsDefaultPort
+        && string.IsNullOrEmpty(uri.UserInfo);
+
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        if (!IsTrustedHostUrl(e.Source))
+        {
+            DiagnosticLog.Warn("webview", $"Dropped WebView2 message from untrusted source: {e.Source}");
+            return;
+        }
+
         JsonObject? msg;
         try
         {

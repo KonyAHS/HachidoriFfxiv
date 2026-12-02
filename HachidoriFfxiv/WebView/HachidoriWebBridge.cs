@@ -265,6 +265,9 @@ public sealed class HachidoriWebBridge
             customCss = string.IsNullOrEmpty(customCss) ? opts.ExtraPopupCss : $"{customCss}\n{opts.ExtraPopupCss}";
         options["customPopupCss"] = customCss;
 
+        // Never expose AnkiConnect API keys inside WebView2 JS storage; mining calls happen in C# / relay.
+        StripSensitiveOptions(options);
+
         if (!string.IsNullOrWhiteSpace(opts.AnkiTemplateId)
             && options["anki"] is JsonObject anki
             && anki["templates"] is JsonArray templates)
@@ -303,6 +306,32 @@ public sealed class HachidoriWebBridge
         return snapshot;
     }
 
+    private static void StripSensitiveOptions(JsonObject options)
+    {
+        if (options["anki"] is JsonObject anki)
+            anki.Remove("apiKey");
+        if (options["profiles"] is JsonArray profiles)
+        {
+            foreach (var profile in profiles.OfType<JsonObject>())
+            {
+                if (profile["options"] is JsonObject profileOptions && profileOptions["anki"] is JsonObject profileAnki)
+                    profileAnki.Remove("apiKey");
+            }
+        }
+        options.Remove("userScripts");
+    }
+
+    /// <summary>Allowlist of runtime RPCs the embedded Hachidori Web popup may invoke.</summary>
+    public static bool IsAllowedRpc(string target, string type) => target switch
+    {
+        "hoshidicts-offscreen" => type is "hd_lookup" or "hd_lookup_dictionary" or "hd_kanji" or "hd_segment" or "hd_styles" or "hd_media" or "hd_status",
+        "hoshidicts-worker" => type is "hd_lookup_stats_read" or "hd_lookup_stats_record" or "hd_word_status_override" or "hd_custom_append",
+        "hachidori-anki" => type is "hd_anki_status" or "hd_anki_preflight" or "hd_anki_preflight_batch" or "hd_anki_view"
+            or "hd_anki_maturity" or "hd_anki_word_status" or "hd_anki_browse"
+            or "hd_anki_screenshot" or "hd_anki_screenshot_discard" or "hd_anki_submit",
+        _ => false,
+    };
+
     /// <summary>Handles one <c>chrome.runtime.sendMessage</c> request from Hachidori's frontend.</summary>
     public async Task<JsonObject> HandleRpcAsync(JsonObject message, CancellationToken ct = default)
     {
@@ -311,6 +340,19 @@ public sealed class HachidoriWebBridge
         var requestId = message["requestId"]?.DeepClone();
         var started = DiagnosticLog.Now();
         PerfTelemetry.Increment("webview.rpc.calls");
+
+        if (!IsAllowedRpc(target, type))
+        {
+            PerfTelemetry.Increment("webview.rpc.errors");
+            DiagnosticLog.Warn("webview-rpc", $"Blocked disallowed WebView RPC: {target}/{type}");
+            return new JsonObject
+            {
+                ["ok"] = false,
+                ["type"] = $"{type}_result",
+                ["requestId"] = requestId,
+                ["error"] = $"Unsupported WebView RPC: {target}/{type}",
+            };
+        }
 
         try
         {

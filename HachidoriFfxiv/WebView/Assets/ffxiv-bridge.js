@@ -200,21 +200,7 @@
   }
 
   function runPageUserScripts() {
-    try {
-      const scripts = globalThis.HDReaderOptions?.javaScriptUserScripts?.(storageState.options?.userScripts) ?? [];
-      for (const script of scripts) {
-        if (typeof script?.js !== "string" || !script.js.trim()) continue;
-        try {
-          // Run enabled user script JS in page world just like Hachidori's search/overlay host.
-          const fn = new Function(script.js);
-          fn();
-        } catch (error) {
-          console.warn(`hachidori-ffxiv: user script "${script.name || script.id}" failed`, error);
-        }
-      }
-    } catch (error) {
-      console.warn("hachidori-ffxiv: user scripts runner failed", error);
-    }
+    // Arbitrary page-world JavaScript execution is disabled inside the privileged FFXIV WebView2 host.
   }
 
   function syntheticSmokeRpcReply(message) {
