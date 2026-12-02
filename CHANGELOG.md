@@ -4,6 +4,20 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.1.3
+
+Security hardening sweep across WebView2, downloads, offline dictionaries, CLI/URL handling, and diagnostic logs, alongside live MSQ progress tracking and voiced dialogue blur toggle controls.
+
+### Security Hardening
+- **WebView2 sandbox, origin & RPC bridge hardening:** Added a strict Content-Security-Policy to the embedded WebView2 host (`host.html`), disabled page-world user scripts and `customJavaScript` / `new Function` execution, gated WebView2 DevTools behind `DEBUG` builds, enforced exact `https://ffxiv-host.local/host.html` origin checks on navigation and `WebMessageReceived`, routed `NewWindowRequested` through sanitized external URL handling, stripped `anki.apiKey` and `userScripts` from projected settings snapshots, and enforced an explicit RPC `(target, type)` allowlist.
+- **Bundle & FFmpeg download integrity and zip-bomb defense:** Verified SHA-256 checksums for managed FFmpeg downloads (`.sha256`) and GitHub Hachidori bundle releases (`asset.digest`), restricted downloads and redirects to trusted HTTPS hosts, enforced streaming byte and file count caps during downloads and zip extraction, rejected path traversal and reparse points/symlinks, verified PE `"MZ"` magic bytes for extracted `ffmpeg.exe`, and strictly validated local Chromium extension manifests.
+- **Offline path confinement, stream caps & SSRF protection:** Confined offline dictionary folders and imported Yomitan `.zip` staging paths strictly inside their base directories, added streaming size caps for offline sync downloads/extractions, WebSocket frames (64 MB), audio fetches (16 MB), and FFmpeg decoded PCM output, and blocked remote `custom-json` audio providers from redirecting to loopback or private network addresses.
+- **CLI injection, URL validation, Anki `{url}`, log redaction & SIMD bounds:** Validated CLI translator model names against a strict allowlist and blocked batch metacharacters on `.cmd`/`.bat` wrappers, enforced credential-free `http://`/`https://` URLs across translation, AnkiConnect, and GSM imports/pushes (requiring HTTPS for non-loopback translation endpoints with API keys), restricted Anki `{url}` anchor links to HTTP/HTTPS, extended diagnostic log redaction to DeepL and Groq keys, added explicit bounds checks to SIMD `GameFrames.ToRgba`, and added the `SecurityChecks` regression test suite.
+
+### Live MSQ Tracking & Voiced Blur Controls
+- **Live MSQ progress & expansion/patch-arc estimates:** Resolves expansion and patch-arc Japanese character estimates directly from installed FFXIV game data and automatically tracks your current MSQ quest position in **Stats → Goals**.
+- **Controller & keyboard voiced dialogue blur toggles:** Added configurable controller button/combo and keyboard shortcut bindings to either toggle global voiced dialogue blur on/off or reveal/re-blur the active voiced dialogue line with foreground status feedback.
+
 ## v2.1.2
 
 Major Unix, Linux, Steam Deck (SteamOS / Gamescope), and macOS compatibility improvements, plus Anki mining and media/capture reliability hardening.
