@@ -157,7 +157,7 @@ internal sealed class AnkiFieldMapper
             if (ImGui.SmallButton(loading ? "Refreshing Anki…" : "Refresh Anki Fields"))
                 Refresh();
         }
-        ImGui.SameLine(0, 8 * scale);
+        UiLayout.FlowSameLine(UiLayout.ButtonWidth("Dry-Run Preview"), 8 * scale);
         if (ConfigStyle.AccentButton("Dry-Run Preview", ConfigStyle.Primary))
         {
             BuildPreview(source);
@@ -173,8 +173,9 @@ internal sealed class AnkiFieldMapper
         }
         else if (loadedOnce)
         {
-            ImGui.SameLine(0, 10 * scale);
-            ImGui.TextColored(ConfigStyle.Good, $"Anki ready ({decks.Count} decks, {models.Count} note types)");
+            var readyText = $"Anki ready ({decks.Count} decks, {models.Count} note types)";
+            UiLayout.FlowSameLine(ImGui.CalcTextSize(readyText).X, 10 * scale);
+            ImGui.TextColored(ConfigStyle.Good, readyText);
         }
 
         // Source-aware template selector: hide Hachidori template options in Built-in mode and vice versa.
@@ -219,7 +220,7 @@ internal sealed class AnkiFieldMapper
             var currentIdx = config.StandaloneAnki.PreferStandalone
                 ? ids.Count - 1
                 : Math.Max(0, ids.IndexOf(config.AnkiTemplateId));
-            ImGui.SetNextItemWidth(280 * scale);
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Active Template", 280f, 120f));
             if (ImGui.Combo("Active Template", ref currentIdx, labels.ToArray(), labels.Count))
             {
                 if (ids[currentIdx] == Offline.StandaloneDictionaries.StandaloneTemplateId)
@@ -326,7 +327,7 @@ internal sealed class AnkiFieldMapper
             }
             var deckIdx = Math.Max(0, decks.IndexOf(sa.Deck));
             var deckChoices = decks.ToArray();
-            ImGui.SetNextItemWidth(260 * scale);
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Deck", 260f, 120f));
             if (ImGui.Combo("Deck", ref deckIdx, deckChoices, deckChoices.Length))
             {
                 sa.Deck = deckChoices[deckIdx];
@@ -338,7 +339,7 @@ internal sealed class AnkiFieldMapper
         else
         {
             var deck = sa.Deck;
-            ImGui.SetNextItemWidth(260 * scale);
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Deck", 260f, 120f));
             if (ImGui.InputTextWithHint("Deck", "e.g. Japanese Mining", ref deck, 128))
                 sa.Deck = deck.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit())
@@ -362,7 +363,7 @@ internal sealed class AnkiFieldMapper
 
             var modelIdx = Math.Max(0, models.IndexOf(sa.Model));
             var modelChoices = models.ToArray();
-            ImGui.SetNextItemWidth(260 * scale);
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Note Type", 260f, 120f));
             if (ImGui.Combo("Note Type", ref modelIdx, modelChoices, modelChoices.Length))
             {
                 sa.Model = modelChoices[modelIdx];
@@ -374,7 +375,7 @@ internal sealed class AnkiFieldMapper
         else
         {
             var model = sa.Model;
-            ImGui.SetNextItemWidth(260 * scale);
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Note Type", 260f, 120f));
             if (ImGui.InputTextWithHint("Note Type", "e.g. Lapis", ref model, 128))
                 sa.Model = model.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit())
@@ -385,42 +386,44 @@ internal sealed class AnkiFieldMapper
         var dupModes = new[] { "prevent", "overwrite", "new" };
         var dupLabels = new[] { "Skip duplicates", "Update existing note", "Allow duplicates" };
         var dupIdx = Math.Max(0, Array.IndexOf(dupModes, sa.DuplicateBehavior));
-        ImGui.SetNextItemWidth(180 * scale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Duplicates", 180f, 110f));
         if (ImGui.Combo("Duplicates", ref dupIdx, dupLabels, dupLabels.Length))
         {
             sa.DuplicateBehavior = dupModes[dupIdx];
             onChanged();
         }
-        ImGui.SameLine(0, 12 * scale);
+        var tagsW = 160f * UiLayout.TextScale;
+        var tagsTotalW = tagsW + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize("Tags").X;
+        UiLayout.FlowSameLine(tagsTotalW, 12 * scale);
         var tags = sa.Tags;
-        ImGui.SetNextItemWidth(160 * scale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Tags", 160f, 100f));
         if (ImGui.InputTextWithHint("Tags", "hachidori ffxiv", ref tags, 128))
             sa.Tags = tags;
         if (ImGui.IsItemDeactivatedAfterEdit())
             onChanged();
 
-        // One-click note-type presets & external imports
+        // One-click note-type presets & external imports (flow cleanly across lines at any font size)
         ImGui.Spacing();
         ImGui.TextColored(ConfigStyle.Muted, "Quick presets:");
-        ImGui.SameLine(0, 6 * scale);
         if (onImportYomitan is not null)
         {
+            UiLayout.FlowSameLine(UiLayout.ButtonWidth("Import Yomitan…"), 6 * scale);
             if (ConfigStyle.AccentButton("Import Yomitan…", ConfigStyle.Secondary))
                 onImportYomitan();
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Import deck, note type, and Anki field mapping from a Yomitan Settings JSON export.");
-            ImGui.SameLine(0, 4 * scale);
         }
         if (onImportGsm is not null)
         {
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Import GSM"), 4 * scale);
             if (ImGui.SmallButton("Import GSM"))
                 onImportGsm();
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Import note type, field mapping, media fields, and AI settings from GameSentenceMiner.");
-            ImGui.SameLine(0, 4 * scale);
         }
         if (FindFirstHostTemplateJson() is { } hostTpl)
         {
+            UiLayout.FlowSameLine(UiLayout.ButtonWidth("Copy from Hachidori"), 4 * scale);
             if (ConfigStyle.AccentButton("Copy from Hachidori", ConfigStyle.Secondary))
             {
                 if (StandaloneAnkiTemplates.SeedFromTemplateJson(sa, hostTpl))
@@ -432,10 +435,10 @@ internal sealed class AnkiFieldMapper
             }
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Copies your existing Hachidori deck, note type, and field mapping into Built-in mode.");
-            ImGui.SameLine(0, 4 * scale);
         }
         if (activeFields.Count > 0)
         {
+            UiLayout.FlowSameLine(UiLayout.ButtonWidth("Smart Auto-Map"), 4 * scale);
             if (ConfigStyle.AccentButton("Smart Auto-Map", ConfigStyle.Primary))
             {
                 var res = StandaloneAnkiTemplates.AutoMapFields(sa, activeFields);
@@ -443,10 +446,10 @@ internal sealed class AnkiFieldMapper
                 statusMessage = $"Auto-mapped {res.MappedCount} fields for “{sa.Model}”.";
                 onChanged();
             }
-            ImGui.SameLine(0, 4 * scale);
         }
         foreach (var preset in StandaloneAnkiTemplates.Presets)
         {
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(preset.Name), 4 * scale);
             if (ImGui.SmallButton(preset.Name))
             {
                 var res = StandaloneAnkiTemplates.ApplyPreset(sa, preset, activeFields.Count > 0 ? activeFields : null);
@@ -456,9 +459,7 @@ internal sealed class AnkiFieldMapper
             }
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(preset.Description);
-            ImGui.SameLine(0, 4 * scale);
         }
-        ImGui.NewLine();
 
         // Compact field mapping table when note type fields are known
         var fieldList = activeFields.Count > 0 ? activeFields : sa.Fields.Keys.ToList();
@@ -469,21 +470,25 @@ internal sealed class AnkiFieldMapper
             {
                 if (tbl.Success)
                 {
-                    ImGui.TableSetupColumn("Anki Field", ImGuiTableColumnFlags.WidthFixed, 170 * scale);
+                    var fieldColW = MathF.Min(
+                        UiLayout.ColumnWidth(150f, 16f, fieldList.ToArray()),
+                        MathF.Max(140f * scale, ImGui.GetContentRegionAvail().X * 0.42f));
+                    ImGui.TableSetupColumn("Anki Field", ImGuiTableColumnFlags.WidthFixed, fieldColW);
                     ImGui.TableSetupColumn("Marker / Value", ImGuiTableColumnFlags.WidthStretch);
+                    var pickReserve = UiLayout.SmallButtonWidth("Pick") + 8f * scale;
                     foreach (var field in fieldList)
                     {
                         ImGui.TableNextRow();
                         ImGui.TableNextColumn();
                         ImGui.AlignTextToFramePadding();
-                        ImGui.TextUnformatted(field);
+                        ImGui.TextUnformatted(UiLayout.TruncateToWidth(field, ImGui.GetContentRegionAvail().X));
                         ImGui.TableNextColumn();
 
                         sa.Fields.TryGetValue(field, out var current);
                         current ??= string.Empty;
 
                         using var id = ImRaii.PushId(field);
-                        ImGui.SetNextItemWidth(-46 * scale);
+                        ImGui.SetNextItemWidth(MathF.Max(60f * scale, ImGui.GetContentRegionAvail().X - pickReserve));
                         if (ImGui.InputText("##val", ref current, 256))
                             sa.Fields[field] = current;
                         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -526,7 +531,7 @@ internal sealed class AnkiFieldMapper
         if (fields.Count == 0)
         {
             var val = current;
-            ImGui.SetNextItemWidth(220 * scale);
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth(label, 220f, 110f));
             if (ImGui.InputTextWithHint(label, autoLabel ?? "Field name", ref val, 128))
                 set(val.Trim());
             return;
@@ -553,7 +558,7 @@ internal sealed class AnkiFieldMapper
         var idx = choices.FindIndex(c => string.Equals(c, current, StringComparison.OrdinalIgnoreCase));
         if (idx < 0) idx = 0;
 
-        ImGui.SetNextItemWidth(240 * scale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth(label, 240f, 110f));
         if (ImGui.Combo(label, ref idx, labels.ToArray(), labels.Count))
             set(choices[idx]);
     }
@@ -649,26 +654,35 @@ internal sealed class AnkiFieldMapper
     {
         ImGui.Spacing();
         ImGui.TextColored(ConfigStyle.Primary, "Dry-Run Preview (sample word: 冒険者)");
-        ImGui.SameLine();
+        UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Close preview"));
         if (ImGui.SmallButton("Close preview"))
             showPreview = false;
 
         using var tbl = ImRaii.Table("##anki-preview-tbl", 2, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
         if (!tbl.Success)
             return;
-        ImGui.TableSetupColumn("Field", ImGuiTableColumnFlags.WidthFixed, 150 * scale);
+        var prevColW = MathF.Min(
+            UiLayout.ColumnWidth(140f, 16f, previewRows.Select(r => r.Field).ToArray()),
+            MathF.Max(120f * scale, ImGui.GetContentRegionAvail().X * 0.40f));
+        ImGui.TableSetupColumn("Field", ImGuiTableColumnFlags.WidthFixed, prevColW);
         ImGui.TableSetupColumn("Will Receive", ImGuiTableColumnFlags.WidthStretch);
         ImGui.TableHeadersRow();
         foreach (var (field, value, warn) in previewRows)
         {
             ImGui.TableNextRow();
             ImGui.TableNextColumn();
-            ImGui.TextColored(warn ? ConfigStyle.Emphasis : ConfigStyle.Muted, field);
+            ImGui.TextColored(warn ? ConfigStyle.Emphasis : ConfigStyle.Muted, UiLayout.TruncateToWidth(field, ImGui.GetContentRegionAvail().X));
             ImGui.TableNextColumn();
             if (warn)
+            {
+                ImGui.PushTextWrapPos(0f);
                 ImGui.TextColored(ConfigStyle.Emphasis, value);
+                ImGui.PopTextWrapPos();
+            }
             else
+            {
                 ImGui.TextWrapped(value);
+            }
         }
     }
 

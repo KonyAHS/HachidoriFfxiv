@@ -152,6 +152,8 @@ public sealed class Configuration : IPluginConfiguration
     public bool ControllerAutoScan { get; set; } = true;
     public bool ControllerExitWhenDialogueCloses { get; set; } = true;
     public bool ControllerShowHints { get; set; } = true;
+    public Ui.ControllerHintsPosition ControllerHintsPosition { get; set; } = Ui.ControllerHintsPosition.Auto;
+    public bool ControllerCompactHints { get; set; } = false;
     public bool ControllerPlayStationLabels { get; set; } = false;
     public bool ControllerUseTouchpad { get; set; } = false;
     public float ControllerCursorSpeed { get; set; } = 900f;
@@ -439,6 +441,8 @@ public sealed class Configuration : IPluginConfiguration
         ControllerAutoScan = d.ControllerAutoScan;
         ControllerExitWhenDialogueCloses = d.ControllerExitWhenDialogueCloses;
         ControllerShowHints = d.ControllerShowHints;
+        ControllerHintsPosition = d.ControllerHintsPosition;
+        ControllerCompactHints = d.ControllerCompactHints;
         ControllerPlayStationLabels = d.ControllerPlayStationLabels;
         ControllerUseTouchpad = d.ControllerUseTouchpad;
         ControllerCursorSpeed = d.ControllerCursorSpeed;

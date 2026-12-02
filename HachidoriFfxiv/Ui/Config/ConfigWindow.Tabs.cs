@@ -26,9 +26,9 @@ public sealed partial class ConfigWindow
             if (card.IsOpen)
             {
                 Checkbox("Hover game text", () => config.NativeTextHover, v => config.NativeTextHover = v);
-                ImGui.SameLine(0, 18 * scale);
+                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Include chat"), 18 * scale);
                 Checkbox("Include chat", () => config.NativeChatHover, v => config.NativeChatHover = v);
-                ImGui.SameLine(0, 18 * scale);
+                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Speech bubbles"), 18 * scale);
                 Checkbox("Speech bubbles", () => config.NativeSpeechBubbleHover, v => config.NativeSpeechBubbleHover = v);
                 DrawScanModifierControl();
                 DrawFreezeHotkeyControl();
@@ -37,10 +37,10 @@ public sealed partial class ConfigWindow
                 {
                     AdvancedDivider();
                     Checkbox("Whole-word hover (tokenizer)", () => config.TokenizedHover, v => config.TokenizedHover = v);
-                    ImGui.SameLine(0, 14 * scale);
+                    UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Other native windows (exp.)"), 14 * scale);
                     Checkbox("Other native windows (exp.)", () => config.NativeOtherTextHover, v => config.NativeOtherTextHover = v);
                     Checkbox("Japanese characters only", () => config.ScanOnlyJapanese, v => config.ScanOnlyJapanese = v);
-                    ImGui.SameLine(0, 14 * scale);
+                    UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Personal dictionary"), 14 * scale);
                     Checkbox("Personal dictionary", () => config.UsePersonalDictionary, v => config.UsePersonalDictionary = v);
                     DrawScanLengthControl();
                     DrawMaxResultsControl();
@@ -100,14 +100,15 @@ public sealed partial class ConfigWindow
         {
             if (card.IsOpen)
             {
-                using (var tbl = ImRaii.Table("##popup-contents-grid", 2, ImGuiTableFlags.SizingStretchSame))
+                var contentCols = UiLayout.FitColumns(UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X, 2, 180f, 8f * scale);
+                using (var tbl = ImRaii.Table("##popup-contents-grid", contentCols, ImGuiTableFlags.SizingStretchSame))
                 {
                     if (tbl.Success)
                     {
                         ImGui.TableNextColumn();
                         Checkbox("Frequencies", () => config.ShowFrequencies, v => config.ShowFrequencies = v);
                         Checkbox("Dictionary names", () => config.ShowDictionaryNames, v => config.ShowDictionaryNames = v);
-                        ImGui.TableNextColumn();
+                        if (contentCols > 1) ImGui.TableNextColumn();
                         Checkbox("Pitch accent", () => config.ShowPitchAccent, v => config.ShowPitchAccent = v);
                         Checkbox("Auto-play audio", () => config.AutoPlayAudio, v => config.AutoPlayAudio = v);
                     }
@@ -117,14 +118,14 @@ public sealed partial class ConfigWindow
                 if (Advanced)
                 {
                     AdvancedDivider();
-                    using var tbl = ImRaii.Table("##popup-adv-grid", 2, ImGuiTableFlags.SizingStretchSame);
+                    using var tbl = ImRaii.Table("##popup-adv-grid", contentCols, ImGuiTableFlags.SizingStretchSame);
                     if (tbl.Success)
                     {
                         ImGui.TableNextColumn();
                         Checkbox("Deinflection trace", () => config.ShowInflections, v => config.ShowInflections = v);
                         Checkbox("Definition tags", () => config.ShowDefinitionTags, v => config.ShowDefinitionTags = v);
                         Checkbox("Attribution", () => config.ShowAttribution, v => config.ShowAttribution = v);
-                        ImGui.TableNextColumn();
+                        if (contentCols > 1) ImGui.TableNextColumn();
                         Checkbox("Lookup counts", () => config.ShowLookupCounts, v => config.ShowLookupCounts = v);
                         Checkbox("Honour lookup blur", () => config.HonourDefinitionBlur, v => config.HonourDefinitionBlur = v);
                     }
@@ -218,10 +219,11 @@ public sealed partial class ConfigWindow
                                 : "Installed FFmpeg lacks AV1/WebP support — falling back.");
                             if (ffmpeg is null)
                             {
-                                ImGui.SameLine(0, 8 * scale);
+                                var dlLabel = ffmpegDownloading ? "Downloading…" : "Download FFmpeg";
+                                UiLayout.FlowSameLine(UiLayout.ButtonWidth(dlLabel), 8 * scale);
                                 using (ImRaii.Disabled(ffmpegDownloading))
                                 {
-                                    if (ConfigStyle.AccentButton(ffmpegDownloading ? "Downloading…" : "Download FFmpeg", ConfigStyle.Emphasis))
+                                    if (ConfigStyle.AccentButton(dlLabel, ConfigStyle.Emphasis))
                                         StartManagedFfmpegDownload();
                                 }
                             }
@@ -363,7 +365,7 @@ public sealed partial class ConfigWindow
                 {
                     if (ConfigStyle.AccentButton("Import Settings from GSM", ConfigStyle.Primary))
                         ImportGsmSettings();
-                    ImGui.SameLine(0, 6 * scale);
+                    UiLayout.FlowSameLine(UiLayout.ButtonWidth("Browse config.json…"), 6 * scale);
                     if (ImGui.Button("Browse config.json…"))
                         StartBrowseGsmConfigImport();
                 }
@@ -423,6 +425,7 @@ public sealed partial class ConfigWindow
         else if (config.TranslationProvider is not (TranslationProvider.Ollama or TranslationProvider.LmStudio))
         {
             var key = settings.ApiKey;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("API key", 240f, 110f));
             if (ImGui.InputText("API key", ref key, 512, ImGuiInputTextFlags.Password))
                 settings.ApiKey = key.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
@@ -431,6 +434,7 @@ public sealed partial class ConfigWindow
         if (config.TranslationProvider != TranslationProvider.DeepL)
         {
             var model = settings.Model;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Model", 240f, 110f));
             if (ImGui.InputTextWithHint("Model", cli ? "blank: CLI default" : "", ref model, 256))
                 settings.Model = model.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
@@ -449,24 +453,28 @@ public sealed partial class ConfigWindow
         if (!cli && config.TranslationProvider != TranslationProvider.DeepL)
         {
             var backup = settings.BackupModel;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Backup model", 240f, 110f));
             if (ImGui.InputText("Backup model", ref backup, 256)) settings.BackupModel = backup.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
         }
         if (!cli)
         {
             var url = settings.Url;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("API address", 260f, 110f));
             if (ImGui.InputTextWithHint("API address", Translator.Defaults[config.TranslationProvider].Url, ref url, 512)) settings.Url = url.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
         }
         if (config.TranslationProvider == TranslationProvider.OpenAI)
         {
             var effort = settings.ReasoningEffort;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Reasoning effort", 200f, 100f));
             if (ImGui.InputTextWithHint("Reasoning effort", "blank, low, medium, high", ref effort, 32)) settings.ReasoningEffort = effort.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
         }
         if (config.TranslationProvider == TranslationProvider.DeepL)
         {
             var target = config.DeepLTargetLanguage;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("DeepL target language", 160f, 90f));
             if (ImGui.InputText("DeepL target language", ref target, 16)) config.DeepLTargetLanguage = target.Trim();
             if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
             return;
@@ -474,6 +482,7 @@ public sealed partial class ConfigWindow
         if (cli)
         {
             var path = config.TranslationProvider == TranslationProvider.Codex ? config.CodexPath : config.ClaudeCodePath;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("CLI path", 240f, 110f));
             if (ImGui.InputTextWithHint("CLI path", "blank: auto-detect", ref path, 512))
             {
                 if (config.TranslationProvider == TranslationProvider.Codex) config.CodexPath = path.Trim();
@@ -484,6 +493,7 @@ public sealed partial class ConfigWindow
         DrawTranslationLanguageControl();
         var promptKinds = new[] { "Canned translation prompt", "Canned context prompt", "Custom prompt" };
         var kind = config.UseCannedTranslationPrompt ? 0 : config.UseCannedContextPrompt ? 1 : 2;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Prompt", 240f, 110f));
         if (ImGui.Combo("Prompt", ref kind, promptKinds, promptKinds.Length))
         {
             config.UseCannedTranslationPrompt = kind == 0;
@@ -518,7 +528,7 @@ public sealed partial class ConfigWindow
         var custom = preset < 0 || customPublishSources;
         var presetNames = PublishPresets.Select(p => p.Name).Append("Custom").ToArray();
         var selected = custom ? PublishPresets.Length : preset;
-        ImGui.SetNextItemWidth(240 * scale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Feed scope", 240f, 120f));
         if (ImGui.Combo("Feed scope", ref selected, presetNames, presetNames.Length))
         {
             customPublishSources = selected >= PublishPresets.Length;
@@ -535,10 +545,10 @@ public sealed partial class ConfigWindow
         if (Advanced || custom)
         {
             Checkbox("Dialogue & subtitles", () => config.PublishTalk, v => config.PublishTalk = v);
-            ImGui.SameLine(0, 12 * scale);
+            UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Battle talk"), 12 * scale);
             Checkbox("Battle talk", () => config.PublishBattleTalk, v => config.PublishBattleTalk = v);
             Checkbox("Popups & choices", () => config.PublishPopups, v => config.PublishPopups = v);
-            ImGui.SameLine(0, 12 * scale);
+            UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Chat"), 12 * scale);
             Checkbox("Chat", () => config.PublishChat, v => config.PublishChat = v);
         }
         Checkbox("Prepend speaker name", () => config.PublishSpeaker, v => config.PublishSpeaker = v);
@@ -547,7 +557,7 @@ public sealed partial class ConfigWindow
         var portNames = PublishPorts.Select(p => $"{p.Name} ({p.Port})").Append("Custom").ToArray();
         var customPort = portIndex < 0 || customPublishPort;
         var portSelected = customPort ? PublishPorts.Length : portIndex;
-        ImGui.SetNextItemWidth(200 * scale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("WebSocket slot", 200f, 110f));
         if (ImGui.Combo("WebSocket slot", ref portSelected, portNames, portNames.Length))
         {
             customPublishPort = portSelected >= PublishPorts.Length;
@@ -568,7 +578,7 @@ public sealed partial class ConfigWindow
 
         using (ImRaii.Disabled(publisher.ClientCount == 0))
         {
-            ImGui.SameLine(0, 10 * scale);
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Send test line"), 10 * scale);
             if (ImGui.SmallButton("Send test line"))
                 publisher.SendTest();
         }
@@ -591,18 +601,24 @@ public sealed partial class ConfigWindow
         {
             if (card.IsOpen)
             {
-                var avail = Math.Max(300f * scale, ImGui.GetContentRegionAvail().X - 12f * scale);
+                var avail = MathF.Max(140f * scale, UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X);
                 var gap = 8f * scale;
-                var tileW = (avail - gap * 2f) / 3f;
+                var cols = UiLayout.FitColumns(avail, 3, 150f, gap);
+                var tileW = (avail - gap * (cols - 1)) / cols;
                 var lowEst = PerformancePresets.EstimateForPreset(config, PerformancePreset.Low, supportsWebView2);
                 var balEst = PerformancePresets.EstimateForPreset(config, PerformancePreset.Balanced, supportsWebView2);
                 var highEst = PerformancePresets.EstimateForPreset(config, PerformancePreset.High, supportsWebView2);
+                const string lowTitle = "Low / Steam Deck";
                 var lowSub = $"Built-in UI · No anim.\nSmall caches (~{lowEst.TotalMb} MB).";
+                const string balTitle = "Balanced";
                 var balSub = $"On-demand clips.\nBalanced (~{balEst.TotalMb} MB).";
+                const string highTitle = "High / Instant";
                 var highSub = $"Pre-encoded clips.\nFast mine (~{highEst.TotalMb} MB).";
-                var rowH = ConfigStyle.MeasurePresetRowHeight(tileW, lowSub, balSub, highSub);
+                var rowH = cols > 1
+                    ? ConfigStyle.MeasurePresetRowHeight(tileW, (lowTitle, lowSub), (balTitle, balSub), (highTitle, highSub))
+                    : 0f;
 
-                if (ConfigStyle.PresetTile("##perf-low", "Low / Steam Deck", lowSub,
+                if (ConfigStyle.PresetTile("##perf-low", lowTitle, lowSub,
                     detected == PerformancePreset.Low, tileW, rowH))
                 {
                     PerformancePresets.Apply(config, PerformancePreset.Low);
@@ -610,8 +626,8 @@ public sealed partial class ConfigWindow
                     resetNotice = "Applied Low / Steam Deck performance preset.";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                 }
-                ImGui.SameLine(0, gap);
-                if (ConfigStyle.PresetTile("##perf-bal", "Balanced", balSub,
+                if (cols >= 2) ImGui.SameLine(0, gap);
+                if (ConfigStyle.PresetTile("##perf-bal", balTitle, balSub,
                     detected == PerformancePreset.Balanced, tileW, rowH))
                 {
                     PerformancePresets.Apply(config, PerformancePreset.Balanced);
@@ -619,8 +635,8 @@ public sealed partial class ConfigWindow
                     resetNotice = "Applied Balanced performance preset.";
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                 }
-                ImGui.SameLine(0, gap);
-                if (ConfigStyle.PresetTile("##perf-high", "High / Instant", highSub,
+                if (cols >= 3) ImGui.SameLine(0, gap);
+                if (ConfigStyle.PresetTile("##perf-high", highTitle, highSub,
                     detected == PerformancePreset.High, tileW, rowH))
                 {
                     PerformancePresets.Apply(config, PerformancePreset.High);
@@ -639,24 +655,31 @@ public sealed partial class ConfigWindow
         {
             if (card.IsOpen)
             {
-                using (var tbl = ImRaii.Table("##perf-summary", 3, ImGuiTableFlags.SizingStretchSame))
+                var summaryCols = UiLayout.FitColumns(UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X, 3, 165f, 8f * scale);
+                using (var tbl = ImRaii.Table("##perf-summary", summaryCols, ImGuiTableFlags.SizingStretchSame))
                 {
                     if (tbl.Success)
                     {
                         ImGui.TableNextColumn();
+                        ImGui.PushTextWrapPos(0f);
                         ImGui.TextColored(ConfigStyle.Muted, "In-Game Buffers");
                         ImGui.TextColored(ConfigStyle.Primary, $"~{est.PluginProcessMb} MB");
                         ImGui.TextDisabled($"Voice {est.VoiceBufferMb} · Anim {est.AnimationBufferMb} · Caches {est.LineCachesMb + est.LookupCachesMb} MB");
+                        ImGui.PopTextWrapPos();
 
                         ImGui.TableNextColumn();
+                        ImGui.PushTextWrapPos(0f);
                         ImGui.TextColored(ConfigStyle.Muted, "WebView2 Process");
                         ImGui.TextColored(est.WebViewMb > 0 ? ConfigStyle.Secondary : ConfigStyle.Good, est.WebViewMb > 0 ? $"~{est.WebViewMb} MB" : "Off (0 MB)");
                         ImGui.TextDisabled(est.WebViewMb > 0 ? "Separate OS process" : "Using built-in ImGui");
+                        ImGui.PopTextWrapPos();
 
                         ImGui.TableNextColumn();
+                        ImGui.PushTextWrapPos(0f);
                         ImGui.TextColored(ConfigStyle.Muted, "Live Cached Items");
                         ImGui.TextUnformatted($"{service.LookupCacheCount} lookups · {service.AudioCacheCount} audio");
                         ImGui.TextDisabled($"{shots} shots ({FormatBytes(shotBytes)}) · {clips} clips ({FormatBytes(clipBytes)}) · {replays} voices ({FormatBytes(replayBytes)})");
+                        ImGui.PopTextWrapPos();
                     }
                 }
 
@@ -680,7 +703,7 @@ public sealed partial class ConfigWindow
                 DrawClipEncodingModeControl();
                 ImGui.Spacing();
                 Toggle("Cache line screenshots", config.CacheLineScreenshots, v => { config.CacheLineScreenshots = v; media.ApplyPerformanceSettings(); });
-                ImGui.SameLine(0, 18 * scale);
+                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Cache voice replays"), 18 * scale);
                 Toggle("Cache voice replays", config.CacheReplayAudio, v => { config.CacheReplayAudio = v; media.ApplyPerformanceSettings(); });
             }
         }
@@ -734,7 +757,8 @@ public sealed partial class ConfigWindow
                 Toggle("Enable controller reading mode", config.ControllerEnabled, v => config.ControllerEnabled = v);
                 if (config.ControllerEnabled)
                 {
-                    ImGui.SameLine(0, 14 * scale);
+                    var macroW = ImGui.CalcTextSize("Macro:").X + 4 * scale + ImGui.CalcTextSize("/hachidori pad").X + 6 * scale + UiLayout.SmallButtonWidth("Copy");
+                    UiLayout.FlowSameLine(macroW, 14 * scale);
                     ImGui.TextColored(ConfigStyle.Muted, "Macro:");
                     ImGui.SameLine(0, 4 * scale);
                     ImGui.TextColored(ConfigStyle.Primary, "/hachidori pad");
@@ -809,14 +833,15 @@ public sealed partial class ConfigWindow
         {
             if (card.IsOpen)
             {
-                using (var tbl = ImRaii.Table("##ctrl-flags", 2, ImGuiTableFlags.SizingStretchSame))
+                var flagCols = UiLayout.FitColumns(UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X, 2, 220f, 8f * scale);
+                using (var tbl = ImRaii.Table("##ctrl-flags", flagCols, ImGuiTableFlags.SizingStretchSame))
                 {
                     if (tbl.Success)
                     {
                         ImGui.TableNextColumn();
                         Checkbox("Auto-scan under cursor", () => config.ControllerAutoScan, v => config.ControllerAutoScan = v);
                         Checkbox("Show button hints", () => config.ControllerShowHints, v => config.ControllerShowHints = v);
-                        ImGui.TableNextColumn();
+                        if (flagCols > 1) ImGui.TableNextColumn();
                         Checkbox("PlayStation labels", () => config.ControllerPlayStationLabels, v => config.ControllerPlayStationLabels = v);
                         if (PlatformInfo.Current.IsSteamDeck)
                         {
@@ -834,13 +859,19 @@ public sealed partial class ConfigWindow
                         }
                     }
                 }
+                if (config.ControllerShowHints)
+                {
+                    DrawControllerHintsPositionControl();
+                    Checkbox("Compact button hints", () => config.ControllerCompactHints, v => config.ControllerCompactHints = v);
+                    HelpMarker("Shows only the core actions (move, mine/look up, audio, entry, backlog, exit) so the hints card stays minimal.");
+                }
                 if (!config.ControllerAutoScan)
                     DrawControllerScanButtonControl();
 
                 if (Advanced)
                 {
                     AdvancedDivider();
-                    using (var tbl = ImRaii.Table("##ctrl-adv-flags", 2, ImGuiTableFlags.SizingStretchSame))
+                    using (var tbl = ImRaii.Table("##ctrl-adv-flags", flagCols, ImGuiTableFlags.SizingStretchSame))
                     {
                         if (tbl.Success)
                         {
@@ -849,7 +880,7 @@ public sealed partial class ConfigWindow
                             Checkbox("Auto-open backlog in cutscenes", () => config.ControllerAutoOpenBacklog, v => config.ControllerAutoOpenBacklog = v);
                             HelpMarker("When opening controller mode during a cutscene with no dialogue box on screen (e.g. during animations after advancing a line), automatically open the backlog at the previous line. Never triggers in freeroam.");
                             Checkbox("Include chat in backlog", () => config.ControllerBacklogIncludeChat, v => config.ControllerBacklogIncludeChat = v);
-                            ImGui.TableNextColumn();
+                            if (flagCols > 1) ImGui.TableNextColumn();
                             Checkbox("Pin line on auto-advance", () => config.ControllerPinOnAdvance, v => config.ControllerPinOnAdvance = v);
                             Checkbox("Exit when dialogue closes", () => config.ControllerExitWhenDialogueCloses, v => config.ControllerExitWhenDialogueCloses = v);
                             Checkbox("Hide screen tint while active", () => config.ControllerHideScreenTint, v => config.ControllerHideScreenTint = v);
@@ -870,6 +901,7 @@ public sealed partial class ConfigWindow
                 void BindCombo(string label, Func<GamepadButtons> get, Action<GamepadButtons> set)
                 {
                     var idx = Math.Max(0, Array.IndexOf(BindChoices, get()));
+                    ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth(label, 190f, 100f));
                     if (ImGui.Combo(label, ref idx, bindLabels, bindLabels.Length))
                     {
                         set(BindChoices[idx]);
@@ -912,7 +944,7 @@ public sealed partial class ConfigWindow
                     using var indent = ImRaii.PushIndent();
                     DrawVoicedBlurExceptNonSpokenControl();
                     Checkbox("Reveal on mouse hover", () => config.VoicedBlurRevealOnHover, v => config.VoicedBlurRevealOnHover = v);
-                    ImGui.SameLine(0, 14 * scale);
+                    UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Reveal when voice finishes"), 14 * scale);
                     Checkbox("Reveal when voice finishes", () => config.VoicedBlurRevealAfterVoice, v => config.VoicedBlurRevealAfterVoice = v);
                     Checkbox("Include battle talk", () => config.VoicedBlurIncludeBattleTalk, v => config.VoicedBlurIncludeBattleTalk = v);
                     DrawVoicedBlurStrengthControl();
@@ -940,9 +972,9 @@ public sealed partial class ConfigWindow
             if (card.IsOpen)
             {
                 Checkbox("Enable reader overlay", () => config.ReaderEnabled, v => config.ReaderEnabled = v);
-                ImGui.SameLine(0, 14 * scale);
+                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Only during dialogue"), 14 * scale);
                 Checkbox("Only during dialogue", () => config.ReaderAutoShowWithDialogue, v => config.ReaderAutoShowWithDialogue = v);
-                ImGui.SameLine(0, 14 * scale);
+                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Show history"), 14 * scale);
                 Checkbox("Show history", () => config.ReaderShowHistory, v => config.ReaderShowHistory = v);
                 DrawReaderAnchorControl();
                 DrawReaderFontSizeControl();
@@ -950,7 +982,7 @@ public sealed partial class ConfigWindow
                 {
                     AdvancedDivider();
                     Checkbox("Lock window", () => config.ReaderLocked, v => config.ReaderLocked = v);
-                    ImGui.SameLine(0, 14 * scale);
+                    UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Hide text until hovered"), 14 * scale);
                     Checkbox("Hide text until hovered", () => config.ReaderHideUntilHovered, v => config.ReaderHideUntilHovered = v);
                     DrawReaderOpacityControl();
                 }
@@ -962,9 +994,9 @@ public sealed partial class ConfigWindow
             if (card.IsOpen)
             {
                 Checkbox("Dialogue & cutscenes", () => config.CaptureTalk, v => config.CaptureTalk = v);
-                ImGui.SameLine(0, 14 * scale);
+                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Battle talk"), 14 * scale);
                 Checkbox("Battle talk", () => config.CaptureBattleTalk, v => config.CaptureBattleTalk = v);
-                ImGui.SameLine(0, 14 * scale);
+                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Chat"), 14 * scale);
                 Checkbox("Chat", () => config.CaptureChat, v => config.CaptureChat = v);
 
                 ImGui.Spacing();
@@ -978,7 +1010,8 @@ public sealed partial class ConfigWindow
                 if (Advanced && Section("capture-channels", "Captured Chat Channels", defaultOpen: false))
                 {
                     using var disabled = ImRaii.Disabled(!config.CaptureChat);
-                    using var table = ImRaii.Table("##chat-channels-grid", 3, ImGuiTableFlags.SizingStretchSame);
+                    var chanCols = UiLayout.FitColumns(UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X, 3, 165f, 6f * scale);
+                    using var table = ImRaii.Table("##chat-channels-grid", chanCols, ImGuiTableFlags.SizingStretchSame);
                     if (table.Success)
                     {
                         foreach (var channel in SelectableChannels)
@@ -1008,7 +1041,7 @@ public sealed partial class ConfigWindow
         // Compact source switcher at top so users only see settings for their active dictionary source
         var sourceChoices = new[] { "Built-in Dictionaries (local .zip)", "Hachidori Browser Extension" };
         var sourceIdx = source == DictionarySource.BuiltIn ? 0 : 1;
-        ImGui.SetNextItemWidth(280 * scale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Dictionary source", 280f, 140f));
         if (ImGui.Combo("Dictionary source", ref sourceIdx, sourceChoices, sourceChoices.Length))
         {
             SelectDictionarySource(sourceIdx == 0 ? DictionarySource.BuiltIn : DictionarySource.HachidoriBrowser);
@@ -1028,7 +1061,7 @@ public sealed partial class ConfigWindow
                 {
                     if (ConfigStyle.AccentButton("Import .zip…", ConfigStyle.Primary))
                         StartBrowseZipImport();
-                    ImGui.SameLine(0, 6 * scale);
+                    UiLayout.FlowSameLine(UiLayout.ButtonWidth("Import Yomitan settings…"), 6 * scale);
                     using (ImRaii.Disabled(yomitanImporting))
                     {
                         if (ImGui.Button("Import Yomitan settings…"))
@@ -1036,11 +1069,11 @@ public sealed partial class ConfigWindow
                     }
                     if (ImGui.IsItemHovered())
                         ImGui.SetTooltip("Import a Yomitan Settings JSON backup (Settings → Backup → Export Settings) to copy your Anki Card Mapping and dictionary priority order.");
-                    ImGui.SameLine(0, 6 * scale);
+                    UiLayout.FlowSameLine(UiLayout.ButtonWidth("Install JMdict (EN)"), 6 * scale);
                     if (ImGui.Button("Install JMdict (EN)"))
                         _ = off.ImportFromUrlAsync(StandaloneDictionaries.StarterJmdictUrl, "JMdict (English)")
                             .ContinueWith(_ => { service.ClearCache(); doctor.RunNow(); });
-                    ImGui.SameLine(0, 6 * scale);
+                    UiLayout.FlowSameLine(UiLayout.ButtonWidth("Install FFXIV Dict"), 6 * scale);
                     if (ImGui.Button("Install FFXIV Dict"))
                         _ = off.ImportFromUrlAsync(FfxivDictionary.DownloadUrl, FfxivDictionary.Title)
                             .ContinueWith(_ => { service.ClearCache(); doctor.RunNow(); });
@@ -1048,9 +1081,11 @@ public sealed partial class ConfigWindow
 
                 if (Advanced || PlatformInfo.Current.IsWine)
                 {
-                    ImGui.SetNextItemWidth(Math.Max(200 * scale, ImGui.GetContentRegionAvail().X - 96 * scale));
+                    var importBtnW = UiLayout.ButtonWidth("Import") + 10 * scale;
+                    var pathAvail = MathF.Max(140 * scale, UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X - importBtnW - 6 * scale);
+                    ImGui.SetNextItemWidth(pathAvail);
                     ImGui.InputTextWithHint("##zip-path", PlatformInfo.Current.IsWine ? "Or paste path to a .zip (e.g. ~/Downloads/dict.zip)…" : "Or paste path to a .zip dictionary…", ref zipPathInput, 512);
-                    ImGui.SameLine(0, 6 * scale);
+                    UiLayout.FlowSameLine(importBtnW, 6 * scale);
                     using (ImRaii.Disabled(off.Importing || string.IsNullOrWhiteSpace(zipPathInput)))
                     {
                         if (ImGui.Button("Import##zip-path-go"))
@@ -1077,9 +1112,12 @@ public sealed partial class ConfigWindow
                     using var tbl = ImRaii.Table("##local-dicts-tbl", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
                     if (tbl.Success)
                     {
+                        var sizeColW = UiLayout.ColumnWidth(70f, 16f, "999.9 MB", "Size");
+                        var orderButtonsW = UiLayout.SmallButtonWidth("↑") + UiLayout.SmallButtonWidth("↓") + UiLayout.SmallButtonWidth("×") + 22f * scale;
+                        var orderColW = MathF.Max(UiLayout.ColumnWidth(108f, 16f, "Order / Remove"), orderButtonsW);
                         ImGui.TableSetupColumn("Dictionary", ImGuiTableColumnFlags.WidthStretch);
-                        ImGui.TableSetupColumn("Size", ImGuiTableColumnFlags.WidthFixed, 70 * scale);
-                        ImGui.TableSetupColumn("Order / Remove", ImGuiTableColumnFlags.WidthFixed, 108 * scale);
+                        ImGui.TableSetupColumn("Size", ImGuiTableColumnFlags.WidthFixed, sizeColW);
+                        ImGui.TableSetupColumn("Order / Remove", ImGuiTableColumnFlags.WidthFixed, orderColW);
 
                         foreach (var d in localDicts)
                         {
@@ -1134,9 +1172,9 @@ public sealed partial class ConfigWindow
 
                 if (offline is { } offMode)
                 {
-                    ImGui.SameLine(0, 8 * scale);
                     if (!config.OfflineMode)
                     {
+                        UiLayout.FlowSameLine(UiLayout.ButtonWidth("Enable Offline Sync"), 8 * scale);
                         using (ImRaii.Disabled(!service.Link.Connected || offMode.Sync.Running))
                         {
                             if (ImGui.Button("Enable Offline Sync"))
@@ -1145,15 +1183,17 @@ public sealed partial class ConfigWindow
                     }
                     else
                     {
+                        UiLayout.FlowSameLine(UiLayout.ButtonWidth("Sync Now"), 8 * scale);
                         using (ImRaii.Disabled(!service.Link.Connected || offMode.Sync.Running))
                         {
                             if (ImGui.Button("Sync Now"))
                                 _ = offMode.SyncNowAsync();
                         }
-                        ImGui.SameLine(0, 8 * scale);
+                        var deleteLabel = confirmRemoveOffline ? "Confirm delete offline copy" : "Delete Offline Copy";
+                        UiLayout.FlowSameLine(UiLayout.ButtonWidth(deleteLabel), 8 * scale);
                         using (ImRaii.Disabled(offMode.Sync.Running))
                         {
-                            if (ImGui.Button(confirmRemoveOffline ? "Confirm delete offline copy" : "Delete Offline Copy"))
+                            if (ImGui.Button(deleteLabel))
                             {
                                 if (confirmRemoveOffline)
                                 {
@@ -1250,14 +1290,14 @@ public sealed partial class ConfigWindow
                 {
                     var idx = imported.SelectedProfileIndex;
                     var names = imported.ProfileNames.ToArray();
-                    ImGui.SetNextItemWidth(180 * scale);
+                    ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Yomitan profile", 180f, 110f));
                     if (ImGui.Combo("Yomitan profile##yomitan-prof", ref idx, names, names.Length))
                     {
                         try { ApplyYomitanSettings(rawJson, idx); }
                         catch (Exception ex) { yomitanNotice = $"Profile switch failed: {ex.Message}"; yomitanNoticeIsError = true; }
                     }
                     if (imported.HasAnkiMapping)
-                        ImGui.SameLine(0, 8 * scale);
+                        UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Open Card Mapping"), 8 * scale);
                 }
 
                 if (imported.HasAnkiMapping && ImGui.SmallButton("Open Card Mapping##yomitan-map"))
@@ -1295,7 +1335,7 @@ public sealed partial class ConfigWindow
                 yomitanNotice = $"Re-applied Yomitan priority order ({matched} installed dict{(matched == 1 ? "" : "s")} matched).";
                 yomitanNoticeIsError = false;
             }
-            ImGui.SameLine(0, 6 * scale);
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Clear list"), 6 * scale);
         }
         if (ImGui.SmallButton("Clear list##yomitan-clear"))
         {
@@ -1307,9 +1347,9 @@ public sealed partial class ConfigWindow
         using var tbl = ImRaii.Table("##yomitan-dict-checklist", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
         if (tbl.Success)
         {
-            ImGui.TableSetupColumn("#", ImGuiTableColumnFlags.WidthFixed, 26 * scale);
+            ImGui.TableSetupColumn("#", ImGuiTableColumnFlags.WidthFixed, UiLayout.ColumnWidth(26f, 12f, "99."));
             ImGui.TableSetupColumn("Dictionary (priority order)", ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, 96 * scale);
+            ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthFixed, UiLayout.ColumnWidth(96f, 16f, "○ import .zip", "✓ installed"));
 
             for (var i = 0; i < enabledHints.Count; i++)
             {

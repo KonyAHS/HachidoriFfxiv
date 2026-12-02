@@ -204,5 +204,73 @@ static class CursorChecks
               && ControllerBacklogState.ShouldFireGamepadBlurToggle(hasBinding: true, cutsceneOnly: true, inCutsceneOrDialogue: true)
               && ControllerBacklogState.ShouldFireGamepadBlurToggle(hasBinding: true, cutsceneOnly: false, inCutsceneOrDialogue: false),
             "outside-controller-mode gamepad blur toggle respects binding and optional cutscene/dialogue guard");
+
+        // Controller hints panel wrapping & dialogue-avoiding auto placement.
+        var wrappedRows = ControllerHintsLayout.WrapItems([120f, 110f, 130f, 100f], maxRowWidth: 260f, gap: 12f);
+        check(wrappedRows.Count == 2
+              && wrappedRows[0].StartIndex == 0 && wrappedRows[0].Count == 2
+              && wrappedRows[1].StartIndex == 2 && wrappedRows[1].Count == 2,
+            "controller hints wrap cleanly across rows when text size expands chip widths");
+
+        var vp = new UiScreenRect(0f, 0f, 1920f, 1080f);
+        float[] largeChips = [180f, 130f, 140f, 150f, 145f, 155f, 140f, 160f];
+
+        // When no dialogue occupies the bottom-center, Auto uses the clean bottom bar.
+        var clearPlacement = ControllerHintsLayout.Solve(
+            ControllerHintsPosition.Auto, vp, largeChips,
+            rowHeight: 30f, itemGap: 14f, rowGap: 8f, padX: 14f, padY: 10f, margin: 16f, textScale: 1.5f,
+            measureHeaderHeight: null,
+            obstacles: [new HintsObstacle(new UiScreenRect(660f, 0f, 1260f, 180f), 6f)]);
+        check(clearPlacement.ResolvedSlot == ControllerHintsPosition.Bottom
+              && clearPlacement.OverlapScore <= 0.01f
+              && clearPlacement.PanelRect.MinX >= vp.MinX && clearPlacement.PanelRect.MaxX <= vp.MaxX
+              && clearPlacement.PanelRect.MinY >= vp.MinY && clearPlacement.PanelRect.MaxY <= vp.MaxY,
+            "auto controller hints stay inside viewport and use bottom bar when bottom-center is clear");
+
+        // When FFXIV's Talk box occupies bottom-center and a popup sits above it, Auto moves clear into a corner.
+        var talkRect = new UiScreenRect(560f, 890f, 1360f, 1070f);
+        var popupRect = new UiScreenRect(700f, 520f, 1220f, 890f);
+        var bannerRect = new UiScreenRect(660f, 0f, 1260f, 180f);
+        var dialogueObstacles = new List<HintsObstacle>
+        {
+            new(talkRect, 24f),
+            new(popupRect, 10f),
+            new(bannerRect, 6f),
+        };
+        var avoidTalk = ControllerHintsLayout.Solve(
+            ControllerHintsPosition.Auto, vp, largeChips,
+            rowHeight: 30f, itemGap: 14f, rowGap: 8f, padX: 14f, padY: 10f, margin: 16f, textScale: 1.5f,
+            measureHeaderHeight: null,
+            obstacles: dialogueObstacles);
+        check(avoidTalk.ResolvedSlot == ControllerHintsPosition.BottomRight
+              && avoidTalk.PanelRect.IntersectionArea(talkRect) <= 0.01f
+              && avoidTalk.PanelRect.IntersectionArea(popupRect) <= 0.01f
+              && avoidTalk.PanelRect.MaxX <= vp.MaxX && avoidTalk.PanelRect.MaxY <= vp.MaxY,
+            "auto controller hints move out of FFXIV's Talk box into a clear bottom-right corner");
+
+        // If bottom-right is also obstructed (e.g. narrow screen or wide dialogue), Auto climbs to TopRight.
+        var narrowVp = new UiScreenRect(0f, 0f, 1280f, 800f);
+        var wideBottomTalk = new UiScreenRect(180f, 640f, 1180f, 795f);
+        var topRightFallback = ControllerHintsLayout.Solve(
+            ControllerHintsPosition.Auto, narrowVp, largeChips,
+            rowHeight: 34f, itemGap: 14f, rowGap: 8f, padX: 14f, padY: 10f, margin: 14f, textScale: 1.6f,
+            measureHeaderHeight: null,
+            obstacles: [new HintsObstacle(wideBottomTalk, 24f), new HintsObstacle(new UiScreenRect(360f, 0f, 920f, 170f), 6f)]);
+        check(topRightFallback.ResolvedSlot == ControllerHintsPosition.TopRight
+              && topRightFallback.PanelRect.IntersectionArea(wideBottomTalk) <= 0.01f
+              && topRightFallback.PanelRect.MaxX <= narrowVp.MaxX && topRightFallback.PanelRect.MinX >= narrowVp.MinX,
+            "auto controller hints fall back to top-right when bottom-right overlaps dialogue");
+
+        // Explicit user preference is honored and still clamped cleanly inside viewport even with huge text.
+        var explicitTop = ControllerHintsLayout.Solve(
+            ControllerHintsPosition.Top, narrowVp, [500f, 500f, 500f],
+            rowHeight: 42f, itemGap: 16f, rowGap: 10f, padX: 16f, padY: 12f, margin: 16f, textScale: 2.2f,
+            measureHeaderHeight: _ => 48f,
+            obstacles: dialogueObstacles);
+        check(explicitTop.ResolvedSlot == ControllerHintsPosition.Top
+              && explicitTop.Rows.Count >= 2
+              && explicitTop.PanelRect.MinX >= narrowVp.MinX && explicitTop.PanelRect.MaxX <= narrowVp.MaxX
+              && explicitTop.PanelRect.MinY >= narrowVp.MinY && explicitTop.PanelRect.MaxY <= narrowVp.MaxY,
+            "explicit controller hints placement wraps and clamps inside viewport at very large font sizes");
     }
 }

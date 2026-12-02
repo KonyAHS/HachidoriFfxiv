@@ -28,20 +28,25 @@ public sealed partial class ConfigWindow
         {
             if (card.IsOpen)
             {
-                var avail = Math.Max(280f * scale, ImGui.GetContentRegionAvail().X - 12f * scale);
+                var avail = MathF.Max(140f * scale, UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X);
                 var gap = 8f * scale;
-                var tileW = (avail - gap) / 2f;
+                var cols = UiLayout.FitColumns(avail, 2, 210f, gap);
+                var tileW = (avail - gap * (cols - 1)) / cols;
+                const string builtInTitle = "Built-in Dictionaries";
                 const string builtInSub = "Import Yomitan .zip dictionaries directly into the plugin and map Anki fields here.";
+                const string extTitle = "Hachidori Browser Extension";
                 const string extSub = "Link with the Hachidori browser extension through Anki to share its dictionaries and templates.";
-                var rowH = ConfigStyle.MeasurePresetRowHeight(tileW, builtInSub, extSub);
+                var rowH = cols > 1
+                    ? ConfigStyle.MeasurePresetRowHeight(tileW, (builtInTitle, builtInSub), (extTitle, extSub))
+                    : 0f;
 
-                if (ConfigStyle.PresetTile("##src-builtin", "Built-in Dictionaries", builtInSub,
+                if (ConfigStyle.PresetTile("##src-builtin", builtInTitle, builtInSub,
                     source == DictionarySource.BuiltIn, tileW, rowH))
                 {
                     SelectDictionarySource(DictionarySource.BuiltIn);
                 }
-                ImGui.SameLine(0, gap);
-                if (ConfigStyle.PresetTile("##src-ext", "Hachidori Browser Extension", extSub,
+                if (cols > 1) ImGui.SameLine(0, gap);
+                if (ConfigStyle.PresetTile("##src-ext", extTitle, extSub,
                     source == DictionarySource.HachidoriBrowser, tileW, rowH))
                 {
                     SelectDictionarySource(DictionarySource.HachidoriBrowser);
@@ -57,17 +62,23 @@ public sealed partial class ConfigWindow
         {
             if (card.IsOpen)
             {
-                var avail = Math.Max(300f * scale, ImGui.GetContentRegionAvail().X - 12f * scale);
+                var avail = MathF.Max(140f * scale, UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X);
                 var gap = 8f * scale;
-                var tileW = (avail - gap * 2f) / 3f;
+                var cols = UiLayout.FitColumns(avail, 3, 150f, gap);
+                var tileW = (avail - gap * (cols - 1)) / cols;
+                const string gsmTitle = "Keep GSM";
                 const string gsmSub = "Shift hover + GSM feed.\nNo duplicate capture.";
+                const string lightTitle = "Lightweight";
                 const string lightSub = "Shift hover · Still shots.\nVoice clips · Low CPU.";
+                const string fullTitle = "Full Media";
                 var fullSub = PlatformInfo.Current.SupportsWebView2Overlay
                     ? "Instant hover · Clips.\nVoice · WebView2 UI."
                     : "Instant hover · Clips.\nVoice · Themed UI.";
-                var rowH = ConfigStyle.MeasurePresetRowHeight(tileW, gsmSub, lightSub, fullSub);
+                var rowH = cols > 1
+                    ? ConfigStyle.MeasurePresetRowHeight(tileW, (gsmTitle, gsmSub), (lightTitle, lightSub), (fullTitle, fullSub))
+                    : 0f;
 
-                if (ConfigStyle.PresetTile("##style-gsm", "Keep GSM", gsmSub,
+                if (ConfigStyle.PresetTile("##style-gsm", gsmTitle, gsmSub,
                     config.SetupStyle == SetupStyle.KeepGsm, tileW, rowH))
                 {
                     PerformancePresets.ApplySetupStyle(config, SetupStyle.KeepGsm);
@@ -77,8 +88,8 @@ public sealed partial class ConfigWindow
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                     doctor.RunNow();
                 }
-                ImGui.SameLine(0, gap);
-                if (ConfigStyle.PresetTile("##style-light", "Lightweight", lightSub,
+                if (cols >= 2) ImGui.SameLine(0, gap);
+                if (ConfigStyle.PresetTile("##style-light", lightTitle, lightSub,
                     config.SetupStyle == SetupStyle.Lightweight, tileW, rowH))
                 {
                     PerformancePresets.ApplySetupStyle(config, SetupStyle.Lightweight);
@@ -88,8 +99,8 @@ public sealed partial class ConfigWindow
                     resetNoticeUntil = DateTime.UtcNow.AddSeconds(4);
                     doctor.RunNow();
                 }
-                ImGui.SameLine(0, gap);
-                if (ConfigStyle.PresetTile("##style-full", "Full Media", fullSub,
+                if (cols >= 3) ImGui.SameLine(0, gap);
+                if (ConfigStyle.PresetTile("##style-full", fullTitle, fullSub,
                     config.SetupStyle == SetupStyle.FullMedia, tileW, rowH))
                 {
                     PerformancePresets.ApplySetupStyle(config, SetupStyle.FullMedia);
@@ -124,7 +135,7 @@ public sealed partial class ConfigWindow
                         {
                             if (ConfigStyle.AccentButton("Import Yomitan .zip…", ConfigStyle.Primary))
                                 StartBrowseZipImport();
-                            ImGui.SameLine(0, 6 * scale);
+                            UiLayout.FlowSameLine(UiLayout.ButtonWidth("Import Yomitan settings…"), 6 * scale);
                             using (ImRaii.Disabled(yomitanImporting))
                             {
                                 if (ImGui.Button("Import Yomitan settings…"))
@@ -132,7 +143,7 @@ public sealed partial class ConfigWindow
                             }
                             if (ImGui.IsItemHovered())
                                 ImGui.SetTooltip("Import a Yomitan Settings JSON backup (Settings → Backup → Export Settings) to copy your Anki Card Mapping and dictionary priority order.");
-                            ImGui.SameLine(0, 6 * scale);
+                            UiLayout.FlowSameLine(UiLayout.ButtonWidth("Install JMdict (EN)"), 6 * scale);
                             if (ImGui.Button("Install JMdict (EN)"))
                                 _ = off.ImportFromUrlAsync(StandaloneDictionaries.StarterJmdictUrl, "JMdict (English)")
                                     .ContinueWith(_ => { service.ClearCache(); doctor.RunNow(); });
@@ -168,7 +179,7 @@ public sealed partial class ConfigWindow
                     }
                     if (service.Link.Connected && !config.OfflineMode && offline is { } offSync)
                     {
-                        ImGui.SameLine(0, 6 * scale);
+                        UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Enable Offline Sync"), 6 * scale);
                         using (ImRaii.Disabled(offSync.Sync.Running))
                         {
                             if (ImGui.SmallButton("Enable Offline Sync"))
@@ -212,7 +223,7 @@ public sealed partial class ConfigWindow
 
                 if (openSearchSample is not null && dictReady)
                 {
-                    ImGui.SameLine(0, 8 * scale);
+                    UiLayout.FlowSameLine(UiLayout.ButtonWidth("Try Sample Sentence"), 8 * scale);
                     if (ImGui.Button("Try Sample Sentence"))
                         openSearchSample(SearchWindow.SampleLine);
                 }
@@ -252,9 +263,11 @@ public sealed partial class ConfigWindow
                 using var tbl = ImRaii.Table("##doctor-tbl", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
                 if (tbl.Success)
                 {
-                    ImGui.TableSetupColumn("Component", ImGuiTableColumnFlags.WidthFixed, 130 * scale);
+                    var compW = UiLayout.ColumnWidth(130f, 26f, doctor.Checks.Select(c => c.Label).ToArray());
+                    var actW = UiLayout.ColumnWidth(126f, 24f, doctor.Checks.Select(c => c.ActionLabel ?? string.Empty).ToArray());
+                    ImGui.TableSetupColumn("Component", ImGuiTableColumnFlags.WidthFixed, compW);
                     ImGui.TableSetupColumn("Status", ImGuiTableColumnFlags.WidthStretch);
-                    ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthFixed, 126 * scale);
+                    ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthFixed, actW);
 
                     foreach (var check in doctor.Checks)
                     {
@@ -272,7 +285,9 @@ public sealed partial class ConfigWindow
                         ImGui.TextUnformatted(check.Label);
 
                         ImGui.TableNextColumn();
+                        ImGui.PushTextWrapPos(0f);
                         ImGui.TextColored(check.Severity is DoctorSeverity.Error or DoctorSeverity.Warn ? col : ConfigStyle.Muted, check.Detail);
+                        ImGui.PopTextWrapPos();
 
                         ImGui.TableNextColumn();
                         if (!string.IsNullOrEmpty(check.ActionLabel) && !string.IsNullOrEmpty(check.ActionId))
@@ -298,7 +313,8 @@ public sealed partial class ConfigWindow
                 using var tbl = ImRaii.Table("##guide-commands", 2, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
                 if (tbl.Success)
                 {
-                    ImGui.TableSetupColumn("Command", ImGuiTableColumnFlags.WidthFixed, 160 * scale);
+                    var cmdColW = UiLayout.ColumnWidth(160f, 20f, "/hachidori pictures", "/hachidori backlog");
+                    ImGui.TableSetupColumn("Command", ImGuiTableColumnFlags.WidthFixed, cmdColW);
                     ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthStretch);
                     foreach (var (cmd, desc) in new[]
                     {
@@ -318,7 +334,7 @@ public sealed partial class ConfigWindow
                         ImGui.TableNextColumn();
                         ImGui.TextColored(ConfigStyle.Primary, cmd);
                         ImGui.TableNextColumn();
-                        ImGui.TextUnformatted(desc);
+                        ImGui.TextWrapped(desc);
                     }
                 }
             }
@@ -368,10 +384,11 @@ public sealed partial class ConfigWindow
 
         if (clearStats is not null)
         {
-            ImGui.SameLine(0, 12 * scale);
+            var clearLabel = confirmClearStats ? "Click again to delete all stats" : "Delete Immersion Stats";
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(clearLabel), 12 * scale);
             using (ImRaii.PushColor(ImGuiCol.Button, confirmClearStats ? ConfigStyle.Bad with { W = 0.65f } : new Vector4(0.28f, 0.16f, 0.16f, 0.75f)))
             {
-                if (ImGui.SmallButton(confirmClearStats ? "Click again to delete all stats" : "Delete Immersion Stats"))
+                if (ImGui.SmallButton(clearLabel))
                 {
                     if (confirmClearStats)
                     {

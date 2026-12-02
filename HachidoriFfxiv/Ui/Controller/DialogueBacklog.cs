@@ -84,6 +84,9 @@ public sealed class DialogueBacklog : IDisposable
     /// <summary>Whether the drawer was opened standalone (e.g. /hachidori backlog without controller mode).</summary>
     public bool Standalone { get; private set; }
 
+    /// <summary>Screen-space bounds of the open backlog window on the previous frame.</summary>
+    public (Vector2 Min, Vector2 Max)? Bounds => Open && windowMax.X > windowMin.X && windowMax.Y > windowMin.Y ? (windowMin, windowMax) : null;
+
     public bool ContainsPoint(Vector2 pos) =>
         Open && pos.X >= windowMin.X && pos.X <= windowMax.X && pos.Y >= windowMin.Y && pos.Y <= windowMax.Y;
 
@@ -241,18 +244,25 @@ public sealed class DialogueBacklog : IDisposable
         var draw = ImGui.GetForegroundDrawList();
         var font = ImGui.GetFont();
         var size = ImGui.GetFontSize();
+        var scale = ImGuiHelpers.GlobalScale;
         var text = replayNotice;
-        var width = ImGui.CalcTextSize(text).X;
-        var pos = new Vector2(viewport.Pos.X + (viewport.Size.X - width) * 0.5f, viewport.Pos.Y + viewport.Size.Y - size * 3.8f);
+        var margin = 16f * scale;
         var pad = new Vector2(size * 0.65f, size * 0.32f);
+        var maxTextW = MathF.Max(120f * scale, MathF.Min(viewport.Size.X - (margin + pad.X) * 2f, 440f * UiLayout.TextScale));
+        var textSize = ImGui.CalcTextSize(text, false, maxTextW);
+        var boxSize = textSize + pad * 2f;
+        // Anchor top-right so it never covers FFXIV's bottom dialogue box or Dalamud's top-center banner.
+        var boxMin = new Vector2(
+            Math.Clamp(viewport.Pos.X + viewport.Size.X - margin - boxSize.X, viewport.Pos.X + margin, viewport.Pos.X + viewport.Size.X - margin - boxSize.X),
+            viewport.Pos.Y + margin);
         var accent = CssColor.ToAbgr(PopupTheme.Current.Accent with { W = 0.85f });
-        draw.AddRectFilled(pos - pad, pos + new Vector2(width, size) + pad, 0xCC10131C, size * 0.5f);
-        draw.AddRect(pos - pad, pos + new Vector2(width, size) + pad, accent, size * 0.5f);
-        draw.AddText(font, size, pos, 0xFFFFFFFF, text);
+        draw.AddRectFilled(boxMin, boxMin + boxSize, 0xCC10131C, size * 0.45f);
+        draw.AddRect(boxMin, boxMin + boxSize, accent, size * 0.45f);
+        draw.AddText(font, size, boxMin + pad, 0xFFFFFFFF, text, maxTextW);
     }
 
     /// <summary>Draws the backlog drawer and records clipped screen-space glyph cells for controller scanning.</summary>
-    public void Draw(bool controllerActive)
+    public void Draw(bool controllerActive, float hintsBottomReserve = 0f)
     {
         renderedLines.Clear();
         if (!Open)
@@ -278,13 +288,18 @@ public sealed class DialogueBacklog : IDisposable
 
         var vp = ImGui.GetMainViewport();
         var scale = ImGuiHelpers.GlobalScale;
-        var drawerW = MathF.Min(vp.Size.X * 0.74f, 880f * scale);
-        var drawerH = MathF.Min(vp.Size.Y * 0.48f, 430f * scale);
-        var hintsReserve = config.ControllerShowHints && controllerActive ? 54f * scale : 28f * scale;
+        var textScale = UiLayout.TextScale;
+        var drawerW = MathF.Min(vp.Size.X * 0.88f, MathF.Max(vp.Size.X * 0.74f, 880f * textScale));
+        drawerW = MathF.Min(drawerW, MathF.Max(320f * scale, vp.Size.X - 32f * scale));
+        var drawerH = MathF.Min(vp.Size.Y * 0.56f, MathF.Max(430f * scale, 430f * textScale));
+        var hintsReserve = controllerActive && hintsBottomReserve > 0f
+            ? hintsBottomReserve
+            : 24f * scale;
         var pos = new Vector2(
             vp.Pos.X + (vp.Size.X - drawerW) * 0.5f,
             vp.Pos.Y + vp.Size.Y - drawerH - hintsReserve);
-        pos.Y = MathF.Max(vp.Pos.Y + 24f * scale, pos.Y);
+        pos.Y = MathF.Max(vp.Pos.Y + 20f * scale, pos.Y);
+        drawerH = MathF.Min(drawerH, MathF.Max(180f * scale, vp.Pos.Y + vp.Size.Y - hintsReserve - pos.Y));
 
         ImGui.SetNextWindowPos(pos, ImGuiCond.Always);
         ImGui.SetNextWindowSize(new Vector2(drawerW, drawerH), ImGuiCond.Always);
@@ -317,7 +332,9 @@ public sealed class DialogueBacklog : IDisposable
             ImGuiHelpers.ScaledDummy(3f);
 
             var avail = ImGui.GetContentRegionAvail();
-            var sidebarW = showSidebar ? MathF.Min(210f * scale, avail.X * 0.28f) : 0f;
+            var sidebarW = showSidebar ? MathF.Min(MathF.Max(210f * textScale, 210f * scale), avail.X * 0.34f) : 0f;
+            if (showSidebar && avail.X - sidebarW - 10f * scale < 220f * scale)
+                showSidebar = false;
             var listW = showSidebar ? MathF.Max(200f * scale, avail.X - sidebarW - 10f * scale) : avail.X;
 
             DrawLineList(selectedIdx, listW, avail.Y, controllerActive, scale, accentCol, accentVec);
@@ -335,63 +352,90 @@ public sealed class DialogueBacklog : IDisposable
     {
         var backOffset = filteredLines.Count - 1 - selectedIdx;
         var offsetText = backOffset == 0 ? "Latest" : $"-{backOffset}";
+        var contentMaxX = ImGui.GetWindowContentRegionMax().X;
+        var startY = ImGui.GetCursorPosY();
 
-        ImGui.TextColored(accentVec, "Dialogue Backlog");
-        ImGui.SameLine(0f, 10f * scale);
-        ImGui.TextDisabled($"{offsetText}  ({selectedIdx + 1}/{filteredLines.Count})");
-
-        if (State.PinnedFromLiveLineId is not null)
-        {
-            ImGui.SameLine(0f, 12f * scale);
-            ImGui.TextColored(new Vector4(0.98f, 0.78f, 0.36f, 1f), "Dialogue advanced — ↓ for newer");
-        }
-        else if (State.HasNewerSinceOpen)
-        {
-            ImGui.SameLine(0f, 12f * scale);
-            ImGui.TextColored(new Vector4(0.55f, 0.88f, 0.65f, 1f), "New line arrived — ↓ for latest");
-        }
-
-        if (replayNotice is not null && DateTime.UtcNow < replayNoticeUntil)
-        {
-            ImGui.SameLine(0f, 12f * scale);
-            ImGui.TextColored(new Vector4(0.68f, 0.85f, 1f, 1f), $"· {replayNotice}");
-        }
-        else if (replayNotice is not null)
-        {
-            replayNotice = null;
-        }
-
-        var closeW = 24f * scale;
-        var closeX = ImGui.GetWindowContentRegionMax().X - closeW;
+        var closeW = MathF.Max(ImGui.GetFrameHeight(), UiLayout.SmallButtonWidth("×"));
+        var closeX = contentMaxX - closeW;
+        string? repeatLabel = null;
+        var repeatW = 0f;
+        var repeatX = closeX;
         if (!showSidebar)
         {
             var ps = config.ControllerPlayStationLabels;
             var replayBind = config.ControllerReplayVoiceButton != Dalamud.Game.ClientState.GamePad.GamepadButtons.None
                 ? $" ({GamepadNavigator.ButtonLabel(config.ControllerReplayVoiceButton, ps)})"
                 : string.Empty;
-            var repeatLabel = $"Repeat line{replayBind}";
-            var repeatW = ImGui.CalcTextSize(repeatLabel).X + ImGui.GetStyle().FramePadding.X * 2f;
-            var repeatX = closeX - repeatW - 8f * scale;
-            if (repeatX > ImGui.GetCursorPosX() + 12f)
-            {
-                var canReplay = media.CanReplayLineVoice(selectedLine.Id);
-                ImGui.SameLine(repeatX);
-                using (ImRaii.Disabled(!canReplay))
-                {
-                    if (ImGui.SmallButton($"{repeatLabel}##backlog-header-replay"))
-                        ReplayVoice(selectedLine.Id);
-                }
-                if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                    ImGui.SetTooltip(canReplay ? "Repeat the cached voice for the selected line" : "No cached voice for this line");
-            }
+            repeatLabel = $"Repeat line{replayBind}";
+            repeatW = UiLayout.SmallButtonWidth(repeatLabel);
+            repeatX = closeX - repeatW - 8f * scale;
         }
-        if (closeX > ImGui.GetCursorPosX() + 12f)
+        var buttonsLeftX = showSidebar ? closeX : repeatX;
+
+        ImGui.TextColored(accentVec, "Dialogue Backlog");
+        var countLabel = $"{offsetText}  ({selectedIdx + 1}/{filteredLines.Count})";
+        var countW = ImGui.CalcTextSize(countLabel).X;
+        if (ImGui.GetCursorPosX() + countW + 10f * scale <= buttonsLeftX - 8f * scale)
         {
-            ImGui.SameLine(closeX);
+            ImGui.SameLine(0f, 10f * scale);
+            ImGui.TextDisabled(countLabel);
+        }
+
+        // Draw right-aligned header buttons cleanly on row 1.
+        if (repeatLabel is not null && repeatX > ImGui.GetCursorPosX() + 8f * scale)
+        {
+            var canReplay = media.CanReplayLineVoice(selectedLine.Id);
+            ImGui.SameLine(repeatX);
+            using (ImRaii.Disabled(!canReplay))
+            {
+                if (ImGui.SmallButton($"{repeatLabel}##backlog-header-replay"))
+                    ReplayVoice(selectedLine.Id);
+            }
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(canReplay ? "Repeat the cached voice for the selected line" : "No cached voice for this line");
+        }
+        if (closeX > 0f)
+        {
+            ImGui.SetCursorPos(new Vector2(closeX, startY));
             if (ImGui.SmallButton("×##backlog-close"))
                 Close();
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(controllerActive ? "Close backlog" : "Close backlog (Esc)");
+        }
+
+        // Secondary status strip: wraps cleanly onto its own line if needed so it never collides with buttons.
+        string? statusMsg = null;
+        var statusCol = Vector4.One;
+        if (State.PinnedFromLiveLineId is not null)
+        {
+            statusMsg = "Dialogue advanced — ↓ for newer";
+            statusCol = new Vector4(0.98f, 0.78f, 0.36f, 1f);
+        }
+        else if (State.HasNewerSinceOpen)
+        {
+            statusMsg = "New line arrived — ↓ for latest";
+            statusCol = new Vector4(0.55f, 0.88f, 0.65f, 1f);
+        }
+
+        string? noticeMsg = null;
+        if (replayNotice is not null && DateTime.UtcNow < replayNoticeUntil)
+            noticeMsg = replayNotice;
+        else if (replayNotice is not null)
+            replayNotice = null;
+
+        if (statusMsg is not null || noticeMsg is not null)
+        {
+            ImGui.PushTextWrapPos(0f);
+            if (statusMsg is not null)
+                ImGui.TextColored(statusCol, statusMsg);
+            if (noticeMsg is not null)
+            {
+                if (statusMsg is not null && UiLayout.FlowSameLine(ImGui.CalcTextSize($"· {noticeMsg}").X, 10f * scale))
+                    ImGui.TextColored(new Vector4(0.68f, 0.85f, 1f, 1f), $"· {noticeMsg}");
+                else
+                    ImGui.TextColored(new Vector4(0.68f, 0.85f, 1f, 1f), noticeMsg);
+            }
+            ImGui.PopTextWrapPos();
         }
     }
 
@@ -431,117 +475,132 @@ public sealed class DialogueBacklog : IDisposable
 
             // Compact metadata row: offset, speaker, age, media pills.
             var status = media.GetLineMediaStatus(line.Id);
-            ImGui.TextDisabled(offset == 0 ? "NOW" : $"-{offset}");
-            if (line.Speaker.Length > 0)
+            var cardRightScreenX = cardTop.X + innerW - cardPadX;
+            UiLayout.PushContentRightEdge(cardRightScreenX);
+            try
             {
-                ImGui.SameLine(0f, 8f * scale);
-                ImGui.TextColored(new Vector4(0.76f, 0.62f, 0.96f, isSelected ? 1f : 0.72f), line.Speaker);
-            }
-            if (line.Source == LineSource.BattleTalk)
-            {
-                ImGui.SameLine(0f, 8f * scale);
-                ImGui.TextColored(new Vector4(0.95f, 0.72f, 0.42f, isSelected ? 0.95f : 0.6f), "[Battle]");
-            }
-            else if (line.Source == LineSource.Chat)
-            {
-                ImGui.SameLine(0f, 8f * scale);
-                ImGui.TextDisabled("[Chat]");
-            }
-
-            var badges = BuildMediaBadges(status);
-            var age = FormatAge(now - line.Time);
-            ImGui.SameLine(0f, 8f * scale);
-            ImGui.TextDisabled(badges.Length > 0 ? $"{age} · {badges}" : age);
-
-            // Per-line Repeat button right on each card that has cached audio (or TTS/recording).
-            var cardReplayClicked = false;
-            var canReplayLine = media.CanReplayLineVoice(line.Id);
-            if (canReplayLine)
-            {
-                const string btnText = "Repeat";
-                var btnW = ImGui.CalcTextSize(btnText).X + ImGui.GetStyle().FramePadding.X * 2f;
-                var btnX = innerW - cardPadX - btnW;
-                if (btnX > ImGui.GetCursorPosX() + 8f * scale)
-                    ImGui.SameLine(btnX);
-                else
-                    ImGui.SameLine(0f, 8f * scale);
-                if (ImGui.SmallButton($"{btnText}##line-replay"))
+                ImGui.TextDisabled(offset == 0 ? "NOW" : $"-{offset}");
+                if (line.Speaker.Length > 0)
                 {
-                    cardReplayClicked = true;
+                    UiLayout.FlowSameLine(ImGui.CalcTextSize(line.Speaker).X, 8f * scale);
+                    if (ImGui.GetCursorPosX() < cardPadX)
+                        ImGui.SetCursorPosX(cardPadX);
+                    ImGui.TextColored(new Vector4(0.76f, 0.62f, 0.96f, isSelected ? 1f : 0.72f), line.Speaker);
+                }
+                if (line.Source == LineSource.BattleTalk)
+                {
+                    if (!UiLayout.FlowSameLine(ImGui.CalcTextSize("[Battle]").X, 8f * scale))
+                        ImGui.SetCursorPosX(cardPadX);
+                    ImGui.TextColored(new Vector4(0.95f, 0.72f, 0.42f, isSelected ? 0.95f : 0.6f), "[Battle]");
+                }
+                else if (line.Source == LineSource.Chat)
+                {
+                    if (!UiLayout.FlowSameLine(ImGui.CalcTextSize("[Chat]").X, 8f * scale))
+                        ImGui.SetCursorPosX(cardPadX);
+                    ImGui.TextDisabled("[Chat]");
+                }
+
+                var badges = BuildMediaBadges(status);
+                var age = FormatAge(now - line.Time);
+                var metaText = badges.Length > 0 ? $"{age} · {badges}" : age;
+                if (!UiLayout.FlowSameLine(ImGui.CalcTextSize(metaText).X, 8f * scale))
+                    ImGui.SetCursorPosX(cardPadX);
+                ImGui.TextDisabled(metaText);
+
+                // Per-line Repeat button right on each card that has cached audio (or TTS/recording).
+                var cardReplayClicked = false;
+                var canReplayLine = media.CanReplayLineVoice(line.Id);
+                if (canReplayLine)
+                {
+                    const string btnText = "Repeat";
+                    var btnW = UiLayout.SmallButtonWidth(btnText);
+                    var btnX = innerW - cardPadX - btnW;
+                    if (btnX > ImGui.GetCursorPosX() + 8f * scale)
+                        ImGui.SameLine(btnX);
+                    else if (!UiLayout.FlowSameLine(btnW, 8f * scale))
+                        ImGui.SetCursorPosX(cardPadX);
+                    if (ImGui.SmallButton($"{btnText}##line-replay"))
+                    {
+                        cardReplayClicked = true;
+                        State.SelectLine(filteredIds, line.Id);
+                        PrewarmAroundSelection();
+                        ReplayVoice(line.Id);
+                    }
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip("Repeat the cached voice for this line");
+                }
+
+                // Dialogue text body.
+                ImGui.SetCursorPosX(cardPadX);
+                var textWidth = MathF.Max(60f, innerW - cardPadX * 2f);
+                TextHit? mouseHit;
+                using (fonts.Reader.Push())
+                using (ImRaii.PushColor(ImGuiCol.Text, isSelected ? new Vector4(0.97f, 0.98f, 1f, 1f) : new Vector4(0.75f, 0.78f, 0.84f, 0.82f)))
+                {
+                    mouseHit = RichText.Draw(line.Block, textWidth, popups.HighlightFor(line.Block, 0), hitTest: true);
+                }
+
+                if (mouseHit is { } hit)
+                {
+                    if (!controllerActive)
+                        State.SelectLine(filteredIds, line.Id);
+                    popups.Report(hit, 0, (b, idx) => ContextFor(line, idx));
+                }
+
+                var cardBottomY = ImGui.GetCursorScreenPos().Y + cardPadY;
+                var cardMin = new Vector2(cardTop.X, cardTop.Y);
+                var cardMax = new Vector2(cardTop.X + innerW, cardBottomY);
+
+                // Draw subtle card highlight behind/around the line.
+                if (isSelected)
+                {
+                    draw.AddRectFilled(cardMin, cardMax, (accentCol & 0x00FFFFFF) | 0x26000000, 6f * scale);
+                    draw.AddRect(cardMin, cardMax, (accentCol & 0x00FFFFFF) | 0x99000000, 6f * scale, ImDrawFlags.None, 1.4f);
+                    draw.AddRectFilled(cardMin + new Vector2(1f, 3f), new Vector2(cardMin.X + 4f * scale, cardMax.Y - 3f), accentCol, 2f);
+                }
+                else
+                {
+                    draw.AddRectFilled(cardMin, cardMax, 0x1EFFFFFF, 6f * scale);
+                }
+
+                // Click anywhere on a card with mouse to jump selection to it.
+                if (!cardReplayClicked
+                    && ImGui.IsMouseClicked(ImGuiMouseButton.Left)
+                    && ImGui.IsMouseHoveringRect(cardMin, cardMax, true)
+                    && !popups.ContainsMouse(ImGui.GetMousePos()))
+                {
                     State.SelectLine(filteredIds, line.Id);
                     PrewarmAroundSelection();
-                    ReplayVoice(line.Id);
                 }
-                if (ImGui.IsItemHovered())
-                    ImGui.SetTooltip("Repeat the cached voice for this line");
-            }
 
-            // Dialogue text body.
-            ImGui.SetCursorPosX(cardPadX);
-            var textWidth = MathF.Max(60f, innerW - cardPadX * 2f);
-            TextHit? mouseHit;
-            using (fonts.Reader.Push())
-            using (ImRaii.PushColor(ImGuiCol.Text, isSelected ? new Vector4(0.97f, 0.98f, 1f, 1f) : new Vector4(0.75f, 0.78f, 0.84f, 0.82f)))
-            {
-                mouseHit = RichText.Draw(line.Block, textWidth, popups.HighlightFor(line.Block, 0), hitTest: true);
-            }
-
-            if (mouseHit is { } hit)
-            {
-                if (!controllerActive)
-                    State.SelectLine(filteredIds, line.Id);
-                popups.Report(hit, 0, (b, idx) => ContextFor(line, idx));
-            }
-
-            var cardBottomY = ImGui.GetCursorScreenPos().Y + cardPadY;
-            var cardMin = new Vector2(cardTop.X, cardTop.Y);
-            var cardMax = new Vector2(cardTop.X + innerW, cardBottomY);
-
-            // Draw subtle card highlight behind/around the line.
-            if (isSelected)
-            {
-                draw.AddRectFilled(cardMin, cardMax, (accentCol & 0x00FFFFFF) | 0x26000000, 6f * scale);
-                draw.AddRect(cardMin, cardMax, (accentCol & 0x00FFFFFF) | 0x99000000, 6f * scale, ImDrawFlags.None, 1.4f);
-                draw.AddRectFilled(cardMin + new Vector2(1f, 3f), new Vector2(cardMin.X + 4f * scale, cardMax.Y - 3f), accentCol, 2f);
-            }
-            else
-            {
-                draw.AddRectFilled(cardMin, cardMax, 0x1EFFFFFF, 6f * scale);
-            }
-
-            // Click anywhere on a card with mouse to jump selection to it.
-            if (!cardReplayClicked
-                && ImGui.IsMouseClicked(ImGuiMouseButton.Left)
-                && ImGui.IsMouseHoveringRect(cardMin, cardMax, true)
-                && !popups.ContainsMouse(ImGui.GetMousePos()))
-            {
-                State.SelectLine(filteredIds, line.Id);
-                PrewarmAroundSelection();
-            }
-
-            // Collect glyph cells clipped to the visible scroll viewport.
-            var visibleCard = cardMax.Y >= clipMin.Y && cardMin.Y <= clipMax.Y;
-            if (visibleCard)
-            {
-                var rawCells = RichText.GlyphRects(line.Block);
-                var clipped = new List<(int Index, Vector2 Min, Vector2 Max)>(rawCells.Count);
-                foreach (var cell in rawCells)
+                // Collect glyph cells clipped to the visible scroll viewport.
+                var visibleCard = cardMax.Y >= clipMin.Y && cardMin.Y <= clipMax.Y;
+                if (visibleCard)
                 {
-                    var cy = (cell.Min.Y + cell.Max.Y) * 0.5f;
-                    if (cy >= clipMin.Y && cy <= clipMax.Y)
-                        clipped.Add(cell);
+                    var rawCells = RichText.GlyphRects(line.Block);
+                    var clipped = new List<(int Index, Vector2 Min, Vector2 Max)>(rawCells.Count);
+                    foreach (var cell in rawCells)
+                    {
+                        var cy = (cell.Min.Y + cell.Max.Y) * 0.5f;
+                        if (cy >= clipMin.Y && cy <= clipMax.Y)
+                            clipped.Add(cell);
+                    }
+                    renderedLines.Add(new RenderedLine(line, Vector2.Max(cardMin, clipMin), Vector2.Min(cardMax, clipMax), clipped));
                 }
-                renderedLines.Add(new RenderedLine(line, Vector2.Max(cardMin, clipMin), Vector2.Min(cardMax, clipMax), clipped));
-            }
 
-            if (isSelected && pendingScrollToSelected)
-            {
-                ImGui.SetScrollHereY(0.55f);
-                pendingScrollToSelected = false;
+                if (isSelected && pendingScrollToSelected)
+                {
+                    ImGui.SetScrollHereY(0.55f);
+                    pendingScrollToSelected = false;
+                }
+                else if (isSelected && controllerActive && (!visibleCard || (renderedLines.Count > 0 && renderedLines[^1].Line.Id == line.Id && renderedLines[^1].ClippedCells.Count == 0)))
+                {
+                    pendingScrollToSelected = true;
+                }
             }
-            else if (isSelected && controllerActive && (!visibleCard || (renderedLines.Count > 0 && renderedLines[^1].Line.Id == line.Id && renderedLines[^1].ClippedCells.Count == 0)))
+            finally
             {
-                pendingScrollToSelected = true;
+                UiLayout.PopContentRightEdge();
             }
 
             ImGui.SetCursorPosY(ImGui.GetCursorPosY() + cardPadY + 4f * scale);
@@ -551,61 +610,76 @@ public sealed class DialogueBacklog : IDisposable
     private void DrawPreviewSidebar(GameLine line, float width, float height, bool controllerActive, float scale, Vector4 accentVec)
     {
         using var side = ImRaii.Child("##hachidori-backlog-preview", new Vector2(width, height), false,
-            ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
+            ImGuiWindowFlags.NoNav);
         if (!side.Success)
             return;
 
-        var innerW = ImGui.GetContentRegionAvail().X;
-        var thumbH = MathF.Round(innerW * 9f / 16f);
-        var thumbMin = ImGui.GetCursorScreenPos();
-        var thumbMax = thumbMin + new Vector2(innerW, thumbH);
-        var draw = ImGui.GetWindowDrawList();
+        ImGui.PushTextWrapPos(0f);
+        try
+        {
+            var innerW = MathF.Max(60f, ImGui.GetContentRegionAvail().X);
+            var maxThumbH = MathF.Max(56f * scale, height * 0.42f);
+            var thumbH = MathF.Min(MathF.Round(innerW * 9f / 16f), maxThumbH);
+            var thumbW = MathF.Min(innerW, MathF.Round(thumbH * 16f / 9f));
+            var thumbOffsetX = MathF.Max(0f, (innerW - thumbW) * 0.5f);
+            var thumbMin = ImGui.GetCursorScreenPos() + new Vector2(thumbOffsetX, 0f);
+            var thumbMax = thumbMin + new Vector2(thumbW, thumbH);
+            var draw = ImGui.GetWindowDrawList();
 
-        if (previewTexture is not null)
-        {
-            draw.AddImageRounded(previewTexture.Handle, thumbMin, thumbMax, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 5f * scale);
-            draw.AddRect(thumbMin, thumbMax, 0x55FFFFFF, 5f * scale);
-        }
-        else
-        {
-            draw.AddRectFilled(thumbMin, thumbMax, 0x44161A24, 5f * scale);
-            draw.AddRect(thumbMin, thumbMax, 0x33FFFFFF, 5f * scale);
-            var msg = previewTask is not null ? "Loading…" : "No cached shot";
-            var msgSize = ImGui.CalcTextSize(msg);
-            draw.AddText(thumbMin + (new Vector2(innerW, thumbH) - msgSize) * 0.5f, 0x99CBD4E1, msg);
-        }
-        ImGui.Dummy(new Vector2(innerW, thumbH));
-        ImGuiHelpers.ScaledDummy(6f);
+            if (previewTexture is not null)
+            {
+                draw.AddImageRounded(previewTexture.Handle, thumbMin, thumbMax, Vector2.Zero, Vector2.One, 0xFFFFFFFF, 5f * scale);
+                draw.AddRect(thumbMin, thumbMax, 0x55FFFFFF, 5f * scale);
+            }
+            else
+            {
+                draw.AddRectFilled(thumbMin, thumbMax, 0x44161A24, 5f * scale);
+                draw.AddRect(thumbMin, thumbMax, 0x33FFFFFF, 5f * scale);
+                var msg = previewTask is not null ? "Loading…" : "No cached shot";
+                var msgMaxW = MathF.Max(20f, thumbW - 8f * scale);
+                var msgSize = ImGui.CalcTextSize(msg, false, msgMaxW);
+                draw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), thumbMin + (new Vector2(thumbW, thumbH) - msgSize) * 0.5f, 0x99CBD4E1, msg, msgMaxW);
+            }
+            ImGui.Dummy(new Vector2(innerW, thumbH));
+            ImGuiHelpers.ScaledDummy(6f);
 
-        var status = media.GetLineMediaStatus(line.Id);
-        ImGui.TextDisabled("Cached for Anki:");
-        DrawStatusBullet("Screenshot", status.HasScreenshot);
-        DrawStatusBullet("Game voice", status.HasVoice);
-        DrawStatusBullet("Animation clip", status.HasClip);
+            var status = media.GetLineMediaStatus(line.Id);
+            ImGui.TextDisabled("Cached for Anki:");
+            DrawStatusBullet("Screenshot", status.HasScreenshot);
+            DrawStatusBullet("Game voice", status.HasVoice);
+            DrawStatusBullet("Animation clip", status.HasClip);
 
-        ImGuiHelpers.ScaledDummy(6f);
-        var ps = config.ControllerPlayStationLabels;
-        var replayBind = config.ControllerReplayVoiceButton != Dalamud.Game.ClientState.GamePad.GamepadButtons.None
-            ? $" ({GamepadNavigator.ButtonLabel(config.ControllerReplayVoiceButton, ps)})"
-            : string.Empty;
-        var canReplay = media.CanReplayLineVoice(line.Id);
-        using (ImRaii.Disabled(!canReplay))
-        {
-            if (ImGui.Button($"Repeat voice{replayBind}##backlog-replay", new Vector2(innerW, 0f)))
-                ReplayVoice(line.Id);
-        }
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(canReplay ? "Repeat the cached voice for this line" : "No cached voice for this line");
+            ImGuiHelpers.ScaledDummy(6f);
+            var ps = config.ControllerPlayStationLabels;
+            var replayBind = config.ControllerReplayVoiceButton != Dalamud.Game.ClientState.GamePad.GamepadButtons.None
+                ? $" ({GamepadNavigator.ButtonLabel(config.ControllerReplayVoiceButton, ps)})"
+                : string.Empty;
+            var btnText = $"Repeat voice{replayBind}";
+            if (UiLayout.ButtonWidth(btnText) > innerW)
+                btnText = $"Repeat{replayBind}";
+            var canReplay = media.CanReplayLineVoice(line.Id);
+            using (ImRaii.Disabled(!canReplay))
+            {
+                if (ImGui.Button($"{btnText}##backlog-replay", new Vector2(innerW, 0f)))
+                    ReplayVoice(line.Id);
+            }
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(canReplay ? "Repeat the cached voice for this line" : "No cached voice for this line");
 
-        if (!controllerActive)
-        {
-            ImGuiHelpers.ScaledDummy(4f);
-            ImGui.TextDisabled("Hover any word to look up & mine.");
+            if (!controllerActive)
+            {
+                ImGuiHelpers.ScaledDummy(4f);
+                ImGui.TextDisabled("Hover any word to look up & mine.");
+            }
+            else if (accentVec.W > 0f)
+            {
+                ImGuiHelpers.ScaledDummy(4f);
+                ImGui.TextDisabled("D-Pad ↑/↓ crosses lines.");
+            }
         }
-        else if (accentVec.W > 0f)
+        finally
         {
-            ImGuiHelpers.ScaledDummy(4f);
-            ImGui.TextDisabled("D-Pad ↑/↓ crosses lines.");
+            ImGui.PopTextWrapPos();
         }
     }
 

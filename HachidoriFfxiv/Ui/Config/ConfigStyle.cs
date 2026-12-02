@@ -84,8 +84,9 @@ internal static class ConfigStyle
         var headerHovered = ImGui.IsItemHovered();
 
         // Chevron triangle
-        var chevCenter = startPos + new Vector2(14f * scale, headerH * 0.5f);
-        var chevR = 4f * scale;
+        var lineH = ImGui.GetTextLineHeight();
+        var chevR = MathF.Max(4f * scale, lineH * 0.22f);
+        var chevCenter = startPos + new Vector2(10f * scale + chevR, headerH * 0.5f);
         var chevCol = ImGui.ColorConvertFloat4ToU32(headerHovered ? Emphasis : headerAccent);
         if (isOpen)
         {
@@ -104,11 +105,8 @@ internal static class ConfigStyle
                 chevCol);
         }
 
-        // Title text
-        var titlePos = startPos + new Vector2(26f * scale, (headerH - ImGui.GetTextLineHeight()) * 0.5f);
-        draw.AddText(titlePos, ImGui.ColorConvertFloat4ToU32(headerHovered ? Emphasis : headerAccent), title);
-
-        // Optional right-aligned badge pill
+        // Optional right-aligned badge pill (measured first so title never collides with it)
+        var badgeReserve = 12f * scale;
         if (!string.IsNullOrEmpty(badge))
         {
             var badgeAccent = badgeColor ?? headerAccent;
@@ -120,7 +118,14 @@ internal static class ConfigStyle
             draw.AddRectFilled(pillPos, pillPos + pillSize, ImGui.ColorConvertFloat4ToU32(badgeAccent with { W = 0.16f }), 4f * scale);
             draw.AddRect(pillPos, pillPos + pillSize, ImGui.ColorConvertFloat4ToU32(badgeAccent with { W = 0.45f }), 4f * scale);
             draw.AddText(pillPos + new Vector2(padX, padY), ImGui.ColorConvertFloat4ToU32(badgeAccent), badge);
+            badgeReserve = pillSize.X + 20f * scale;
         }
+
+        // Title text (truncated cleanly so it never overlaps the right-aligned badge)
+        var titleOffsetX = 18f * scale + chevR * 2f;
+        var titleMaxW = MathF.Max(40f * scale, availW - titleOffsetX - badgeReserve);
+        var titlePos = startPos + new Vector2(titleOffsetX, (headerH - lineH) * 0.5f);
+        draw.AddText(titlePos, ImGui.ColorConvertFloat4ToU32(headerHovered ? Emphasis : headerAccent), UiLayout.TruncateToWidth(title, titleMaxW));
 
         if (isOpen)
         {
@@ -131,14 +136,18 @@ internal static class ConfigStyle
                 new Vector2(startPos.X + availW - 10f * scale, ruleY),
                 ImGui.GetColorU32(ImGuiCol.Separator));
 
-            ImGui.SetCursorScreenPos(new Vector2(startPos.X + 12f * scale, ruleY + 8f * scale));
-            ImGui.PushTextWrapPos(startPos.X + availW - 12f * scale);
+            var innerPadX = 12f * scale;
+            ImGui.SetCursorScreenPos(new Vector2(startPos.X + innerPadX, ruleY + 8f * scale));
+            // PushTextWrapPos uses window-local X coordinates, NOT screen coordinates!
+            var wrapLocalX = ImGui.GetCursorPosX() + MathF.Max(60f * scale, availW - innerPadX * 2f);
+            ImGui.PushTextWrapPos(wrapLocalX);
+            UiLayout.PushContentRightEdge(startPos.X + availW - innerPadX);
 
             if (!string.IsNullOrEmpty(subtitle))
             {
                 ImGui.TextColored(Muted, subtitle);
                 ImGui.Dummy(new Vector2(0, 3f * scale));
-                ImGui.SetCursorScreenPos(new Vector2(startPos.X + 12f * scale, ImGui.GetCursorScreenPos().Y));
+                ImGui.SetCursorScreenPos(new Vector2(startPos.X + innerPadX, ImGui.GetCursorScreenPos().Y));
             }
 
             ImGui.BeginGroup();
@@ -164,6 +173,7 @@ internal static class ConfigStyle
             if (isOpen)
             {
                 ImGui.EndGroup();
+                UiLayout.PopContentRightEdge();
                 ImGui.PopTextWrapPos();
                 ImGui.Dummy(new Vector2(0, 8f * scale));
             }
@@ -212,7 +222,7 @@ internal static class ConfigStyle
         var padX = 10f * scale;
         var padY = 9f * scale;
         var innerW = Math.Max(40f * scale, width - padX * 2f);
-        var titleH = ImGui.GetTextLineHeight();
+        var titleH = ImGui.CalcTextSize(title, false, innerW).Y;
         var subSize = ImGui.CalcTextSize(subtitle, false, innerW);
         var neededH = padY + titleH + 5f * scale + subSize.Y + padY;
         var height = Math.Max(minHeight > 0 ? minHeight : 72f * scale, neededH);
@@ -239,11 +249,18 @@ internal static class ConfigStyle
         draw.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(bg), rounding);
         draw.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(border), rounding, ImDrawFlags.None, selected ? 1.6f : 1f);
 
-        var titleCol = selected ? Emphasis : hovered ? Primary : new Vector4(0.95f, 0.96f, 0.98f, 1f);
-        draw.AddText(pos + new Vector2(padX, padY), ImGui.ColorConvertFloat4ToU32(titleCol), title);
-
         var font = ImGui.GetFont();
         var fontSize = ImGui.GetFontSize();
+        var titleCol = selected ? Emphasis : hovered ? Primary : new Vector4(0.95f, 0.96f, 0.98f, 1f);
+        draw.PushClipRect(pos + new Vector2(2f, 2f), max - new Vector2(2f, 2f), true);
+        draw.AddText(
+            font,
+            fontSize,
+            pos + new Vector2(padX, padY),
+            ImGui.ColorConvertFloat4ToU32(titleCol),
+            title,
+            innerW);
+
         draw.AddText(
             font,
             fontSize,
@@ -251,21 +268,22 @@ internal static class ConfigStyle
             ImGui.ColorConvertFloat4ToU32(Muted),
             subtitle,
             innerW);
+        draw.PopClipRect();
 
         return clicked;
     }
 
     /// <summary>Computes a uniform row height for a row of <see cref="PresetTile"/>s so all tiles align cleanly.</summary>
-    public static float MeasurePresetRowHeight(float tileWidth, params string[] subtitles)
+    public static float MeasurePresetRowHeight(float tileWidth, params (string Title, string Subtitle)[] tiles)
     {
         var scale = ImGuiHelpers.GlobalScale;
         var padX = 10f * scale;
         var padY = 9f * scale;
         var innerW = Math.Max(40f * scale, tileWidth - padX * 2f);
-        var titleH = ImGui.GetTextLineHeight();
         var maxH = 68f * scale;
-        foreach (var sub in subtitles)
+        foreach (var (title, sub) in tiles)
         {
+            var titleH = ImGui.CalcTextSize(title, false, innerW).Y;
             var subH = ImGui.CalcTextSize(sub, false, innerW).Y;
             maxH = Math.Max(maxH, padY + titleH + 5f * scale + subH + padY);
         }
@@ -275,15 +293,22 @@ internal static class ConfigStyle
     /// <summary>StatsWindow-style subtle section heading with horizontal rule.</summary>
     public static void SubHeading(string text, Vector4? color = null)
     {
-        ImGui.Dummy(new Vector2(0, 4f * ImGuiHelpers.GlobalScale));
+        var scale = ImGuiHelpers.GlobalScale;
+        ImGui.Dummy(new Vector2(0, 4f * scale));
+        var startX = ImGui.GetCursorScreenPos().X;
+        var maxRight = UiLayout.CurrentContentRightScreenX - 4f * scale;
+        var availW = MathF.Max(40f * scale, maxRight - startX);
+        var textW = ImGui.CalcTextSize(text).X;
         ImGui.TextColored(color ?? Secondary, text);
-        ImGui.SameLine();
-        var pos = ImGui.GetCursorScreenPos();
-        var y = pos.Y + ImGui.GetTextLineHeight() * 0.5f;
-        var right = pos.X + ImGui.GetContentRegionAvail().X - 4f * ImGuiHelpers.GlobalScale;
-        if (right > pos.X)
-            ImGui.GetWindowDrawList().AddLine(new Vector2(pos.X, y), new Vector2(right, y), ImGui.GetColorU32(ImGuiCol.Separator));
-        ImGui.NewLine();
+        if (textW + 16f * scale < availW)
+        {
+            ImGui.SameLine();
+            var pos = ImGui.GetCursorScreenPos();
+            var y = pos.Y + ImGui.GetTextLineHeight() * 0.5f;
+            if (maxRight > pos.X)
+                ImGui.GetWindowDrawList().AddLine(new Vector2(pos.X, y), new Vector2(maxRight, y), ImGui.GetColorU32(ImGuiCol.Separator));
+            ImGui.NewLine();
+        }
     }
 
     /// <summary>Subtle accent button using the unified palette.</summary>

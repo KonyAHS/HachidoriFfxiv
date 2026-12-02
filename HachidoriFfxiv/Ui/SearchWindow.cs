@@ -39,7 +39,7 @@ public sealed class SearchWindow : Window
     public override void Draw()
     {
         var scale = ImGuiHelpers.GlobalScale;
-        var clearW = input.Length > 0 ? 58 * scale : 0f;
+        var clearW = input.Length > 0 ? MathF.Max(58f * scale, UiLayout.ButtonWidth("Clear", 8f * scale)) : 0f;
         using (fonts.Reader.Push())
         {
             ImGui.SetNextItemWidth(clearW > 0 ? MathF.Max(120 * scale, ImGui.GetContentRegionAvail().X - clearW - 6 * scale) : -1);
@@ -49,7 +49,7 @@ public sealed class SearchWindow : Window
 
         if (clearW > 0)
         {
-            ImGui.SameLine(0, 6 * scale);
+            UiLayout.FlowSameLine(clearW, 6 * scale);
             if (ImGui.Button("Clear", new Vector2(clearW, 0)))
             {
                 input = string.Empty;
@@ -60,7 +60,9 @@ public sealed class SearchWindow : Window
         ImGui.Spacing();
         if (input.Length == 0)
         {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextDisabled("Type or paste Japanese above, then hover any word to open the popup dictionary.");
+            ImGui.PopTextWrapPos();
             if (ImGui.SmallButton("Load sample FFXIV sentence"))
                 SetText(SampleLine);
             return;

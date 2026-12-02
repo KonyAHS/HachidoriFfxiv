@@ -327,7 +327,6 @@ public sealed partial class ConfigWindow : Window, IDisposable
         var link = service.Link;
         var pos = ImGui.GetCursorScreenPos();
         var avail = ImGui.GetContentRegionAvail().X;
-        var bannerH = ImGui.GetFrameHeight();
 
         Vector4 pillCol;
         string pillText;
@@ -351,34 +350,77 @@ public sealed partial class ConfigWindow : Window, IDisposable
             statusText = "Choose a dictionary source in Setup";
         }
 
+        var btnGap = 4f * scale;
+        var buttons = new List<(string Label, Action OnClick)>(4);
+        if (openStats is not null) buttons.Add(("Stats", openStats));
+        if (openSearchSample is not null) buttons.Add(("Search", () => openSearchSample(null)));
+        if (openReader is not null) buttons.Add(("Reader", openReader));
+        if (openPictures is not null) buttons.Add(("Pictures", openPictures));
+
+        var buttonsW = 0f;
+        for (var i = 0; i < buttons.Count; i++)
+            buttonsW += UiLayout.SmallButtonWidth(buttons[i].Label) + (i > 0 ? btnGap : 0f);
+
+        var pillSize = ImGui.CalcTextSize(pillText) + new Vector2(14f * scale, 4f * scale);
+        var minStatusW = 110f * scale;
+        var singleRow = buttons.Count == 0 || pillSize.X + 8f * scale + minStatusW + 10f * scale + buttonsW <= avail;
+
         ImGui.SetCursorScreenPos(pos + new Vector2(0, 1f * scale));
         ConfigStyle.StatusPill(pillText, pillCol);
         ImGui.SameLine(0, 8 * scale);
 
-        var buttonsW = 248 * scale;
-        var textMaxW = Math.Max(80 * scale, avail - buttonsW - 110 * scale);
+        var textMaxW = singleRow
+            ? MathF.Max(40f * scale, avail - pillSize.X - 8f * scale - (buttons.Count > 0 ? buttonsW + 10f * scale : 0f))
+            : MathF.Max(40f * scale, avail - pillSize.X - 8f * scale);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(TruncateToWidth(statusText, textMaxW));
 
-        ImGui.SetCursorScreenPos(new Vector2(pos.X + avail - buttonsW, pos.Y + ImGui.GetStyle().FramePadding.Y));
-        if (openStats is not null && ImGui.SmallButton("Stats")) openStats();
-        if (openStats is not null) ImGui.SameLine(0, 4 * scale);
-        if (openSearchSample is not null && ImGui.SmallButton("Search")) openSearchSample(null);
-        if (openSearchSample is not null) ImGui.SameLine(0, 4 * scale);
-        if (openReader is not null && ImGui.SmallButton("Reader")) openReader();
-        if (openReader is not null) ImGui.SameLine(0, 4 * scale);
-        if (openPictures is not null && ImGui.SmallButton("Pictures")) openPictures();
-
-        ImGui.SetCursorScreenPos(pos + new Vector2(0, bannerH + 6 * scale));
-        ImGui.Dummy(Vector2.Zero);
+        var row1H = MathF.Max(MathF.Max(ImGui.GetFrameHeight(), pillSize.Y + 2f * scale), ImGui.GetItemRectMax().Y - pos.Y);
+        if (buttons.Count > 0)
+        {
+            if (singleRow)
+            {
+                ImGui.SetCursorScreenPos(new Vector2(pos.X + avail - buttonsW, pos.Y + MathF.Max(0f, (row1H - ImGui.GetFrameHeight()) * 0.5f)));
+                for (var i = 0; i < buttons.Count; i++)
+                {
+                    if (i > 0) ImGui.SameLine(0, btnGap);
+                    if (ImGui.SmallButton(buttons[i].Label))
+                        buttons[i].OnClick();
+                }
+                ImGui.SetCursorScreenPos(pos + new Vector2(0, row1H + 6 * scale));
+                ImGui.Dummy(Vector2.Zero);
+            }
+            else
+            {
+                ImGui.SetCursorScreenPos(pos + new Vector2(0, row1H + 4 * scale));
+                for (var i = 0; i < buttons.Count; i++)
+                {
+                    if (i > 0)
+                        UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(buttons[i].Label), btnGap);
+                    if (ImGui.SmallButton(buttons[i].Label))
+                        buttons[i].OnClick();
+                }
+                ImGui.Spacing();
+            }
+        }
+        else
+        {
+            ImGui.SetCursorScreenPos(pos + new Vector2(0, row1H + 6 * scale));
+            ImGui.Dummy(Vector2.Zero);
+        }
     }
 
     private void DrawSearchAndToolbar(float scale)
     {
         var avail = ImGui.GetContentRegionAvail().X;
-        var advWidth = ImGui.CalcTextSize("Show advanced").X + 40 * scale;
-        var clearW = searchQuery.Length > 0 ? 28 * scale : 0f;
-        var searchW = Math.Max(140 * scale, avail - advWidth - clearW - (clearW > 0 ? 12 * scale : 8 * scale));
+        var advWidth = UiLayout.CheckboxWidth("Show advanced");
+        var clearW = searchQuery.Length > 0 ? MathF.Max(ImGui.GetFrameHeight(), UiLayout.ButtonWidth("×")) : 0f;
+        var gap = 8f * scale;
+        var clearReserve = clearW > 0 ? clearW + 4f * scale : 0f;
+        var singleRow = avail - advWidth - clearReserve - gap >= 140f * scale;
+        var searchW = singleRow
+            ? MathF.Max(120f * scale, avail - advWidth - clearReserve - gap)
+            : MathF.Max(120f * scale, avail - clearReserve);
 
         ImGui.SetNextItemWidth(searchW);
         ImGui.InputTextWithHint("##settings-search", "Search all settings…", ref searchQuery, 128);
@@ -389,7 +431,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 searchQuery = string.Empty;
         }
 
-        ImGui.SameLine(0, 8 * scale);
+        if (singleRow)
+            ImGui.SameLine(0, gap);
         var advanced = config.AdvancedSettings;
         if (ImGui.Checkbox("Show advanced", ref advanced))
         {
@@ -659,6 +702,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Add("Controller", "Voiced Blur", "Toggle blur keybind", "keyboard hotkey blur voiced paddle", true, DrawToggleBlurKeyControl);
         Add("Controller", "Behavior", "Auto-scan under cursor", "auto scan manual button lookup", false,
             () => Checkbox("Auto-scan under cursor", () => config.ControllerAutoScan, v => config.ControllerAutoScan = v));
+        Add("Controller", "Behavior", "Hints position", "hints bar position bottom top corner dialogue overlap", false, DrawControllerHintsPositionControl);
+        Add("Controller", "Behavior", "Compact button hints", "hints bar compact minimal controller", false,
+            () => Checkbox("Compact button hints", () => config.ControllerCompactHints, v => config.ControllerCompactHints = v));
         Add("Controller", "Behavior", "PlayStation labels", "cross circle square triangle xbox", false,
             () => Checkbox("PlayStation labels", () => config.ControllerPlayStationLabels, v => config.ControllerPlayStationLabels = v));
         Add("Controller", "Behavior", "DualSense touchpad", "touchpad virtual cursor ps5 ps4", false,
@@ -725,7 +771,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void NumberInt(string label, Func<int> get, Action<int> set, int min, int max, int defaultValue, string? help = null, Action? deferSave = null)
     {
         var val = get();
-        ImGui.SetNextItemWidth(Math.Max(180 * ImGuiHelpers.GlobalScale, Math.Min(260 * ImGuiHelpers.GlobalScale, ImGui.GetContentRegionAvail().X * 0.55f)));
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth(label, 240f, 120f, hasHelpMarker: help is not null));
         var changed = ImGui.SliderInt(label, ref val, min, max);
         var deactivated = ImGui.IsItemDeactivatedAfterEdit();
         var reset = ImGui.IsItemClicked(ImGuiMouseButton.Right);
@@ -755,7 +801,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         var sliderFormat = unit is not null ? $"{format} {unit}" : format;
         var defaultText = defaultValue.ToString(format.Contains(".0") ? "0" : format.Contains(".1") ? "0.0" : "0.00", CultureInfo.InvariantCulture);
 
-        ImGui.SetNextItemWidth(Math.Max(180 * ImGuiHelpers.GlobalScale, Math.Min(260 * ImGuiHelpers.GlobalScale, ImGui.GetContentRegionAvail().X * 0.55f)));
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth(label, 240f, 120f, hasHelpMarker: help is not null));
         var changed = ImGui.SliderFloat(label, ref val, min, max, sliderFormat);
         var deactivated = ImGui.IsItemDeactivatedAfterEdit();
         var reset = ImGui.IsItemClicked(ImGuiMouseButton.Right);
@@ -782,7 +828,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void PortInput(string label, Func<int> get, Action<int> set, int defaultValue)
     {
         var val = get();
-        ImGui.SetNextItemWidth(120 * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth(label, 120f, 80f));
         if (ImGui.InputInt(label, ref val, 0, 0) && val is >= 1 and <= 65535)
             set(val);
         if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
@@ -834,27 +880,20 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private static void HelpMarker(string text)
     {
-        ImGui.SameLine();
+        UiLayout.FlowSameLine(ImGui.CalcTextSize("(?)").X);
         ImGui.TextDisabled("(?)");
         if (ImGui.IsItemHovered())
         {
             ImGui.BeginTooltip();
-            ImGui.PushTextWrapPos(360 * ImGuiHelpers.GlobalScale);
+            var maxTipW = MathF.Min(360f * UiLayout.TextScale, MathF.Max(200f, ImGui.GetMainViewport().Size.X * 0.45f));
+            ImGui.PushTextWrapPos(maxTipW);
             ImGui.TextUnformatted(text);
             ImGui.PopTextWrapPos();
             ImGui.EndTooltip();
         }
     }
 
-    private static string TruncateToWidth(string text, float maxWidth)
-    {
-        if (ImGui.CalcTextSize(text).X <= maxWidth || text.Length <= 4)
-            return text;
-        var len = text.Length - 1;
-        while (len > 3 && ImGui.CalcTextSize(text[..len] + "…").X > maxWidth)
-            len--;
-        return text[..len] + "…";
-    }
+    private static string TruncateToWidth(string text, float maxWidth) => UiLayout.TruncateToWidth(text, maxWidth);
 
     // -------------------------------------------------------------- async helpers
 

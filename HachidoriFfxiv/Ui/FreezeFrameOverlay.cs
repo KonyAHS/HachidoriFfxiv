@@ -476,30 +476,73 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
     private bool DrawControlPill(ImGuiViewportPtr vp, float scale)
     {
         var pad = new Vector2(12f * scale, 6f * scale);
+        var margin = 12f * scale;
         var pillY = vp.Pos.Y + 14f * scale;
         var label = $"FREEZE FRAME  ·  {summaryLabel}  ·  Hover any text to look up";
-        var textSize = ImGui.CalcTextSize(label);
         var btnH = ImGui.GetFrameHeight();
-        var outlineW = ImGui.CalcTextSize(showRegionOutlines ? "Hide Boxes" : "Show Boxes").X + 16f * scale;
-        var searchW = ImGui.CalcTextSize("Send to Search").X + 16f * scale;
-        var exitW = ImGui.CalcTextSize("Exit (Esc)").X + 16f * scale;
+        var outlineLabel = showRegionOutlines ? "Hide Boxes" : "Show Boxes";
+        var outlineW = UiLayout.ButtonWidth(outlineLabel, 8f * scale);
+        var searchW = UiLayout.ButtonWidth("Send to Search", 8f * scale);
+        var exitW = UiLayout.ButtonWidth("Exit (Esc)", 8f * scale);
         var gap = 8f * scale;
-        var totalW = pad.X * 2 + textSize.X + gap * 3 + outlineW + searchW + exitW;
-        var totalH = MathF.Max(textSize.Y, btnH) + pad.Y * 2;
-        var pillPos = new Vector2(vp.Pos.X + (vp.Size.X - totalW) * 0.5f, pillY);
+        var buttonsRowW = outlineW + gap + searchW + gap + exitW;
+        var maxPillW = MathF.Max(220f * scale, vp.Size.X - margin * 2f);
+        var maxInnerW = MathF.Max(140f * scale, maxPillW - pad.X * 2f);
+        var singleTextSize = ImGui.CalcTextSize(label);
+        var singleRow = singleTextSize.X + gap + buttonsRowW <= maxInnerW;
+
+        var rowGap = 6f * scale;
+        var labelMaxW = singleRow ? singleTextSize.X : maxInnerW;
+        var textSize = singleRow ? singleTextSize : ImGui.CalcTextSize(label, false, labelMaxW);
+
+        var totalW = singleRow
+            ? pad.X * 2f + singleTextSize.X + gap + buttonsRowW
+            : MathF.Min(maxPillW, pad.X * 2f + MathF.Max(textSize.X, MathF.Min(maxInnerW, buttonsRowW)));
+        var totalH = singleRow
+            ? MathF.Max(textSize.Y, btnH) + pad.Y * 2f
+            : pad.Y * 2f + textSize.Y + rowGap + btnH;
+
+        var pillX = Math.Clamp(vp.Pos.X + (vp.Size.X - totalW) * 0.5f, vp.Pos.X + margin, MathF.Max(vp.Pos.X + margin, vp.Pos.X + vp.Size.X - margin - totalW));
+        var pillPos = new Vector2(pillX, pillY);
 
         var draw = ImGui.GetWindowDrawList();
         draw.AddRectFilled(pillPos, pillPos + new Vector2(totalW, totalH), 0xE6141720, 8f * scale);
         draw.AddRect(pillPos, pillPos + new Vector2(totalW, totalH), 0xAA68B8FF, 8f * scale, ImDrawFlags.None, 1.2f);
 
-        ImGui.SetCursorScreenPos(pillPos + new Vector2(pad.X, (totalH - textSize.Y) * 0.5f));
-        ImGui.TextColored(new Vector4(0.86f, 0.94f, 1f, 1f), label);
+        if (singleRow)
+        {
+            ImGui.SetCursorScreenPos(pillPos + new Vector2(pad.X, (totalH - textSize.Y) * 0.5f));
+            ImGui.TextColored(new Vector4(0.86f, 0.94f, 1f, 1f), label);
 
-        var btnX = pillPos.X + pad.X + textSize.X + gap;
-        var btnY = pillPos.Y + (totalH - btnH) * 0.5f;
+            var btnX = pillPos.X + pad.X + textSize.X + gap;
+            var btnY = pillPos.Y + (totalH - btnH) * 0.5f;
+            if (DrawPillButtons(btnX, btnY, btnH, outlineLabel, outlineW, searchW, exitW, gap))
+                return true;
+        }
+        else
+        {
+            var innerW = totalW - pad.X * 2f;
+            var labelX = pillPos.X + pad.X + MathF.Max(0f, (innerW - textSize.X) * 0.5f);
+            ImGui.SetCursorScreenPos(new Vector2(labelX, pillPos.Y + pad.Y));
+            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + innerW);
+            ImGui.TextColored(new Vector4(0.86f, 0.94f, 1f, 1f), label);
+            ImGui.PopTextWrapPos();
 
+            var btnX = pillPos.X + pad.X + MathF.Max(0f, (innerW - buttonsRowW) * 0.5f);
+            var btnY = pillPos.Y + pad.Y + textSize.Y + rowGap;
+            if (DrawPillButtons(btnX, btnY, btnH, outlineLabel, outlineW, searchW, exitW, gap))
+                return true;
+        }
+
+        var mouse = ImGui.GetMousePos();
+        return mouse.X >= pillPos.X && mouse.X <= pillPos.X + totalW
+               && mouse.Y >= pillPos.Y && mouse.Y <= pillPos.Y + totalH;
+    }
+
+    private bool DrawPillButtons(float btnX, float btnY, float btnH, string outlineLabel, float outlineW, float searchW, float exitW, float gap)
+    {
         ImGui.SetCursorScreenPos(new Vector2(btnX, btnY));
-        if (ImGui.Button(showRegionOutlines ? "Hide Boxes##ff-box" : "Show Boxes##ff-box", new Vector2(outlineW, btnH)))
+        if (ImGui.Button($"{outlineLabel}##ff-box", new Vector2(outlineW, btnH)))
             showRegionOutlines = !showRegionOutlines;
 
         btnX += outlineW + gap;
@@ -521,9 +564,7 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
             return true;
         }
 
-        var mouse = ImGui.GetMousePos();
-        return mouse.X >= pillPos.X && mouse.X <= pillPos.X + totalW
-               && mouse.Y >= pillPos.Y && mouse.Y <= pillPos.Y + totalH;
+        return false;
     }
 
     private void DrawFallbackCards(ImDrawListPtr draw, Vector2 vpPos, uint accent)

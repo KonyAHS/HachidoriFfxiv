@@ -217,7 +217,12 @@ public sealed class NpcImageCapture : Window, IDisposable
         ImGui.Separator();
         ImGui.TextWrapped($"{saved.Count} picture(s) in the \"{NpcImageDictionary.Title}\" dictionary. "
             + "Use the camera button in a popup to add or replace one.");
-        if (!Available) ImGui.TextDisabled("Connect to a Hachidori host with dictionary upload support to change pictures.");
+        if (!Available)
+        {
+            ImGui.PushTextWrapPos(0f);
+            ImGui.TextDisabled("Connect to a Hachidori host with dictionary upload support to change pictures.");
+            ImGui.PopTextWrapPos();
+        }
 
         var legacy = Available ? library.LegacyDictionaries.Count : 0;
         if (legacy > 0)

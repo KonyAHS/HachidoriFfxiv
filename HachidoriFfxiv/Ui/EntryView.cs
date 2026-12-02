@@ -159,17 +159,20 @@ public sealed class EntryView
     {
         TextHit? hit = null;
         var style = ImGui.GetStyle();
-        var buttonSize = ImGui.GetFrameHeight();
-        var buttonsWidth = (buttonSize + style.ItemSpacing.X) * (IsKanji ? 3 : 4);
+        float buttonSize;
+        using (DalamudServices.PluginInterface.UiBuilder.IconFontHandle.Push())
+            buttonSize = ImGui.GetFrameHeight();
+        var buttonCount = IsKanji ? 3 : 4;
+        var buttonsWidth = buttonSize * buttonCount + style.ItemSpacing.X * (buttonCount - 1);
         var start = ImGui.GetCursorPos();
 
-        // Buttons on the right of the headword.
-        ImGui.SetCursorPos(new Vector2(start.X + width - buttonsWidth, start.Y + ImGui.GetFontSize() * 0.6f));
-        DrawButtons(manager, service, audio);
+        // Buttons on the right of the headword (sized using the actual IconFontHandle height so they never overflow).
+        ImGui.SetCursorPos(new Vector2(start.X + MathF.Max(0f, width - buttonsWidth), start.Y + ImGui.GetFontSize() * 0.6f));
+        DrawButtons(manager, service, audio, buttonSize);
         ImGui.SetCursorPos(start);
 
         var hl = manager.HighlightFor(Headword, depth);
-        hit = RichText.Draw(Headword, width - buttonsWidth, hl) ?? hit;
+        hit = RichText.Draw(Headword, MathF.Max(60f, width - buttonsWidth - style.ItemSpacing.X), hl) ?? hit;
         if (!Meta.IsEmpty)
             hit = RichText.Draw(Meta, width, null, false) ?? hit;
 
@@ -177,7 +180,11 @@ public sealed class EntryView
             DrawPitch(width);
 
         if (AnkiMessage is { Length: > 0 })
+        {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextColored(Anki == AnkiState.Error ? new Vector4(1f, 0.5f, 0.5f, 1f) : new Vector4(0.6f, 0.9f, 0.6f, 1f), AnkiMessage);
+            ImGui.PopTextWrapPos();
+        }
         if (audio.LastError is { Length: > 0 } audioError)
             ImGui.TextWrapped($"Audio: {audioError}");
 
@@ -235,8 +242,9 @@ public sealed class EntryView
             var max = new Vector2(defsStart.X + width, end.Y);
             drawList.AddRectFilled(min, max, ImGui.GetColorU32(ImGuiCol.PopupBg) | 0xFF000000, 6f);
             var label = $"Recall it first: looked up {LookupCount}×. Click to reveal.";
-            var size = ImGui.CalcTextSize(label);
-            drawList.AddText((min + max - size) * 0.5f, ImGui.GetColorU32(ImGuiCol.TextDisabled), label);
+            var wrapW = MathF.Max(40f, width - 16f);
+            var size = ImGui.CalcTextSize(label, false, wrapW);
+            drawList.AddText(ImGui.GetFont(), ImGui.GetFontSize(), (min + max - size) * 0.5f, ImGui.GetColorU32(ImGuiCol.TextDisabled), label, wrapW);
             if (ImGui.IsMouseHoveringRect(min, max) && ImGui.IsWindowHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
                 Revealed = true;
         }
@@ -244,12 +252,12 @@ public sealed class EntryView
         return hit;
     }
 
-    private void DrawButtons(PopupManager manager, HachidoriService service, Audio.AudioPlayer audio)
+    private void DrawButtons(PopupManager manager, HachidoriService service, Audio.AudioPlayer audio, float buttonSize)
     {
         var term = Result.Term;
         using (DalamudServices.PluginInterface.UiBuilder.IconFontHandle.Push())
         {
-            if (Button(FontAwesomeIcon.VolumeUp, "Play pronunciation (Hachidori audio sources)"))
+            if (Button(FontAwesomeIcon.VolumeUp, "Play pronunciation (Hachidori audio sources)", buttonSize))
                 audio.PlayTerm(service, term.Expression, term.Reading);
             ImGui.SameLine();
 
@@ -264,12 +272,12 @@ public sealed class EntryView
             };
             using (ImRaii.Disabled(!enabled))
             {
-                if (Button(icon, tip))
+                if (Button(icon, tip, buttonSize))
                     OnAnkiClicked?.Invoke(this, ImGui.GetIO().KeyShift);
             }
             ImGui.SameLine();
 
-            if (Button(FontAwesomeIcon.Copy, "Copy headword"))
+            if (Button(FontAwesomeIcon.Copy, "Copy headword", buttonSize))
                 ImGui.SetClipboardText(term.Expression);
             if (!IsKanji)
             {
@@ -278,7 +286,7 @@ public sealed class EntryView
                 {
                     if (Button(FontAwesomeIcon.Camera, manager.NpcImages.Available
                             ? "Attach an NPC picture in Hachidori: capture, drag around the NPC, release to save. Replaces your previous picture for this name and reading. All pictures share one dictionary; /hachidori pictures lists them."
-                            : "NPC pictures require a connected Hachidori host with dictionary upload support."))
+                            : "NPC pictures require a connected Hachidori host with dictionary upload support.", buttonSize))
                         manager.NpcImages.Start(term);
                 }
             }
@@ -293,9 +301,9 @@ public sealed class EntryView
     /// <summary>The entry's top in its popup's content (window-local Y), from the last draw.</summary>
     public float TopY { get; set; }
 
-    private static bool Button(FontAwesomeIcon icon, string tooltip)
+    private static bool Button(FontAwesomeIcon icon, string tooltip, float buttonSize)
     {
-        var clicked = ImGui.Button(icon.ToIconString(), new Vector2(ImGui.GetFrameHeight()));
+        var clicked = ImGui.Button(icon.ToIconString(), new Vector2(buttonSize));
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
         {
             using (DalamudServices.PluginInterface.UiBuilder.DefaultFontHandle.Push())

@@ -140,7 +140,9 @@ public sealed partial class StatsWindow : Window
 
         if (statusBanner is not null && DateTime.UtcNow < statusBannerUntil)
         {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextColored(statusIsError ? Bad : Good, statusBanner);
+            ImGui.PopTextWrapPos();
         }
         else if (statusBanner is not null)
         {
@@ -148,24 +150,63 @@ public sealed partial class StatsWindow : Window
             statusIsError = false;
         }
 
-        // One row: tabs on the left, the period picker on the right.
+        // Measure the range picker and tabs so they only share a row when there is room with zero collision.
+        var availW = ImGui.GetContentRegionAvail().X;
+        var npcTabLabel = $"NPCs ({snap.TopNpcs.Count})";
+        var ankiTabLabel = $"Anki ({snap.RecentMinedCards.Count})";
+        var pickerW = MeasureRangePickerWidth(scale);
+        var tabPadX = ImGui.GetStyle().FramePadding.X * 2f + ImGui.GetStyle().ItemInnerSpacing.X;
+        var tabsNeededW = ImGui.CalcTextSize("Overview").X + ImGui.CalcTextSize("Goals").X
+            + ImGui.CalcTextSize(npcTabLabel).X + ImGui.CalcTextSize("Words").X
+            + ImGui.CalcTextSize(ankiTabLabel).X + ImGui.CalcTextSize("Achievements").X
+            + ImGui.CalcTextSize("Data").X + tabPadX * 7f + 20f * scale;
+        var shareTopRow = tabsNeededW + pickerW <= availW;
+
+        if (!shareTopRow)
+        {
+            var topY = ImGui.GetCursorScreenPos().Y;
+            var topRight = ImGui.GetCursorScreenPos().X + availW;
+            DrawRangePicker(topY, topRight, scale);
+            ImGui.SetCursorScreenPos(new Vector2(ImGui.GetWindowPos().X + ImGui.GetStyle().WindowPadding.X, topY + ImGui.GetFrameHeightWithSpacing()));
+        }
+
         var rowStart = ImGui.GetCursorScreenPos();
         var rowRight = rowStart.X + ImGui.GetContentRegionAvail().X;
-        using var tabs = ImRaii.TabBar("##stats-tabs");
+        using var tabs = ImRaii.TabBar("##stats-tabs", ImGuiTabBarFlags.FittingPolicyScroll);
         if (!tabs.Success)
             return;
         var contentStart = ImGui.GetCursorScreenPos();
-        DrawRangePicker(rowStart.Y, rowRight, scale);
-        ImGui.SetCursorScreenPos(contentStart);
+        if (shareTopRow)
+        {
+            DrawRangePicker(rowStart.Y, rowRight, scale);
+            ImGui.SetCursorScreenPos(contentStart);
+        }
 
         // "###id" keeps a tab selected while its count changes.
         DrawStatsTab("Overview###overview", () => DrawOverviewTab(snap, scale));
         DrawStatsTab("Goals###goals", () => DrawGoalsAndExpansionsTab(snap, scale));
-        DrawStatsTab($"NPCs ({snap.TopNpcs.Count})###npcs", () => DrawNpcTab(snap, scale));
+        DrawStatsTab($"{npcTabLabel}###npcs", () => DrawNpcTab(snap, scale));
         DrawStatsTab("Words###words", () => DrawWordsTab(snap, scale));
-        DrawStatsTab($"Anki ({snap.RecentMinedCards.Count})###anki", () => DrawAnkiTab(snap, scale));
+        DrawStatsTab($"{ankiTabLabel}###anki", () => DrawAnkiTab(snap, scale));
         DrawStatsTab("Achievements###achievements", () => DrawAchievementsTab(snap, scale));
         DrawStatsTab("Data###data", () => DrawEcosystemTab(scale));
+    }
+
+    private float MeasureRangeComboWidth(float scale)
+    {
+        var maxLabelW = 0f;
+        foreach (var (_, label) in Ranges)
+            maxLabelW = MathF.Max(maxLabelW, ImGui.CalcTextSize(label).X);
+        var style = ImGui.GetStyle();
+        return MathF.Max(130f * scale, maxLabelW + style.FramePadding.X * 2f + ImGui.GetFrameHeight() + 8f * scale);
+    }
+
+    private float MeasureRangePickerWidth(float scale)
+    {
+        var w = MeasureRangeComboWidth(scale);
+        if (selectedRange == StatsRange.Session)
+            w += UiLayout.ButtonWidth("Reset") + 6f * scale;
+        return w;
     }
 
     private static void DrawStatsTab(string label, Action drawBody)
@@ -183,11 +224,11 @@ public sealed partial class StatsWindow : Window
 
     private void DrawRangePicker(float rowY, float rowRight, float scale)
     {
-        var comboW = 130 * scale;
+        var comboW = MeasureRangeComboWidth(scale);
         var x = rowRight - comboW;
         if (selectedRange == StatsRange.Session)
         {
-            var resetW = ImGui.CalcTextSize("Reset").X + ImGui.GetStyle().FramePadding.X * 2;
+            var resetW = UiLayout.ButtonWidth("Reset");
             x -= resetW + 6 * scale;
             ImGui.SetCursorScreenPos(new Vector2(x, rowY));
             if (ImGui.Button("Reset##session"))
@@ -299,8 +340,9 @@ public sealed partial class StatsWindow : Window
             StatsRange.AllTime => "Characters per month",
             _ => "Characters per day, last 30 days",
         };
+        var chartH = MathF.Max(150f * scale, ImGui.GetTextLineHeight() * 2f + 100f * scale);
         SectionTitle(chartTitle);
-        DrawDailyBarChart(snap.DailySeries, avail, 150 * scale, dailyGoalLine, scale);
+        DrawDailyBarChart(snap.DailySeries, avail, chartH, dailyGoalLine, scale);
 
         // The chart already shows the last 30 days for these ranges; the heatmap would repeat it.
         if (snap.Range is StatsRange.Last7Days or StatsRange.Last12Months or StatsRange.AllTime)
@@ -310,12 +352,12 @@ public sealed partial class StatsWindow : Window
         }
 
         ImGui.Spacing();
-        var colW = Math.Max(260 * scale, (avail - 12 * scale) * 0.5f);
-        using var table = ImRaii.Table("##overview-split", 2, ImGuiTableFlags.SizingStretchSame);
+        var splitCols = UiLayout.FitColumns(avail, 2, 260f, 12f * scale);
+        using var table = ImRaii.Table("##overview-split", splitCols, ImGuiTableFlags.SizingStretchSame);
         if (!table.Success)
             return;
         ImGui.TableNextColumn();
-        DrawImmersionClock(snap, colW - 8 * scale, scale);
+        DrawImmersionClock(snap, MathF.Max(140f * scale, ImGui.GetContentRegionAvail().X - 4f * scale), scale);
         ImGui.TableNextColumn();
         DrawHighlights(snap);
     }
@@ -332,7 +374,9 @@ public sealed partial class StatsWindow : Window
             : $"{snap.Lookups:N0} lookups";
         var joyoPct = Math.Min(100.0, snap.UniqueKanjiCount / 2136.0 * 100.0);
 
-        using var table = ImRaii.Table("##summary", 4, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.SizingStretchSame);
+        var cols = UiLayout.FitColumns(ImGui.GetContentRegionAvail().X, 4, 145f, 8f * ImGuiHelpers.GlobalScale);
+        if (cols == 3) cols = 2; // 2x2 grid reads cleaner than 3+1 for 4 summary cards
+        using var table = ImRaii.Table("##summary", cols, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.SizingStretchSame);
         if (!table.Success)
             return;
         SummaryCell(FontAwesomeIcon.BookOpen, "Characters", $"{snap.JapaneseChars:N0}", charsSub, Accent);
@@ -344,13 +388,17 @@ public sealed partial class StatsWindow : Window
     private static void SummaryCell(FontAwesomeIcon icon, string label, string value, string sub, Vector4 color)
     {
         ImGui.TableNextColumn();
+        var colAvail = MathF.Max(40f, ImGui.GetContentRegionAvail().X);
         Icon(icon, color);
         ImGui.SameLine(0, 6 * ImGuiHelpers.GlobalScale);
-        ImGui.TextDisabled(label);
-        ImGui.SetWindowFontScale(1.4f);
+        var lblAvail = MathF.Max(20f, ImGui.GetContentRegionAvail().X);
+        ImGui.TextDisabled(TruncateToWidth(label, lblAvail));
+        var valBaseW = MathF.Max(1f, ImGui.CalcTextSize(value).X);
+        var valScale = Math.Clamp(colAvail / valBaseW, 0.75f, 1.4f);
+        ImGui.SetWindowFontScale(valScale);
         ImGui.TextUnformatted(value);
         ImGui.SetWindowFontScale(1f);
-        ImGui.TextDisabled(TruncateToWidth(sub, ImGui.GetContentRegionAvail().X));
+        ImGui.TextDisabled(TruncateToWidth(sub, colAvail));
     }
 
     private static void DrawLevel(StatsSnapshot snap, float scale)
@@ -358,26 +406,33 @@ public sealed partial class StatsWindow : Window
         var (level, title, _, floor, next) = NonTrivialWords.GetRank(snap.AllTimeJapaneseChars);
         var total = snap.AllTimeJapaneseChars;
 
-        ImGui.TextColored(Lavender, $"Lv.{level}");
-        ImGui.SameLine();
-        ImGui.TextUnformatted(title);
-        ImGui.SameLine(0, 10 * scale);
-        ImGui.TextDisabled(next is { } target
+        var lvText = $"Lv.{level}";
+        var progressText = next is { } target
             ? $"{total:N0} / {target:N0} characters to the next rank"
-            : $"{total:N0} characters · top rank");
+            : $"{total:N0} characters · top rank";
+
+        ImGui.TextColored(Lavender, lvText);
+        UiLayout.FlowSameLine(ImGui.CalcTextSize(title).X);
+        ImGui.TextUnformatted(title);
+        UiLayout.FlowSameLine(ImGui.CalcTextSize(progressText).X, 10 * scale);
+        ImGui.TextDisabled(progressText);
 
         var streak = snap.CurrentStreakDays > 0
             ? $"{snap.CurrentStreakDays}-day streak · best {snap.BestStreakDays}"
             : $"Best streak {snap.BestStreakDays} days";
         var streakColor = snap.CurrentStreakDays > 0 ? Gold : MutedText;
-        var streakW = ImGui.CalcTextSize(streak).X + 22 * scale;
-        ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(), ImGui.GetContentRegionMax().X - streakW));
+        var fireW = MeasureIconWidth(FontAwesomeIcon.Fire);
+        var streakW = fireW + 6f * scale + ImGui.CalcTextSize(streak).X;
+        var rightEdgeLocal = ImGui.GetWindowContentRegionMax().X;
+        var lastRightLocal = ImGui.GetItemRectMax().X - ImGui.GetWindowPos().X;
+        if (lastRightLocal + 12f * scale + streakW <= rightEdgeLocal)
+            ImGui.SameLine(MathF.Max(lastRightLocal + 12f * scale, rightEdgeLocal - streakW));
         Icon(FontAwesomeIcon.Fire, streakColor);
         ImGui.SameLine(0, 6 * scale);
         ImGui.TextColored(streakColor, streak);
 
         var progress = next is { } t ? Math.Clamp((float)(total - floor) / Math.Max(1, t - floor), 0f, 1f) : 1f;
-        Bar(progress, new Vector2(-1, 6 * scale), string.Empty, Lavender);
+        Bar(progress, new Vector2(-1, MathF.Max(6f * scale, ImGui.GetTextLineHeight() * 0.35f)), string.Empty, Lavender);
     }
 
     private static void DrawTodayGoals(GoalProgressSummary g)
@@ -417,8 +472,9 @@ public sealed partial class StatsWindow : Window
         if (series.Count == 0)
             return;
 
-        var padT = 18 * scale;
-        var padB = 20 * scale;
+        var lineH = ImGui.GetTextLineHeight();
+        var padT = MathF.Max(18f * scale, lineH + 5f * scale);
+        var padB = MathF.Max(20f * scale, lineH + 5f * scale);
         var plotMin = new Vector2(pos.X, pos.Y + padT);
         var plotSize = new Vector2(Math.Max(40, width), Math.Max(40, height - padT - padB));
         var dataPeak = Math.Max(1, series.Max(p => p.JapaneseChars));
@@ -436,7 +492,12 @@ public sealed partial class StatsWindow : Window
         DayPoint? hoveredPoint = null;
         var muted = ImGui.ColorConvertFloat4ToU32(MutedText);
 
-        var labelStep = series.Count <= 12 ? 1 : 5;
+        var maxTickW = 0f;
+        foreach (var p in series)
+            maxTickW = MathF.Max(maxTickW, ImGui.CalcTextSize(p.ShortLabel).X);
+        var minStepByLabel = Math.Max(1, (int)MathF.Ceiling((maxTickW + 8f * scale) / MathF.Max(1f, step)));
+        var labelStep = Math.Max(series.Count <= 12 ? 1 : 5, minStepByLabel);
+        var lastLabelRightX = float.MinValue;
         for (var i = 0; i < series.Count; i++)
         {
             var p = series[i];
@@ -457,7 +518,12 @@ public sealed partial class StatsWindow : Window
             if (i % labelStep == 0 || i == series.Count - 1)
             {
                 var lblSize = ImGui.CalcTextSize(p.ShortLabel);
-                draw.AddText(new Vector2(x0 + (barW - lblSize.X) * 0.5f, baseY + 3 * scale), muted, p.ShortLabel);
+                var lblX = Math.Clamp(x0 + (barW - lblSize.X) * 0.5f, pos.X, MathF.Max(pos.X, pos.X + width - lblSize.X));
+                if (lblX >= lastLabelRightX + 4f * scale)
+                {
+                    draw.AddText(new Vector2(lblX, baseY + 3 * scale), muted, p.ShortLabel);
+                    lastLabelRightX = lblX + lblSize.X;
+                }
             }
         }
 
@@ -541,11 +607,11 @@ public sealed partial class StatsWindow : Window
 
         var pos = ImGui.GetCursorScreenPos();
         var draw = ImGui.GetWindowDrawList();
-        var height = 80 * scale;
+        var padB = MathF.Max(18f * scale, ImGui.GetTextLineHeight() + 5f * scale);
+        var height = MathF.Max(80f * scale, 58f * scale + padB);
         var max = pos + new Vector2(width, height);
 
         ImGui.InvisibleButton("##clock-24", new Vector2(width, height));
-        var padB = 18 * scale;
         var plotH = Math.Max(24, height - padB);
         var step = width / 24f;
         var barW = Math.Max(2f, step - 2f);
@@ -586,7 +652,8 @@ public sealed partial class StatsWindow : Window
         {
             if (table.Success)
             {
-                ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, 105 * scale);
+                var lblW = UiLayout.ColumnWidth(105f, 16f, "Chattiest NPC", "Most read word", "Longest line");
+                ImGui.TableSetupColumn("label", ImGuiTableColumnFlags.WidthFixed, lblW);
                 ImGui.TableSetupColumn("value", ImGuiTableColumnFlags.WidthStretch);
 
                 HighlightRow("Lines", $"{snap.TalkLines:N0} dialogue", $"{snap.BattleTalkLines:N0} battle talk · {snap.ChatLines:N0} chat", null);
@@ -639,8 +706,10 @@ public sealed partial class StatsWindow : Window
         }
         if (lookup)
             Tooltip("Look up");
-        ImGui.SameLine();
+        UiLayout.FlowSameLine(ImGui.CalcTextSize(detail).X);
+        ImGui.PushTextWrapPos(0f);
         ImGui.TextDisabled(detail);
+        ImGui.PopTextWrapPos();
     }
 
     // -------------------------------------------------------------- Data (export, import, sync)
@@ -655,43 +724,47 @@ public sealed partial class StatsWindow : Window
 
         if (DataSection("data-export", "Export", defaultOpen: true))
         {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextDisabled("Files are saved to the exports folder and the path is copied.");
+            ImGui.PopTextWrapPos();
             using (ImRaii.Disabled(dataActionBusy))
             {
                 if (ImGui.Button("Lines CSV"))
                     RunExport("lines CSV", dir => tracker.ExportExStaticLinesCsv(dir));
                 Tooltip("exSTATic, Rubi and GSM lines format.");
-                ImGui.SameLine(0, 6 * scale);
+                UiLayout.FlowSameLine(UiLayout.ButtonWidth("Daily stats CSV"), 6 * scale);
                 if (ImGui.Button("Daily stats CSV"))
                     RunExport("daily stats CSV", dir => tracker.ExportExStaticStatsCsv(dir));
                 Tooltip("exSTATic daily stats format.");
-                ImGui.SameLine(0, 6 * scale);
+                UiLayout.FlowSameLine(UiLayout.ButtonWidth("Kechimochi CSV"), 6 * scale);
                 if (ImGui.Button("Kechimochi CSV"))
                 {
                     var activityType = config.KechimochiActivityType;
                     RunExport("Kechimochi CSV", dir => tracker.ExportKechimochiCsv(dir, activityType));
                 }
                 Tooltip($"Kechimochi activity log (logged as \"{config.KechimochiActivityType}\"; change it under Options).");
-                ImGui.SameLine(0, 6 * scale);
+                UiLayout.FlowSameLine(UiLayout.ButtonWidth("SQLite"), 6 * scale);
                 using (ImRaii.Disabled(!sqliteOk))
                 {
                     if (ImGui.Button("SQLite"))
                         RunExport("SQLite database", dir => tracker.ExportTidepoolSqlite(dir));
                 }
                 Tooltip(sqliteOk ? "Tidepool, Telly and GSM schema." : "SQLite isn't available on this system.");
-                ImGui.SameLine(0, 6 * scale);
+                UiLayout.FlowSameLine(UiLayout.ButtonWidth("Full JSON"), 6 * scale);
                 if (ImGui.Button("Full JSON"))
                     RunExport("JSON", dir => tracker.ExportToFile(dir));
                 Tooltip("Everything Hachidori records.");
             }
-            ImGui.SameLine(0, 6 * scale);
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Open folder"), 6 * scale);
             if (ImGui.SmallButton("Open folder"))
                 OpenFolderInShell(GetExportDirectory());
         }
 
         if (DataSection("data-import", "Import", defaultOpen: false))
         {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextDisabled("CSV or SQLite from exSTATic, Rubi, LearnFromGames, Kechimochi, GSM, SubMiner or Tidepool. Duplicates are skipped.");
+            ImGui.PopTextWrapPos();
 
             var detectedPaths = new (string Label, string? Path)[]
             {
@@ -709,15 +782,16 @@ public sealed partial class StatsWindow : Window
                     ImGui.TextDisabled("Found on this PC:");
                     anyFound = true;
                 }
-                ImGui.SameLine(0, 6 * scale);
+                UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(lbl), 6 * scale);
                 if (ImGui.SmallButton($"{lbl}##detected-{lbl}"))
                     importPath = p;
                 Tooltip(p);
             }
 
-            ImGui.SetNextItemWidth(Math.Max(260 * scale, ImGui.GetContentRegionAvail().X - 90 * scale));
+            var pasteW = UiLayout.ButtonWidth("Paste") + 8f * scale;
+            ImGui.SetNextItemWidth(MathF.Max(140f * scale, ImGui.GetContentRegionAvail().X - pasteW - 6f * scale));
             ImGui.InputTextWithHint("##eco-import-path", "Path to a .csv, .sqlite or .db file", ref importPath, 512);
-            ImGui.SameLine(0, 6 * scale);
+            UiLayout.FlowSameLine(pasteW, 6 * scale);
             if (ImGui.Button("Paste"))
             {
                 var clip = ImGui.GetClipboardText()?.Trim().Trim('"') ?? string.Empty;
@@ -725,9 +799,10 @@ public sealed partial class StatsWindow : Window
                     importPath = clip;
             }
 
-            ImGui.SetNextItemWidth(260 * scale);
+            var importBtnW = UiLayout.ButtonWidth("Import") + 8f * scale;
+            ImGui.SetNextItemWidth(MathF.Min(260f * UiLayout.TextScale, MathF.Max(140f * scale, ImGui.GetContentRegionAvail().X - importBtnW - 8f * scale)));
             ImGui.InputTextWithHint("##eco-import-filter", "Only titles containing… (optional)", ref importTitleFilter, 128);
-            ImGui.SameLine(0, 8 * scale);
+            UiLayout.FlowSameLine(importBtnW, 8 * scale);
             using (ImRaii.Disabled(dataActionBusy))
             {
                 if (ImGui.Button("Import"))
@@ -752,18 +827,21 @@ public sealed partial class StatsWindow : Window
 
         if (DataSection("data-gsm", "Send to GameSentenceMiner", defaultOpen: false))
         {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextDisabled("Uploads your lines to GSM. GSM skips lines it already has.");
+            ImGui.PopTextWrapPos();
             var gsmUrl = config.GsmApiUrl ?? "http://127.0.0.1:7275";
-            ImGui.SetNextItemWidth(260 * scale);
+            var sendLabel = gsmSyncBusy ? "Sending…" : "Send now";
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("GSM address", 260f, 120f));
             if (ImGui.InputText("GSM address##gsm-url", ref gsmUrl, 128))
             {
                 config.GsmApiUrl = gsmUrl;
                 changed = true;
             }
-            ImGui.SameLine(0, 8 * scale);
+            UiLayout.FlowSameLine(UiLayout.ButtonWidth(sendLabel), 8 * scale);
             using (ImRaii.Disabled(gsmSyncBusy))
             {
-                if (ImGui.Button(gsmSyncBusy ? "Sending…" : "Send now"))
+                if (ImGui.Button(sendLabel))
                 {
                     gsmSyncBusy = true;
                     var targetUrl = config.GsmApiUrl ?? "http://127.0.0.1:7275";
@@ -797,7 +875,7 @@ public sealed partial class StatsWindow : Window
             }
             if (tracker.HistoryCsvPath is { } csvPath)
             {
-                ImGui.SameLine(0, 8 * scale);
+                UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Copy path"), 8 * scale);
                 if (ImGui.SmallButton("Copy path##copy-csv"))
                 {
                     ImGui.SetClipboardText(csvPath);
@@ -821,7 +899,7 @@ public sealed partial class StatsWindow : Window
             }
             else if (tracker.TidepoolSqlitePath is { } sqlPath)
             {
-                ImGui.SameLine(0, 8 * scale);
+                UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Copy path"), 8 * scale);
                 if (ImGui.SmallButton("Copy path##copy-sql"))
                 {
                     ImGui.SetClipboardText(sqlPath);
@@ -832,13 +910,13 @@ public sealed partial class StatsWindow : Window
 
             var actType = config.KechimochiActivityType is "Reading" ? "Reading" : "Playing";
             ImGui.TextUnformatted("Kechimochi activity type:");
-            ImGui.SameLine(0, 8 * scale);
+            UiLayout.FlowSameLine(UiLayout.RadioButtonWidth("Playing"), 8 * scale);
             if (ImGui.RadioButton("Playing", actType == "Playing"))
             {
                 config.KechimochiActivityType = "Playing";
                 changed = true;
             }
-            ImGui.SameLine(0, 8 * scale);
+            UiLayout.FlowSameLine(UiLayout.RadioButtonWidth("Reading"), 8 * scale);
             if (ImGui.RadioButton("Reading", actType == "Reading"))
             {
                 config.KechimochiActivityType = "Reading";
@@ -986,15 +1064,17 @@ public sealed partial class StatsWindow : Window
         else
         {
             var maxChars = Math.Max(1, snap.TopNpcs[0].JapaneseChars);
-            var barMaxW = Math.Max(80 * scale, ImGui.GetContentRegionAvail().X * 0.28f);
+            var barMaxW = Math.Max(80 * scale, ImGui.GetContentRegionAvail().X * 0.24f);
+            var charColW = MathF.Max(barMaxW + 70f * UiLayout.TextScale, UiLayout.ColumnWidth(120f, 20f, "Characters", "999,999"));
+            var linesColW = UiLayout.ColumnWidth(56f, 16f, "Lines", "9,999");
 
             using var table = ImRaii.Table("##npc-leaderboard", 4,
                 ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp);
             if (table.Success)
             {
                 ImGui.TableSetupColumn("NPC", ImGuiTableColumnFlags.WidthStretch, 0.28f);
-                ImGui.TableSetupColumn("Characters", ImGuiTableColumnFlags.WidthFixed, barMaxW + 85 * scale);
-                ImGui.TableSetupColumn("Lines", ImGuiTableColumnFlags.WidthFixed, 56 * scale);
+                ImGui.TableSetupColumn("Characters", ImGuiTableColumnFlags.WidthFixed, charColW);
+                ImGui.TableSetupColumn("Lines", ImGuiTableColumnFlags.WidthFixed, linesColW);
                 ImGui.TableSetupColumn("Latest line", ImGuiTableColumnFlags.WidthStretch, 0.42f);
                 ImGui.TableHeadersRow();
 
@@ -1014,7 +1094,7 @@ public sealed partial class StatsWindow : Window
                         ImGui.SetTooltip($"Look up {npc.Speaker} · {npc.SharePercent:F1}% of NPC dialogue");
 
                     ImGui.TableNextColumn();
-                    DrawInlineBar((float)npc.JapaneseChars / maxChars, barMaxW + 70 * scale, $"{npc.JapaneseChars:N0}", Lavender);
+                    DrawInlineBar((float)npc.JapaneseChars / maxChars, MathF.Max(40f, ImGui.GetContentRegionAvail().X), $"{npc.JapaneseChars:N0}", Lavender);
 
                     ImGui.TableNextColumn();
                     ImGui.TextDisabled($"{npc.Lines:N0}");
@@ -1022,8 +1102,7 @@ public sealed partial class StatsWindow : Window
                     ImGui.TableNextColumn();
                     using (fonts.Popup.Push())
                     {
-                        var quote = npc.LatestQuote.Length > 48 ? npc.LatestQuote[..47] + "…" : npc.LatestQuote;
-                        ImGui.TextDisabled(quote);
+                        ImGui.TextDisabled(TruncateToWidth(npc.LatestQuote, ImGui.GetContentRegionAvail().X));
                     }
                 }
             }
@@ -1036,7 +1115,7 @@ public sealed partial class StatsWindow : Window
             return;
         }
 
-        ImGui.SetNextItemWidth(260 * scale);
+        ImGui.SetNextItemWidth(MathF.Min(260f * UiLayout.TextScale, ImGui.GetContentRegionAvail().X));
         ImGui.InputTextWithHint("##npc-feed-filter", "Filter by NPC or text…", ref dialogueFilter, 128);
 
         var filter = dialogueFilter.Trim();
@@ -1079,16 +1158,19 @@ public sealed partial class StatsWindow : Window
 
     private void DrawWordsTab(StatsSnapshot snap, float scale)
     {
-        if (ToggleButton($"Most read ({snap.TopParsedWords.Count})", wordMode == 0,
+        var readLabel = $"Most read ({snap.TopParsedWords.Count})";
+        var lookupLabel = $"Most looked up ({snap.TopLookedUpWords.Count})";
+        if (ToggleButton(readLabel, wordMode == 0,
                 "Particles, pronouns, auxiliaries and single kana are left out."))
             wordMode = 0;
-        ImGui.SameLine(0, 4 * scale);
-        if (ToggleButton($"Most looked up ({snap.TopLookedUpWords.Count})", wordMode == 1,
+        UiLayout.FlowSameLine(UiLayout.ButtonWidth(lookupLabel), 4 * scale);
+        if (ToggleButton(lookupLabel, wordMode == 1,
                 "The words you hover most often: good candidates to mine."))
             wordMode = 1;
 
-        ImGui.SameLine(0, 12 * scale);
-        ImGui.SetNextItemWidth(200 * scale);
+        var filterW = MathF.Min(200f * UiLayout.TextScale, MathF.Max(120f * scale, ImGui.GetContentRegionAvail().X));
+        UiLayout.FlowSameLine(filterW, 12 * scale);
+        ImGui.SetNextItemWidth(MathF.Min(filterW, ImGui.GetContentRegionAvail().X));
         ImGui.InputTextWithHint("##word-filter", "Filter…", ref wordFilter, 64);
 
         var list = wordMode == 0 ? snap.TopParsedWords : snap.TopLookedUpWords;
@@ -1110,7 +1192,7 @@ public sealed partial class StatsWindow : Window
                                   || w.ShortMeaning.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
 
             var maxCount = Math.Max(1, filtered.FirstOrDefault()?.Count ?? 1);
-            var barW = Math.Max(70 * scale, ImGui.GetContentRegionAvail().X * 0.22f);
+            var countColW = MathF.Max(70f * scale + 58f * UiLayout.TextScale, ImGui.GetContentRegionAvail().X * 0.22f);
 
             using var table = ImRaii.Table("##words-table", 4,
                 ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.SizingStretchProp);
@@ -1118,7 +1200,7 @@ public sealed partial class StatsWindow : Window
             {
                 ImGui.TableSetupColumn("Word", ImGuiTableColumnFlags.WidthStretch, 0.24f);
                 ImGui.TableSetupColumn("Reading", ImGuiTableColumnFlags.WidthStretch, 0.20f);
-                ImGui.TableSetupColumn("Count", ImGuiTableColumnFlags.WidthFixed, barW + 58 * scale);
+                ImGui.TableSetupColumn("Count", ImGuiTableColumnFlags.WidthFixed, countColW);
                 ImGui.TableSetupColumn("Meaning", ImGuiTableColumnFlags.WidthStretch, 0.36f);
                 ImGui.TableHeadersRow();
 
@@ -1140,11 +1222,11 @@ public sealed partial class StatsWindow : Window
                         ImGui.TextDisabled(item.Reading);
 
                     ImGui.TableNextColumn();
-                    DrawInlineBar((float)item.Count / maxCount, barW + 50 * scale, $"{item.Count}×");
+                    DrawInlineBar((float)item.Count / maxCount, MathF.Max(40f, ImGui.GetContentRegionAvail().X), $"{item.Count}×");
 
                     ImGui.TableNextColumn();
                     using (fonts.Popup.Push())
-                        ImGui.TextDisabled(item.ShortMeaning);
+                        ImGui.TextDisabled(TruncateToWidth(item.ShortMeaning, ImGui.GetContentRegionAvail().X));
                 }
             }
         }
@@ -1156,11 +1238,11 @@ public sealed partial class StatsWindow : Window
         }
         else
         {
-            var tileSize = 34 * scale;
-            var availX = ImGui.GetContentRegionAvail().X;
-            var perRow = Math.Max(4, (int)(availX / (tileSize + 4 * scale)));
             using (fonts.Popup.Push())
             {
+                var tileSize = MathF.Max(34f * scale, ImGui.GetFrameHeight() + 10f * scale);
+                var availX = ImGui.GetContentRegionAvail().X;
+                var perRow = Math.Max(3, (int)(availX / (tileSize + 4 * scale)));
                 for (var i = 0; i < snap.SampleKanji.Count; i++)
                 {
                     if (i % perRow != 0)
@@ -1177,10 +1259,12 @@ public sealed partial class StatsWindow : Window
 
     private void DrawAnkiTab(StatsSnapshot snap, float scale)
     {
-        if (ToggleButton($"Mined in game ({snap.RecentMinedCards.Count})", ankiViewMode == 0, "Cards you mined with Hachidori."))
+        var minedLabel = $"Mined in game ({snap.RecentMinedCards.Count})";
+        var recentLabel = $"All recent in Anki ({ankiFeed.Notes.Count})";
+        if (ToggleButton(minedLabel, ankiViewMode == 0, "Cards you mined with Hachidori."))
             ankiViewMode = 0;
-        ImGui.SameLine(0, 4 * scale);
-        if (ToggleButton($"All recent in Anki ({ankiFeed.Notes.Count})", ankiViewMode == 1, "Notes added to Anki in the last 30 days, from AnkiConnect."))
+        UiLayout.FlowSameLine(UiLayout.ButtonWidth(recentLabel), 4 * scale);
+        if (ToggleButton(recentLabel, ankiViewMode == 1, "Notes added to Anki in the last 30 days, from AnkiConnect."))
         {
             ankiViewMode = 1;
             ankiFeed.RefreshIfStale(TimeSpan.FromSeconds(30));
@@ -1188,7 +1272,7 @@ public sealed partial class StatsWindow : Window
 
         if (ankiViewMode == 1)
         {
-            ImGui.SameLine(0, 8 * scale);
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Refresh"), 8 * scale);
             using (ImRaii.Disabled(ankiFeed.Loading))
             {
                 if (ImGui.SmallButton("Refresh"))
@@ -1198,8 +1282,9 @@ public sealed partial class StatsWindow : Window
 
         if (ankiFeed.LastRefreshedUtc is not null)
         {
-            ImGui.SameLine(0, 12 * scale);
-            ImGui.TextDisabled($"Added in Anki: {ankiFeed.AddedLast7Days} this week · {ankiFeed.AddedLast30Days} this month");
+            var addedText = $"Added in Anki: {ankiFeed.AddedLast7Days} this week · {ankiFeed.AddedLast30Days} this month";
+            UiLayout.FlowSameLine(ImGui.CalcTextSize(addedText).X, 12 * scale);
+            ImGui.TextDisabled(addedText);
         }
 
         ImGui.Spacing();
@@ -1246,13 +1331,14 @@ public sealed partial class StatsWindow : Window
 
             if (card.Pitch.Length > 0)
             {
-                ImGui.SameLine(0, 6 * scale);
+                UiLayout.FlowSameLine(ImGui.CalcTextSize(card.Pitch).X, 6 * scale);
                 ImGui.TextDisabled(card.Pitch);
             }
             if (card.Frequency.Length > 0)
             {
-                ImGui.SameLine(0, 6 * scale);
-                ImGui.TextDisabled($"#{card.Frequency}");
+                var freqText = $"#{card.Frequency}";
+                UiLayout.FlowSameLine(ImGui.CalcTextSize(freqText).X, 6 * scale);
+                ImGui.TextDisabled(freqText);
             }
 
             var details = new List<string>();
@@ -1261,12 +1347,13 @@ public sealed partial class StatsWindow : Window
             if (card.HasAnimation) details.Add("animation");
             if (card.HasTranslation) details.Add("translation");
             details.Add(RelativeTime(card.MinedAtUtc));
-            ImGui.SameLine(0, 10 * scale);
-            ImGui.TextDisabled(string.Join(" · ", details));
+            var detailsText = string.Join(" · ", details);
+            UiLayout.FlowSameLine(ImGui.CalcTextSize(detailsText).X, 10 * scale);
+            ImGui.TextDisabled(detailsText);
 
             if (card.NoteId > 0)
             {
-                ImGui.SameLine(0, 8 * scale);
+                UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Open in Anki"), 8 * scale);
                 if (ImGui.SmallButton("Open in Anki"))
                     ankiFeed.BrowseNote(card.NoteId);
             }
@@ -1274,7 +1361,11 @@ public sealed partial class StatsWindow : Window
             if (card.ShortMeaning.Length > 0)
             {
                 using (fonts.Popup.Push())
+                {
+                    ImGui.PushTextWrapPos(0f);
                     ImGui.TextColored(MutedText, card.ShortMeaning);
+                    ImGui.PopTextWrapPos();
+                }
             }
 
             if (card.Sentence.Length > 0 && i < minedCardBlocks.Count)
@@ -1327,8 +1418,8 @@ public sealed partial class StatsWindow : Window
 
         ImGui.TableSetupColumn("Expression", ImGuiTableColumnFlags.WidthStretch, 0.24f);
         ImGui.TableSetupColumn("Sentence / Context", ImGuiTableColumnFlags.WidthStretch, 0.44f);
-        ImGui.TableSetupColumn("Added", ImGuiTableColumnFlags.WidthFixed, 105 * scale);
-        ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthFixed, 84 * scale);
+        ImGui.TableSetupColumn("Added", ImGuiTableColumnFlags.WidthFixed, UiLayout.ColumnWidth(105f, 16f, "image, audio", "just now"));
+        ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthFixed, UiLayout.ColumnWidth(84f, 20f, "Browse"));
         ImGui.TableHeadersRow();
 
         for (var i = 0; i < ankiFeed.Notes.Count; i++)
@@ -1344,14 +1435,15 @@ public sealed partial class StatsWindow : Window
                     popups.OpenQuery(note.Expression);
                 if (note.Reading.Length > 0 && note.Reading != note.Expression)
                 {
-                    ImGui.SameLine(0, 4 * scale);
-                    ImGui.TextDisabled($"({note.Reading})");
+                    var rText = $"({note.Reading})";
+                    UiLayout.FlowSameLine(ImGui.CalcTextSize(rText).X, 4 * scale);
+                    ImGui.TextDisabled(rText);
                 }
             }
 
             ImGui.TableNextColumn();
             using (fonts.Popup.Push())
-                ImGui.TextDisabled(note.Sentence);
+                ImGui.TextDisabled(TruncateToWidth(note.Sentence, ImGui.GetContentRegionAvail().X));
 
             ImGui.TableNextColumn();
             ImGui.TextDisabled(RelativeTime(note.CreatedAtUtc));
@@ -1372,21 +1464,32 @@ public sealed partial class StatsWindow : Window
         var unlocked = snap.Achievements.Count(a => a.Unlocked);
         var locked = total - unlocked;
 
-        if (ToggleButton($"All ({total})", achievementFilter == 0, "Show all achievements."))
+        var allLbl = $"All ({total})";
+        var unlLbl = $"Unlocked ({unlocked})";
+        var locLbl = $"In progress ({locked})";
+        if (ToggleButton(allLbl, achievementFilter == 0, "Show all achievements."))
             achievementFilter = 0;
-        ImGui.SameLine(0, 4 * scale);
-        if (ToggleButton($"Unlocked ({unlocked})", achievementFilter == 1, "Show completed achievements."))
+        UiLayout.FlowSameLine(UiLayout.ButtonWidth(unlLbl), 4 * scale);
+        if (ToggleButton(unlLbl, achievementFilter == 1, "Show completed achievements."))
             achievementFilter = 1;
-        ImGui.SameLine(0, 4 * scale);
-        if (ToggleButton($"In progress ({locked})", achievementFilter == 2, "Show achievements not yet unlocked."))
+        UiLayout.FlowSameLine(UiLayout.ButtonWidth(locLbl), 4 * scale);
+        if (ToggleButton(locLbl, achievementFilter == 2, "Show achievements not yet unlocked."))
             achievementFilter = 2;
 
-        var cols = ImGui.GetContentRegionAvail().X >= 660 * scale ? 3 : 2;
+        var cols = UiLayout.FitColumns(ImGui.GetContentRegionAvail().X, 3, 210f, 8f * scale);
         var draw = ImGui.GetWindowDrawList();
         var cardBg = ImGui.GetColorU32(ImGuiCol.FrameBg);
         var trackBg = ImGui.GetColorU32(ImGuiCol.WindowBg);
         var pad = 10 * scale;
         var rounding = 4 * scale;
+        var lineH = ImGui.GetTextLineHeight();
+        var iconW = MathF.Max(MeasureIconWidth(FontAwesomeIcon.Trophy), MeasureIconWidth(FontAwesomeIcon.Lock));
+        var row1H = MathF.Max(lineH, ImGui.GetFontSize());
+        var topPad = MathF.Max(8f * scale, lineH * 0.42f);
+        var rowGap = MathF.Max(4f * scale, lineH * 0.25f);
+        var barH = MathF.Max(4f * scale, lineH * 0.22f);
+        var barGap = MathF.Max(6f * scale, lineH * 0.36f);
+        var cardH = MathF.Max(66f * scale, topPad + row1H + rowGap + lineH + barGap + barH + topPad);
         var shownAny = false;
 
         foreach (var group in snap.Achievements.GroupBy(a => a.Category))
@@ -1412,7 +1515,6 @@ public sealed partial class StatsWindow : Window
             {
                 ImGui.TableNextColumn();
                 var cardW = ImGui.GetContentRegionAvail().X;
-                var cardH = 66 * scale;
                 var pos = ImGui.GetCursorScreenPos();
                 var color = ach.Unlocked ? Gold : Accent;
 
@@ -1422,9 +1524,10 @@ public sealed partial class StatsWindow : Window
 
                 var count = ach.Unlocked ? "Done" : $"{ach.Current:N0} / {ach.Target:N0}";
                 var countW = ImGui.CalcTextSize(count).X;
-                var titleMaxW = Math.Max(40 * scale, cardW - pad * 2 - 22 * scale - countW - 8 * scale);
+                var titleMaxW = Math.Max(40 * scale, cardW - pad * 2 - iconW - 6 * scale - countW - 8 * scale);
 
-                ImGui.SetCursorScreenPos(pos + new Vector2(pad, 8 * scale));
+                var row1Y = pos.Y + topPad;
+                ImGui.SetCursorScreenPos(new Vector2(pos.X + pad, row1Y));
                 Icon(ach.Unlocked ? FontAwesomeIcon.Trophy : FontAwesomeIcon.Lock, ach.Unlocked ? Gold : MutedText);
                 ImGui.SameLine(0, 6 * scale);
                 var titleText = TruncateToWidth(ach.Title, titleMaxW);
@@ -1433,15 +1536,15 @@ public sealed partial class StatsWindow : Window
                 else
                     ImGui.TextUnformatted(titleText);
 
-                ImGui.SetCursorScreenPos(new Vector2(pos.X + cardW - pad - countW, pos.Y + 8 * scale));
+                ImGui.SetCursorScreenPos(new Vector2(pos.X + cardW - pad - countW, row1Y));
                 ImGui.TextColored(ach.Unlocked ? Gold : MutedText, count);
 
-                ImGui.SetCursorScreenPos(pos + new Vector2(pad, 28 * scale));
-                ImGui.TextDisabled(TruncateToWidth(ach.Description, cardW - pad * 2));
+                var row2Y = row1Y + row1H + rowGap;
+                ImGui.SetCursorScreenPos(new Vector2(pos.X + pad, row2Y));
+                ImGui.TextDisabled(TruncateToWidth(ach.Description, MathF.Max(20f, cardW - pad * 2)));
 
-                var barPos = pos + new Vector2(pad, cardH - 13 * scale);
-                var barW = cardW - pad * 2;
-                var barH = 4 * scale;
+                var barPos = new Vector2(pos.X + pad, row2Y + lineH + barGap);
+                var barW = MathF.Max(10f, cardW - pad * 2);
                 var pct = Math.Clamp((float)ach.Current / Math.Max(1, ach.Target), 0f, 1f);
                 draw.AddRectFilled(barPos, barPos + new Vector2(barW, barH), trackBg, barH);
                 if (pct > 0.005f)
@@ -1499,6 +1602,12 @@ public sealed partial class StatsWindow : Window
     {
         using (DalamudServices.PluginInterface.UiBuilder.IconFontHandle.Push())
             ImGui.TextColored(color, icon.ToIconString());
+    }
+
+    private static float MeasureIconWidth(FontAwesomeIcon icon)
+    {
+        using (DalamudServices.PluginInterface.UiBuilder.IconFontHandle.Push())
+            return ImGui.CalcTextSize(icon.ToIconString()).X;
     }
 
     /// <summary>Native progress bar in the given colour. An empty overlay shows no text.</summary>

@@ -31,7 +31,7 @@ public sealed partial class ConfigWindow
         {
             var choices = new[] { "Built-in (Themed)", "Built-in (Minimal)" };
             var idx = config.FollowHachidoriTheme ? 0 : 1;
-            ImGui.SetNextItemWidth(240 * ImGuiHelpers.GlobalScale);
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Popup renderer", 240f, 120f, hasHelpMarker: true));
             if (ImGui.Combo("Popup renderer", ref idx, choices, choices.Length))
             {
                 config.UseWebViewPopup = false;
@@ -48,7 +48,7 @@ public sealed partial class ConfigWindow
         var winIdx = config.UseWebViewPopup && config.FollowHachidoriTheme ? 0
             : config.FollowHachidoriTheme ? 1
             : 2;
-        ImGui.SetNextItemWidth(240 * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Popup renderer", 240f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Popup renderer", ref winIdx, winChoices, winChoices.Length))
         {
             config.UseWebViewPopup = winIdx == 0;
@@ -79,7 +79,7 @@ public sealed partial class ConfigWindow
                 AnimationFormat.Webp => 3,
                 _ => 4,
             };
-        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Visual capture", 260f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Visual capture", ref idx, choices, choices.Length))
         {
             switch (idx)
@@ -136,7 +136,7 @@ public sealed partial class ConfigWindow
             (false, TtsMode.Voicevox) => 4,
             _ => 5,
         };
-        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Sentence audio", 260f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Sentence audio", ref idx, choices, choices.Length))
         {
             (config.RecordVoiceLines, config.TtsMode) = idx switch
@@ -161,7 +161,7 @@ public sealed partial class ConfigWindow
     {
         var choices = new[] { "On-demand when mining (Low CPU)", "Pre-encode every line (Instant mine)" };
         var idx = config.EagerEncodeClips ? 1 : 0;
-        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Clip encoding", 260f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Clip encoding", ref idx, choices, choices.Length))
         {
             config.EagerEncodeClips = idx == 1;
@@ -231,6 +231,7 @@ public sealed partial class ConfigWindow
     private void DrawScanModifierControl()
     {
         var modifier = (int)config.ScanModifier;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Scan key", 200f, 110f, hasHelpMarker: true));
         if (ImGui.Combo("Scan key", ref modifier, Enum.GetNames<ScanModifier>(), Enum.GetValues<ScanModifier>().Length))
         {
             config.ScanModifier = (ScanModifier)modifier;
@@ -245,6 +246,7 @@ public sealed partial class ConfigWindow
     private void DrawFreezeHotkeyControl()
     {
         var idx = Math.Max(0, Array.IndexOf(FreezeHotkeys, config.FreezeFrameHotkey));
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Freeze frame (tooltips)", 220f, 110f, hasHelpMarker: true));
         if (ImGui.Combo("Freeze frame (tooltips)", ref idx, FreezeHotkeyLabels, FreezeHotkeyLabels.Length))
         {
             config.FreezeFrameHotkey = FreezeHotkeys[idx];
@@ -253,7 +255,7 @@ public sealed partial class ConfigWindow
         HelpMarker("Freezes the screen so you can move onto item and action tooltips to look words up. Also /hachidori freeze.");
         if (triggerFreezeFrame is not null)
         {
-            ImGui.SameLine();
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Freeze now"));
             if (ImGui.SmallButton("Freeze now"))
                 triggerFreezeFrame();
         }
@@ -314,6 +316,7 @@ public sealed partial class ConfigWindow
     private void DrawWebViewBundlePathControl()
     {
         var customPath = config.WebViewBundlePath;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Custom Hachidori extension folder", 260f, 120f, hasHelpMarker: true));
         if (ImGui.InputTextWithHint("Custom Hachidori extension folder", "blank: auto-detect Chrome/Edge or download", ref customPath, 512))
             config.WebViewBundlePath = customPath.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -383,6 +386,7 @@ public sealed partial class ConfigWindow
 
         var index = Math.Max(0, choices.IndexOf(config.HachidoriThemeOverride));
         var labelArray = labels.ToArray();
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Theme", 240f, 120f));
         if (ImGui.Combo("Theme", ref index, labelArray, labelArray.Length))
         {
             config.HachidoriThemeOverride = choices[index];
@@ -431,6 +435,7 @@ public sealed partial class ConfigWindow
 
         var variantIndex = Math.Max(0, variants.IndexOf(config.HachidoriVariantOverride));
         var labelArray = variantLabels.ToArray();
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Colours", 240f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Colours", ref variantIndex, labelArray, labelArray.Length))
         {
             config.HachidoriVariantOverride = variants[variantIndex];
@@ -505,6 +510,7 @@ public sealed partial class ConfigWindow
     {
         var formats = new[] { "AVIF (smallest, best quality)", "WebP", "GIF (plays everywhere, large)" };
         var format = (int)config.AnimationFormat;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Format", 240f, 120f));
         if (ImGui.Combo("Format", ref format, formats, formats.Length))
         {
             config.AnimationFormat = (AnimationFormat)format;
@@ -530,6 +536,7 @@ public sealed partial class ConfigWindow
     private void DrawFfmpegPathControl()
     {
         var ffmpegPath = config.FfmpegPath;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("FFmpeg path", 260f, 120f));
         if (ImGui.InputTextWithHint("FFmpeg path", PlatformInfo.Current.IsWine ? "blank: auto-detect (or /usr/bin/ffmpeg)" : "blank: find automatically", ref ffmpegPath, 512))
             config.FfmpegPath = ffmpegPath.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -557,7 +564,7 @@ public sealed partial class ConfigWindow
         var idx = (int)config.VoiceBgmMixMode;
         if (idx < 0 || idx >= choices.Length)
             idx = 0;
-        ImGui.SetNextItemWidth(260 * ImGuiHelpers.GlobalScale);
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Voice / BGM mix", 260f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Voice / BGM mix", ref idx, choices, choices.Length))
         {
             config.VoiceBgmMixMode = (VoiceBgmMixMode)idx;
@@ -606,6 +613,7 @@ public sealed partial class ConfigWindow
     {
         var modes = new[] { "Off", "VOICEVOX-compatible (VOICEVOX, AivisSpeech…)", "Custom URL" };
         var mode = (int)config.TtsMode;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("TTS for unvoiced lines", 260f, 120f));
         if (ImGui.Combo("TTS for unvoiced lines", ref mode, modes, modes.Length))
         {
             config.TtsMode = (TtsMode)mode;
@@ -618,7 +626,9 @@ public sealed partial class ConfigWindow
     private void DrawTtsUrlControl()
     {
         var url = config.TtsUrl;
-        if (ImGui.InputText(config.TtsMode == TtsMode.Voicevox ? "Engine address" : "TTS URL", ref url, 512))
+        var label = config.TtsMode == TtsMode.Voicevox ? "Engine address" : "TTS URL";
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth(label, 260f, 120f, hasHelpMarker: true));
+        if (ImGui.InputText(label, ref url, 512))
             config.TtsUrl = url.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
             config.Save();
@@ -631,6 +641,7 @@ public sealed partial class ConfigWindow
     private void DrawTtsSpeakerControl()
     {
         var speaker = config.TtsSpeaker;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Speaker / voice", 220f, 110f));
         if (ImGui.InputText("Speaker / voice", ref speaker, 128))
             config.TtsSpeaker = speaker;
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -691,6 +702,7 @@ public sealed partial class ConfigWindow
     private void DrawTranslationProviderControl()
     {
         var provider = (int)config.TranslationProvider;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Provider", 240f, 120f));
         if (ImGui.Combo("Provider", ref provider, ProviderNames, ProviderNames.Length))
         {
             config.TranslationProvider = (TranslationProvider)provider;
@@ -701,6 +713,7 @@ public sealed partial class ConfigWindow
     private void DrawTranslationFieldControl()
     {
         var field = config.TranslationField;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Translation Anki field", 220f, 110f));
         if (ImGui.InputText("Translation Anki field", ref field, 128))
             config.TranslationField = field.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -710,6 +723,7 @@ public sealed partial class ConfigWindow
     private void DrawTranslationLanguageControl()
     {
         var language = config.TranslationLanguage;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Translate into", 200f, 100f));
         if (ImGui.InputText("Translate into", ref language, 64))
             config.TranslationLanguage = language.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -732,6 +746,7 @@ public sealed partial class ConfigWindow
     private void DrawSentenceAudioFieldControl()
     {
         var audioField = config.SentenceAudioField;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Sentence audio field", 220f, 110f));
         if (ImGui.InputTextWithHint("Sentence audio field", "e.g. SentenceAudio", ref audioField, 128))
             config.SentenceAudioField = audioField.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -741,6 +756,7 @@ public sealed partial class ConfigWindow
     private void DrawGifFieldControl()
     {
         var gifField = config.GifField;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("GIF field", 220f, 110f));
         if (ImGui.InputTextWithHint("GIF field", "e.g. Picture", ref gifField, 128))
             config.GifField = gifField.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -750,6 +766,7 @@ public sealed partial class ConfigWindow
     private void DrawAnkiConnectUrlControl()
     {
         var anki = config.AnkiConnectUrl;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("AnkiConnect address", 260f, 120f));
         if (ImGui.InputText("AnkiConnect address", ref anki, 256))
             config.AnkiConnectUrl = anki.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -759,6 +776,7 @@ public sealed partial class ConfigWindow
     private void DrawAnkiConnectApiKeyControl()
     {
         var key = config.AnkiConnectApiKey;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("AnkiConnect API key", 240f, 120f));
         if (ImGui.InputTextWithHint("AnkiConnect API key", "blank: use Hachidori's API key", ref key, 256, ImGuiInputTextFlags.Password))
             config.AnkiConnectApiKey = key.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -770,6 +788,7 @@ public sealed partial class ConfigWindow
         var ps = config.ControllerPlayStationLabels;
         var index = Math.Max(0, Array.IndexOf(HoldChoices, config.ControllerHoldButton));
         var labels = HoldChoices.Select(b => FormatGamepadComboChoice(b, ps, "Off (macro only)")).ToArray();
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Controller trigger", 240f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Controller trigger", ref index, labels, labels.Length))
         {
             config.ControllerHoldButton = HoldChoices[index];
@@ -783,6 +802,7 @@ public sealed partial class ConfigWindow
         var ps = config.ControllerPlayStationLabels;
         var index = Math.Max(0, Array.IndexOf(QuickReplayChoices, config.ControllerQuickReplayButton));
         var labels = QuickReplayChoices.Select(b => FormatGamepadComboChoice(b, ps, "Off")).ToArray();
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Cutscene repeat button", 240f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Cutscene repeat button", ref index, labels, labels.Length))
         {
             config.ControllerQuickReplayButton = QuickReplayChoices[index];
@@ -796,6 +816,7 @@ public sealed partial class ConfigWindow
         // Enum order: ControllerTriggerMode.Hold == 0, ControllerTriggerMode.Press == 1.
         var modes = new[] { "Hold to repeat", "Press to repeat" };
         var mode = (int)config.ControllerQuickReplayTriggerMode;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Repeat trigger style", 220f, 110f, hasHelpMarker: true));
         if (ImGui.Combo("Repeat trigger style", ref mode, modes, modes.Length))
         {
             config.ControllerQuickReplayTriggerMode = (ControllerTriggerMode)mode;
@@ -809,6 +830,7 @@ public sealed partial class ConfigWindow
         var ps = config.ControllerPlayStationLabels;
         var index = Math.Max(0, Array.IndexOf(QuickReplayChoices, config.ControllerBlurToggleButton));
         var labels = QuickReplayChoices.Select(b => FormatGamepadComboChoice(b, ps, "Off")).ToArray();
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Blur toggle button", 240f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Blur toggle button", ref index, labels, labels.Length))
         {
             config.ControllerBlurToggleButton = QuickReplayChoices[index];
@@ -822,6 +844,7 @@ public sealed partial class ConfigWindow
         // Enum order: ControllerTriggerMode.Hold == 0, ControllerTriggerMode.Press == 1.
         var modes = new[] { "Hold to toggle", "Press to toggle" };
         var mode = (int)config.ControllerBlurToggleTriggerMode;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Blur trigger style", 220f, 110f, hasHelpMarker: true));
         if (ImGui.Combo("Blur trigger style", ref mode, modes, modes.Length))
         {
             config.ControllerBlurToggleTriggerMode = (ControllerTriggerMode)mode;
@@ -836,6 +859,7 @@ public sealed partial class ConfigWindow
         var action = (int)config.ControllerBlurToggleAction;
         if (action < 0 || action >= actions.Length)
             action = 0;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Blur button action", 260f, 120f, hasHelpMarker: true));
         if (ImGui.Combo("Blur button action", ref action, actions, actions.Length))
         {
             config.ControllerBlurToggleAction = (VoicedBlurToggleAction)action;
@@ -849,12 +873,37 @@ public sealed partial class ConfigWindow
         var ps = config.ControllerPlayStationLabels;
         var labels = BindChoices.Select(b => GamepadNavigator.ButtonLabel(b, ps)).ToArray();
         var idx = Math.Max(0, Array.IndexOf(BindChoices, config.ControllerReplayVoiceButton));
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Backlog / controller mode button", 200f, 100f, hasHelpMarker: true));
         if (ImGui.Combo("Backlog / controller mode button", ref idx, labels, labels.Length))
         {
             config.ControllerReplayVoiceButton = BindChoices[idx];
             config.Save();
         }
         HelpMarker("Controller button that repeats the selected line's cached voice while in controller mode or the dialogue backlog.");
+    }
+
+    private void DrawControllerHintsPositionControl()
+    {
+        var choices = new[]
+        {
+            "Auto (avoid dialogue & popups)",
+            "Top center",
+            "Bottom center",
+            "Top right",
+            "Bottom right",
+            "Top left",
+            "Bottom left",
+        };
+        var idx = (int)config.ControllerHintsPosition;
+        if (idx < 0 || idx >= choices.Length)
+            idx = 0;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Hints position", 250f, 120f, hasHelpMarker: true));
+        if (ImGui.Combo("Hints position", ref idx, choices, choices.Length))
+        {
+            config.ControllerHintsPosition = (ControllerHintsPosition)idx;
+            config.Save();
+        }
+        HelpMarker("Auto places the controller hints panel clear of FFXIV dialogue boxes, dictionary popups, and Dalamud's Gamepad Mode banner (typically in a corner while reading dialogue).");
     }
 
     private static string FormatGamepadComboChoice(GamepadButtons b, bool ps, string noneLabel) => b switch
@@ -881,6 +930,7 @@ public sealed partial class ConfigWindow
     {
         var modes = new[] { "Hold to toggle", "Press to toggle" };
         var mode = (int)config.ControllerTriggerMode;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Trigger style", 220f, 110f, hasHelpMarker: true));
         if (ImGui.Combo("Trigger style", ref mode, modes, modes.Length))
         {
             config.ControllerTriggerMode = (ControllerTriggerMode)mode;
@@ -976,10 +1026,13 @@ public sealed partial class ConfigWindow
 
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(caption);
-        ImGui.SameLine(0, 8 * scale);
+        var btnW = MathF.Min(
+            MathF.Max(UiLayout.ButtonWidth(label, 12f * scale), 180f * UiLayout.TextScale),
+            MathF.Max(120f * scale, UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X));
+        UiLayout.FlowSameLine(btnW, 8 * scale);
         using (var col = recording ? ImRaii.PushColor(ImGuiCol.Button, new Vector4(0.68f, 0.45f, 0.14f, 0.95f)) : null)
         {
-            if (ImGui.Button($"{label}##{idSuffix}", new Vector2(210 * scale, 0)))
+            if (ImGui.Button($"{label}##{idSuffix}", new Vector2(btnW, 0)))
             {
                 recordingKeyTarget = recording ? KeybindRecordTarget.None : target;
                 if (gamepad is not null)
@@ -990,7 +1043,7 @@ public sealed partial class ConfigWindow
         }
         if (vk > 0 && !recording)
         {
-            ImGui.SameLine(0, 6 * scale);
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Clear"), 6 * scale);
             if (ImGui.SmallButton($"Clear##{idSuffix}-clear"))
                 clear();
         }
@@ -1069,6 +1122,7 @@ public sealed partial class ConfigWindow
         var ps = config.ControllerPlayStationLabels;
         var labels = BindChoices.Select(b => GamepadNavigator.ButtonLabel(b, ps)).ToArray();
         var idx = Math.Max(0, Array.IndexOf(BindChoices, config.ControllerScanButton));
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Look up button", 200f, 100f, hasHelpMarker: true));
         if (ImGui.Combo("Look up button", ref idx, labels, labels.Length))
         {
             config.ControllerScanButton = BindChoices[idx];
@@ -1082,6 +1136,7 @@ public sealed partial class ConfigWindow
     private void DrawReaderAnchorControl()
     {
         var anchor = (int)config.ReaderAnchor;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Position", 240f, 120f));
         if (ImGui.Combo("Position", ref anchor, ["Free", "Above the dialogue box", "Below the dialogue box"], 3))
         {
             config.ReaderAnchor = (ReaderAnchor)anchor;
@@ -1113,6 +1168,7 @@ public sealed partial class ConfigWindow
     private void DrawVoicedBlurExcludedSpeakersControl()
     {
         var excluded = config.VoicedBlurExcludedSpeakers;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Extra excluded speakers", 240f, 120f, hasHelpMarker: true));
         if (ImGui.InputTextWithHint("Extra excluded speakers", "comma-separated names (optional)", ref excluded, 512))
             config.VoicedBlurExcludedSpeakers = excluded;
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -1126,6 +1182,7 @@ public sealed partial class ConfigWindow
     private void DrawPlayerNameKatakanaControl()
     {
         var kana = config.PlayerNameKatakana;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Katakana name", 220f, 110f));
         if (ImGui.InputTextWithHint("Katakana name", PlayerName.Suggested(), ref kana, 64))
         {
             config.PlayerNameKatakana = kana.Trim();
@@ -1139,6 +1196,7 @@ public sealed partial class ConfigWindow
     private void DrawRelayHostControl()
     {
         var host = config.RelayHost;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Relay host", 200f, 110f));
         if (ImGui.InputText("Relay host", ref host, 128))
             config.RelayHost = host.Trim();
         if (ImGui.IsItemDeactivatedAfterEdit())
@@ -1157,6 +1215,7 @@ public sealed partial class ConfigWindow
     private void DrawAnkiTemplateIdControl()
     {
         var template = config.AnkiTemplateId;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Anki Template ID (blank: first)", 220f, 110f));
         if (ImGui.InputText("Anki Template ID (blank: first)", ref template, 256))
         {
             config.AnkiTemplateId = template.Trim();
@@ -1167,6 +1226,7 @@ public sealed partial class ConfigWindow
     private void DrawDocumentTitleControl()
     {
         var title = config.DocumentTitle;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("{document-title}", 240f, 120f));
         if (ImGui.InputText("{document-title}", ref title, 256))
         {
             config.DocumentTitle = title;

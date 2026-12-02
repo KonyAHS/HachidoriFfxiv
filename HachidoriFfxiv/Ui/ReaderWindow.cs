@@ -145,7 +145,9 @@ public sealed class ReaderWindow : Window
         var current = capture.Current;
         if (current is null)
         {
+            ImGui.PushTextWrapPos(0f);
             ImGui.TextDisabled("Waiting for Japanese dialogue…  (/hachidori <text> to look something up)");
+            ImGui.PopTextWrapPos();
             return;
         }
 
@@ -177,7 +179,11 @@ public sealed class ReaderWindow : Window
         if (!following)
         {
             using (fonts.Popup.Push())
+            {
+                ImGui.PushTextWrapPos(0f);
                 ImGui.TextDisabled($"{capture.History.Count - 1 - IndexOf(shown)} back — scroll down for latest");
+                ImGui.PopTextWrapPos();
+            }
         }
     }
 
