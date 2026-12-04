@@ -102,6 +102,7 @@ static class MediaChecks
         CheckBgmSceneSelectionAndVoiceDetection(check);
         CheckPluginAudioAndScdVoiceExtraction(check);
         CheckPerformancePresetsAndTimelineCaches(check);
+        CheckWholeLineClipRecording(check);
         CheckVoicedDialogueBlurAndNonSpokenExceptions(check);
 
         // ------------------------------------------------------------------- GIF
@@ -134,9 +135,9 @@ static class MediaChecks
         check(worst <= 24, $"GIFs preserve visible colours from padded capture buffers (worst channel error {worst})");
 
         // ------------------------------------------------------ AVIF / WebP / GIF
-        var noFfmpeg = await AnimationEncoder.EncodeAsync(frames, 8, AnimationFormat.Avif, null, 32, 75);
+        var noFfmpeg = await AnimationEncoder.EncodeAsync(frames, 7.5, AnimationFormat.Avif, null, 32, 75);
         check(noFfmpeg.Extension == "gif" && noFfmpeg.Note?.Contains("FFmpeg not found") == true,
-            "without FFmpeg, AVIF falls back to the built-in GIF and says so");
+            "without FFmpeg, AVIF falls back to the built-in GIF (including fractional FPS) and says so");
         var ffmpeg = Ffmpeg.Find(string.Empty);
         if (ffmpeg is null || Ffmpeg.Capabilities(ffmpeg).Av1 is null)
         {
@@ -144,10 +145,10 @@ static class MediaChecks
         }
         else
         {
-            var avif = await AnimationEncoder.EncodeAsync(paddedFrames, 12, AnimationFormat.Avif, ffmpeg, 32, 75);
-            var webp = await AnimationEncoder.EncodeAsync(paddedFrames, 12, AnimationFormat.Webp, ffmpeg, 32, 75);
+            var avif = await AnimationEncoder.EncodeAsync(paddedFrames, 7.5, AnimationFormat.Avif, ffmpeg, 32, 75);
+            var webp = await AnimationEncoder.EncodeAsync(paddedFrames, 7.5, AnimationFormat.Webp, ffmpeg, 32, 75);
             check(avif.Extension == "avif" && avif.Note is null && avif.Data.AsSpan(4, 8).SequenceEqual("ftypavis"u8),
-                "AVIF animations are AV1 image sequences (avis)");
+                "AVIF animations are AV1 image sequences (avis) with fractional FPS support");
             check(webp.Extension == "webp" && webp.Data.AsSpan(0, 4).SequenceEqual("RIFF"u8) && webp.Data.AsSpan(8, 4).SequenceEqual("WEBP"u8)
                   && System.Text.Encoding.ASCII.GetString(webp.Data).Contains("ANIM"),
                 "WebP animations are animated WebP");
@@ -281,6 +282,113 @@ static class MediaChecks
 
         check(Ffmpeg.ManagedPath(@"C:\cfg").EndsWith(@"bin\ffmpeg.exe", StringComparison.OrdinalIgnoreCase),
             "managed FFmpeg installs under the plugin config bin directory");
+    }
+
+    private static void CheckWholeLineClipRecording(Action<bool, string> check)
+    {
+        const long tps = 10_000_000; // 10 MHz ticks
+        var recorder = new WholeLineClipRecorder(tps);
+        GifFrame MakeFrame(int w, int h, byte tag)
+        {
+            var data = new byte[w * h * 4];
+            data[0] = tag;
+            return new GifFrame(data, w, h);
+        }
+
+        // 1. Line start -> frames -> end on next line; excludes frames before start and after end.
+        var t0 = 100 * tps;
+        check(recorder.StartLine(lineId: 1, startTicks: t0, maxSeconds: 15, nominalFps: 10) is null,
+            "WholeLineClipRecorder starts first line without emitting a stale clip");
+        check(recorder.AddFrame(t0 - tps / 10, MakeFrame(32, 18, 99), default) is null,
+            "WholeLineClipRecorder ignores frames timestamped before line start");
+        for (var i = 0; i < 6; i++)
+            check(recorder.AddFrame(t0 + i * (tps / 10), MakeFrame(32, 18, (byte)i), default) is null,
+                $"WholeLineClipRecorder buffers frame {i} while line 1 is open");
+
+        // Mid-line non-destructive snapshot preserves ongoing capture.
+        var snap = recorder.Snapshot(1);
+        check(snap is { Frames.Count: 6 } && Math.Abs(snap.Value.Fps - 10.0) < 0.2 && recorder.IsActive,
+            "WholeLineClipRecorder snapshots active open line with accurate FPS without stopping recording");
+
+        // Starting line 2 finalizes line 1 cleanly at line 2's start timestamp.
+        var finished1 = recorder.StartLine(lineId: 2, startTicks: t0 + tps / 2, maxSeconds: 15, nominalFps: 10);
+        check(finished1 is { StartTicks: var s1, Frames.Count: 6 } && s1 == t0 && finished1.Value.Frames[^1].Rgba[0] == 5,
+            "WholeLineClipRecorder finalizes previous line when the next line starts");
+
+        // 2. PollStop with exact EndTicks trims any post-end frames so next-line frames never bleed in.
+        var t2 = t0 + tps / 2;
+        recorder.AddFrame(t2, MakeFrame(32, 18, 10), default);
+        recorder.AddFrame(t2 + tps / 10, MakeFrame(32, 18, 11), default);
+        recorder.AddFrame(t2 + 2 * (tps / 10), MakeFrame(32, 18, 12), default);
+        recorder.AddFrame(t2 + 3 * (tps / 10), MakeFrame(32, 18, 13), default);
+        var trimmed = recorder.PollStop(t2 + 4 * (tps / 10), new LineClipStopInfo(Ended: true, EndTicks: t2 + 2 * (tps / 10)));
+        check(trimmed is { Frames.Count: 3 } && trimmed.Value.Frames[^1].Rgba[0] == 12 && !recorder.IsActive,
+            "WholeLineClipRecorder trims frames past EndTicks when a line or voice ends");
+
+        // 3. Hard max-duration cap stops open lines so AFK/reading pauses never record forever.
+        var t3 = 200 * tps;
+        recorder.StartLine(lineId: 3, startTicks: t3, maxSeconds: 5, nominalFps: 10);
+        CapturedClip? capped = null;
+        for (var i = 0; i <= 60 && capped is null; i++)
+            capped = recorder.AddFrame(t3 + i * (tps / 10), MakeFrame(32, 18, (byte)i), default);
+        check(capped is { Frames.Count: >= 50 } && !recorder.IsActive && Math.Abs(capped.Value.Fps - 10.0) < 0.25,
+            "WholeLineClipRecorder stops open lines at the configured max-duration cap");
+
+        // 4. Adaptive 2x frame thinning keeps RAM/frame count strictly capped with uniform spacing and accurate halved FPS.
+        var capSmall = ClipBudget.MaxFramesFor(32, 18); // MaxWholeLineClipFrames = 160
+        check(capSmall == ClipBudget.MaxWholeLineClipFrames && (capSmall & 1) == 0,
+            "ClipBudget.MaxFramesFor returns an even frame cap bounded by MaxWholeLineClipFrames");
+        var cap720 = ClipBudget.MaxFramesFor(720, 404);
+        var cap1280 = ClipBudget.MaxFramesFor(1280, 720);
+        check(cap720 > cap1280 && cap1280 >= ClipBudget.MinWholeLineClipFrames
+              && (long)cap720 * 720 * 404 * 4 <= ClipBudget.MaxWholeLineClipBytes
+              && (long)cap1280 * 1280 * 720 * 4 <= ClipBudget.MaxWholeLineClipBytes,
+            "ClipBudget.MaxFramesFor scales down for wider captures so single-clip RAM stays within MaxWholeLineClipBytes");
+
+        var t4 = 300 * tps;
+        recorder.StartLine(lineId: 4, startTicks: t4, maxSeconds: 30, nominalFps: 12);
+        // Feed 200 frames at 12 fps (~16.6 s) into a 160-frame cap -> triggers one clean 2x thinning to 6 fps (100 frames).
+        for (var i = 0; i < 200; i++)
+            recorder.AddFrame(t4 + (long)Math.Round(i * (tps / 12.0)), MakeFrame(32, 18, (byte)(i & 0xFF)), default);
+        var thinned = recorder.PollStop(t4 + 17 * tps, new LineClipStopInfo(Ended: true, EndTicks: null));
+        check(thinned is { Frames.Count: 100 }
+              && thinned.Value.Frames[0].Rgba[0] == 0
+              && thinned.Value.Frames[1].Rgba[0] == 2
+              && thinned.Value.Frames[2].Rgba[0] == 4
+              && thinned.Value.Frames[^1].Rgba[0] == 198
+              && Math.Abs(thinned.Value.Fps - 6.0) < 0.15,
+            $"WholeLineClipRecorder thins long clips 2x with uniform stride and accurate 6 fps playback (count={thinned?.Frames.Count}, fps={thinned?.Fps:0.00})");
+
+        // 5. Resolution switch mid-line flushes stale frames safely without mixing dimensions.
+        var t5 = 400 * tps;
+        recorder.StartLine(lineId: 5, startTicks: t5, maxSeconds: 15, nominalFps: 10);
+        recorder.AddFrame(t5, MakeFrame(32, 18, 1), default);
+        recorder.AddFrame(t5 + tps / 10, MakeFrame(16, 10, 2), default);
+        recorder.AddFrame(t5 + 2 * (tps / 10), MakeFrame(16, 10, 3), default);
+        var resized = recorder.PollStop(t5 + 3 * (tps / 10), new LineClipStopInfo(Ended: true, EndTicks: null));
+        check(resized is { Frames.Count: 2 } && resized.Value.Frames.All(f => f.Width == 16 && f.Height == 10),
+            "WholeLineClipRecorder flushes mismatched-resolution frames cleanly on mid-line resize");
+
+        // 6. PerformanceModel.Estimate reflects whole-line mode accurately and remains bounded by MaxCachedRawClipBytes.
+        var bal = PerformanceModel.ValuesFor(PerformancePreset.Balanced, supportsWebView2: true);
+        var estFixed = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
+            true, eagerEncodeClips: false, bal.GifWidth, bal.GifFps, bal.GifSeconds, bal.MaxCachedClips,
+            true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
+            bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, bal.MaxConcurrentEncodes,
+            gifWholeLine: false, gifMaxSeconds: 15);
+        var estWhole4 = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
+            true, eagerEncodeClips: false, bal.GifWidth, bal.GifFps, bal.GifSeconds, maxCachedClips: 4,
+            true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
+            bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, bal.MaxConcurrentEncodes,
+            gifWholeLine: true, gifMaxSeconds: 15);
+        var estWhole20 = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
+            true, eagerEncodeClips: false, bal.GifWidth, bal.GifFps, bal.GifSeconds, maxCachedClips: 20,
+            true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
+            bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, bal.MaxConcurrentEncodes,
+            gifWholeLine: true, gifMaxSeconds: 15);
+        check(estWhole4.AnimationBufferMb > estFixed.AnimationBufferMb
+              && estWhole20.AnimationBufferMb == estWhole4.AnimationBufferMb,
+            $"PerformanceModel.Estimate accounts for whole-line RAM and raw cache byte ceiling (fixed={estFixed.AnimationBufferMb} MB, whole4={estWhole4.AnimationBufferMb} MB, whole20={estWhole20.AnimationBufferMb} MB)");
     }
 
     private static void CheckVoicedDialogueBlurAndNonSpokenExceptions(Action<bool, string> check)

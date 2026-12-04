@@ -1,8 +1,8 @@
 {
-  "revision": "2026.11.24.1",
+  "revision": "2026.12.03.1",
   "source_commit": "a9f3a282a0e6070fdc0469b6d4e3e7ea17e16edf",
   "game_data_snapshot": "7.58",
-  "entries": 37840,
+  "entries": 37852,
   "categories": {
     "acronym": 89,
     "action": 1027,
@@ -28,7 +28,7 @@
     "organization": 4,
     "pf": 60,
     "race": 8,
-    "slang": 156,
+    "slang": 168,
     "society": 20,
     "status": 3321,
     "term": 69,

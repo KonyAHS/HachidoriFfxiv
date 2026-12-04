@@ -35,6 +35,7 @@ public sealed class MediaMiner : IDisposable
         Frames = new GameFrames(config)
         {
             IsLineStillOpen = id => Timeline.FindById(id) is { } s && Timeline.EndOf(s) is null,
+            GetLineStopInfo = GetLineClipStopInfo,
         };
         Voices = new VoiceLineTracker(config.VoiceLoadSoundFileSigOverride, config.VoicePlaySpecificSoundSigOverride);
         Tts = new TtsClient(config);
@@ -67,25 +68,53 @@ public sealed class MediaMiner : IDisposable
 
     private void OnLineScreenshot(long lineId, byte[] jpeg) => Timeline.SetScreenshot(lineId, jpeg);
 
+    private LineClipStopInfo GetLineClipStopInfo(long lineId)
+    {
+        var span = Timeline.FindById(lineId);
+        if (span is null)
+            return new LineClipStopInfo(Ended: true, EndTicks: null);
+        if (Timeline.EndOf(span) is { } lineEnd)
+            return new LineClipStopInfo(Ended: true, EndTicks: lineEnd);
+        var voice = Timeline.VoiceOf(span);
+        if (voice is not null)
+        {
+            var now = Stopwatch.GetTimestamp();
+            var settleTicks = (long)Math.Round(ClipBudget.VoiceEndSettleSeconds * Stopwatch.Frequency);
+            var minOpenEnd = span.Start + Stopwatch.Frequency / 2;
+            if (voice.EndTicks is { } voiceEnd)
+            {
+                var stopAt = Math.Max(minOpenEnd, voiceEnd + settleTicks);
+                if (now >= stopAt)
+                    return new LineClipStopInfo(Ended: true, EndTicks: stopAt);
+            }
+            else if (voice.DurationSeconds is { } dur && dur > 0)
+            {
+                var stopAt = Math.Max(minOpenEnd, voice.StartTicks + (long)Math.Round((dur + ClipBudget.VoiceEndSettleSeconds) * Stopwatch.Frequency));
+                if (now >= stopAt)
+                    return new LineClipStopInfo(Ended: true, EndTicks: stopAt);
+            }
+        }
+        return new LineClipStopInfo(Ended: false, EndTicks: null);
+    }
+
     private void OnLine(GameLine line)
     {
         var now = Stopwatch.GetTimestamp();
         BgmSnapshot? bgm = null;
-        if (line.Source is LineSource.Talk or LineSource.BattleTalk)
-        {
-            if (NeedsBgmTracking)
-                bgm = Bgm.CaptureNow(now);
-            Frames.OnLineStarted(now, line.Id);
-        }
+        if (line.Source is LineSource.Talk or LineSource.BattleTalk && NeedsBgmTracking)
+            bgm = Bgm.CaptureNow(now);
         Timeline.OnLine(line, now, bgm);
+        if (line.Source is LineSource.Talk or LineSource.BattleTalk)
+            Frames.OnLineStarted(now, line.Id);
     }
 
     /// <summary>Call once per frame from UiBuilder.Draw.</summary>
     public void Draw()
     {
         var now = Stopwatch.GetTimestamp();
-        Frames.Draw();
         Timeline.OnWindows(capture.TalkVisible, capture.BattleTalkVisible, now);
+        Frames.PollActiveLine(now);
+        Frames.Draw();
         Voices.Update(now);
         if (NeedsBgmTracking || config.RecordVoiceLines)
             Bgm.Update(now);
@@ -799,7 +828,7 @@ public sealed class MediaMiner : IDisposable
     private sealed class CachedClipEntry
     {
         public required long Start { get; init; }
-        public int CaptureFps { get; init; }
+        public double CaptureFps { get; init; }
         public AnimationFormat EncodedFormat { get; set; }
         public bool IsEager { get; init; }
         public List<GifFrame>? RawFrames { get; set; }
@@ -921,6 +950,7 @@ public sealed class MediaMiner : IDisposable
                 clips.RemoveFirst();
                 CancelClip(evicted);
             }
+            TrimRawClipsToBudgetLocked();
         }
         WakeEncodeWaiters();
     }
@@ -930,13 +960,13 @@ public sealed class MediaMiner : IDisposable
     /// is off (default), raw frames are kept cheaply and encoded on demand only when the user mines,
     /// avoiding continuous background FFmpeg CPU spikes during cutscenes.
     /// </summary>
-    private void OnClip(long start, List<GifFrame> frames)
+    private void OnClip(CapturedClip clip)
     {
         var cap = Math.Clamp(config.MaxCachedClips, 0, 40);
-        if (cap <= 0)
+        if (cap <= 0 || clip.Frames.Count < 2)
             return;
 
-        var fps = Math.Clamp(config.GifFps, 2, 24);
+        var fps = double.IsFinite(clip.Fps) ? Math.Clamp(clip.Fps, 1.0, 30.0) : Math.Clamp(config.GifFps, 2, 24);
         CachedClipEntry entry;
         if (config.EagerEncodeClips)
         {
@@ -944,23 +974,23 @@ public sealed class MediaMiner : IDisposable
             var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             entry = new CachedClipEntry
             {
-                Start = start,
+                Start = clip.StartTicks,
                 CaptureFps = fps,
                 EncodedFormat = config.AnimationFormat,
                 IsEager = true,
-                RawFrames = frames,
+                RawFrames = clip.Frames,
                 Cancel = cts,
             };
-            entry.Encoded = Task.Run(() => EncodeClipAsync(entry, frames, fps, cts.Token));
+            entry.Encoded = Task.Run(() => EncodeClipAsync(entry, clip.Frames, fps, cts.Token));
         }
         else
         {
             PerfTelemetry.Increment("media.clips.cached_raw");
             entry = new CachedClipEntry
             {
-                Start = start,
+                Start = clip.StartTicks,
                 CaptureFps = fps,
-                RawFrames = frames,
+                RawFrames = clip.Frames,
             };
         }
 
@@ -980,7 +1010,7 @@ public sealed class MediaMiner : IDisposable
                         queuedRaw++;
                         if (queuedRaw >= maxQueuedRaw)
                         {
-                            // Cancel the oldest still-unencoded eager clip so its ~120 MB raw frames free immediately.
+                            // Cancel the oldest still-unencoded eager clip so its raw frames free immediately.
                             PerfTelemetry.Increment("media.clips.evicted_raw");
                             CancelClip(node.Value);
                             clips.Remove(node);
@@ -997,6 +1027,45 @@ public sealed class MediaMiner : IDisposable
                 clips.RemoveFirst();
                 CancelClip(evicted);
             }
+            TrimRawClipsToBudgetLocked();
+        }
+    }
+
+    /// <summary>
+    /// Enforces a total raw RGBA byte ceiling across unencoded cached clips in whole-line mode
+    /// so long dialogue lines cannot balloon plugin memory, always preserving the newest clip.
+    /// </summary>
+    private void TrimRawClipsToBudgetLocked()
+    {
+        if (!config.GifWholeLine || clips.Count <= 1)
+            return;
+
+        long totalRawBytes = 0;
+        foreach (var c in clips)
+        {
+            if (c.RawFrames is { Count: > 0 } rf)
+            {
+                foreach (var f in rf)
+                    totalRawBytes += f.Rgba.Length;
+            }
+        }
+        if (totalRawBytes <= ClipBudget.MaxCachedRawClipBytes)
+            return;
+
+        for (var node = clips.First; node is not null && node != clips.Last && totalRawBytes > ClipBudget.MaxCachedRawClipBytes;)
+        {
+            var next = node.Next;
+            if (node.Value.RawFrames is { Count: > 0 } rf)
+            {
+                long bytes = 0;
+                foreach (var f in rf)
+                    bytes += f.Rgba.Length;
+                PerfTelemetry.Increment("media.clips.evicted_raw");
+                CancelClip(node.Value);
+                clips.Remove(node);
+                totalRawBytes -= bytes;
+            }
+            node = next;
         }
     }
 
@@ -1027,7 +1096,7 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
-    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(CachedClipEntry entry, List<GifFrame> frames, int fps, CancellationToken ct)
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeClipAsync(CachedClipEntry entry, List<GifFrame> frames, double fps, CancellationToken ct)
     {
         try
         {
@@ -1040,7 +1109,7 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
-    private async Task<(byte[] Data, string Ext, string? Note)> EncodeGatedAsync(IReadOnlyList<GifFrame> frames, int fps, CancellationToken ct)
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeGatedAsync(IReadOnlyList<GifFrame> frames, double fps, CancellationToken ct)
     {
         TaskCompletionSource? waiter = null;
         lock (encodeGate)
@@ -1084,18 +1153,19 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
-    private async Task<(byte[] Data, string Ext, string? Note)> EncodeAsync(IReadOnlyList<GifFrame> frames, int fps, CancellationToken ct = default)
+    private async Task<(byte[] Data, string Ext, string? Note)> EncodeAsync(IReadOnlyList<GifFrame> frames, double fps, CancellationToken ct = default)
     {
         var started = DiagnosticLog.Now();
         var ffmpeg = config.AnimationFormat != AnimationFormat.Gif ? FfmpegPath : null;
+        var clampedFps = double.IsFinite(fps) ? Math.Clamp(fps, 1.0, 30.0) : Math.Clamp(config.GifFps, 2, 24);
         try
         {
-            var result = await AnimationEncoder.EncodeAsync(frames, Math.Clamp(fps, 2, 24), config.AnimationFormat, ffmpeg,
+            var result = await AnimationEncoder.EncodeAsync(frames, clampedFps, config.AnimationFormat, ffmpeg,
                 Math.Clamp(config.AvifCrf, 10, 55), Math.Clamp(config.WebpQuality, 30, 100), ct).ConfigureAwait(false);
             var elapsed = PerfTelemetry.ElapsedMs(started);
             PerfTelemetry.RecordOp("media.clip_encode", elapsed, ok: true, bytes: result.Data.Length);
             PerfTelemetry.Increment("media.clips.encoded");
-            DiagnosticLog.Write("media", $"Encoded {frames.Count} frames ({frames[0].Width}x{frames[0].Height}) -> {result.Extension} ({result.Data.Length / 1024} KB){(result.Note is not null ? $"; note={result.Note}" : "")}",
+            DiagnosticLog.Write("media", $"Encoded {frames.Count} frames ({frames[0].Width}x{frames[0].Height} @ {clampedFps:0.#} fps) -> {result.Extension} ({result.Data.Length / 1024} KB){(result.Note is not null ? $"; note={result.Note}" : "")}",
                 result.Note is not null ? DiagLevel.Warn : DiagLevel.Debug, ms: Math.Round(elapsed, 1));
             return result;
         }
@@ -1141,34 +1211,50 @@ public sealed class MediaMiner : IDisposable
         }
     }
 
+    private Task<(byte[] Data, string Ext, string? Note)>? TryGetCachedClipEncodeTask(LineSpan span)
+    {
+        lock (clips)
+        {
+            var entry = clips.FirstOrDefault(c => c.Start == span.Start);
+            if (entry is null)
+                return null;
+            // Drop sticky failed/canceled encodes or format-mismatched eager clips if raw frames or live buffer can re-encode.
+            if (entry.Encoded is { IsFaulted: true } or { IsCanceled: true }
+                || (entry.Encoded is { IsCompletedSuccessfully: true } && entry.EncodedFormat != config.AnimationFormat))
+            {
+                entry.Encoded = null;
+            }
+            if (entry.Encoded is null && entry.RawFrames is { Count: >= 2 } raw)
+            {
+                var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                entry.Cancel = cts;
+                entry.EncodedFormat = config.AnimationFormat;
+                var fps = entry.CaptureFps > 0 ? entry.CaptureFps : Math.Clamp(config.GifFps, 2, 24);
+                entry.Encoded = Task.Run(() => EncodeClipAsync(entry, raw, fps, cts.Token));
+            }
+            return entry.Encoded;
+        }
+    }
+
+    private bool IsVoiceStillPlaying(LineSpan span)
+    {
+        var voice = Timeline.VoiceOf(span);
+        if (voice is null)
+            return false;
+        var now = Stopwatch.GetTimestamp();
+        var settleTicks = (long)Math.Round(ClipBudget.VoiceEndSettleSeconds * Stopwatch.Frequency);
+        if (voice.EndTicks is { } endTicks)
+            return now < endTicks + settleTicks;
+        if (voice.DurationSeconds is { } dur && dur > 0)
+            return now < voice.StartTicks + (long)Math.Round((dur + ClipBudget.VoiceEndSettleSeconds) * Stopwatch.Frequency);
+        return now < voice.StartTicks + 2 * Stopwatch.Frequency;
+    }
+
     private async Task<(byte[] Data, string Ext, string? Note)?> AnimationAsync(LineSpan? span)
     {
         if (span is not null)
         {
-            Task<(byte[] Data, string Ext, string? Note)>? encoded = null;
-            lock (clips)
-            {
-                var entry = clips.FirstOrDefault(c => c.Start == span.Start);
-                if (entry is not null)
-                {
-                    // Drop sticky failed/canceled encodes or format-mismatched eager clips if raw frames or live buffer can re-encode.
-                    if (entry.Encoded is { IsFaulted: true } or { IsCanceled: true }
-                        || (entry.Encoded is { IsCompletedSuccessfully: true } && entry.EncodedFormat != config.AnimationFormat))
-                    {
-                        entry.Encoded = null;
-                    }
-                    if (entry.Encoded is null && entry.RawFrames is { Count: >= 2 } raw)
-                    {
-                        var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                        entry.Cancel = cts;
-                        entry.EncodedFormat = config.AnimationFormat;
-                        var fps = entry.CaptureFps > 0 ? entry.CaptureFps : Math.Clamp(config.GifFps, 2, 24);
-                        entry.Encoded = Task.Run(() => EncodeClipAsync(entry, raw, fps, cts.Token));
-                    }
-                    encoded = entry.Encoded;
-                }
-            }
-            if (encoded is not null)
+            if (TryGetCachedClipEncodeTask(span) is { } encoded)
             {
                 try
                 {
@@ -1176,25 +1262,63 @@ public sealed class MediaMiner : IDisposable
                 }
                 catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
                 {
-                    // Evicted while this mine was looking it up: encode from the buffer below.
+                    // Evicted while this mine was looking it up: fall through to live snapshot / rolling buffer.
+                }
+            }
+
+            // In whole-line mode, if mined while the line is still open:
+            // - Wait for a confirmed voice line to finish speaking (up to GifMaxSeconds or early line close).
+            // - For unvoiced lines, wait at most ~1 s only if fewer than 2 frames have arrived yet, then snapshot immediately.
+            if (config.GifWholeLine && Timeline.EndOf(span) is null)
+            {
+                var maxEnd = span.Start + Stopwatch.Frequency * ClipBudget.ClampMaxSeconds(config.GifMaxSeconds);
+                while (!lifetime.IsCancellationRequested
+                       && Timeline.EndOf(span) is null
+                       && Stopwatch.GetTimestamp() < maxEnd)
+                {
+                    if (TryGetCachedClipEncodeTask(span) is not null)
+                        break;
+                    var waitForVoice = IsVoiceStillPlaying(span);
+                    var needInitialFrames = !waitForVoice
+                        && Frames.SnapshotActiveLine(span.Line.Id) is null
+                        && Stopwatch.GetTimestamp() < span.Start + Stopwatch.Frequency;
+                    if (!waitForVoice && !needInitialFrames)
+                        break;
+                    await Task.Delay(100, lifetime.Token).ConfigureAwait(false);
+                }
+
+                if (TryGetCachedClipEncodeTask(span) is { } completed)
+                {
+                    try
+                    {
+                        return await completed.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+                    {
+                        // Fall through to live snapshot / rolling buffer.
+                    }
+                }
+
+                if (Frames.SnapshotActiveLine(span.Line.Id) is { Frames.Count: >= 2 } liveWholeLine)
+                {
+                    return await Task.Run(() => EncodeGatedAsync(liveWholeLine.Frames, liveWholeLine.Fps, lifetime.Token), lifetime.Token).ConfigureAwait(false);
                 }
             }
         }
 
-        // Mined within the line's first seconds: use frames from that line's start time.
+        // Mined within the line's first seconds (fixed mode) or fallback for Chat/Manual lines.
         // If a historical line already ended and its clip was evicted, skip animation so its
         // cached still screenshot is kept rather than attaching frames from the live scene.
         var historicalEnded = span is not null && Timeline.EndOf(span) is not null;
         var from = span?.Start ?? Stopwatch.GetTimestamp() - Stopwatch.Frequency * (long)Math.Clamp(config.GifSeconds, 1, 10);
-        var frames = Frames.FramesFrom(from, allowLatestFallback: !historicalEnded);
-        if (frames.Count < 2)
+        var fallback = Frames.FramesFromWithFps(from, allowLatestFallback: !historicalEnded);
+        if (fallback is not { Frames.Count: >= 2 } clip)
         {
             if (historicalEnded)
                 return null;
             throw new InvalidOperationException(Frames.Error ?? "no frames recorded yet");
         }
-        var liveFps = Math.Clamp(config.GifFps, 2, 24);
-        return await Task.Run(() => EncodeGatedAsync(frames, liveFps, lifetime.Token), lifetime.Token).ConfigureAwait(false);
+        return await Task.Run(() => EncodeGatedAsync(clip.Frames, clip.Fps, lifetime.Token), lifetime.Token).ConfigureAwait(false);
     }
 
     public void Dispose()

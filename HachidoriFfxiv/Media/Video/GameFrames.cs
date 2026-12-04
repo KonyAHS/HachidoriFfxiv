@@ -25,9 +25,10 @@ public sealed class GameFrames : IDisposable
     private readonly Configuration config;
     private readonly LinkedList<(long Ticks, GifFrame Frame)> frames = new();
     private readonly List<long> pendingLines = new();
+    private readonly WholeLineClipRecorder wholeLine = new();
 
-    /// <summary>A line's first seconds are complete: (line start, frames). Raised off the draw thread.</summary>
-    public event Action<long, List<GifFrame>>? ClipReady;
+    /// <summary>A line's animation clip is complete. Raised outside internal locks.</summary>
+    public event Action<CapturedClip>? ClipReady;
     /// <summary>A per-line still JPEG was captured while that line was visible: (line id, jpeg bytes).</summary>
     public event Action<long, byte[]>? LineScreenshotReady;
 
@@ -83,15 +84,28 @@ public sealed class GameFrames : IDisposable
                     : "initializing";
         lock (gate)
         {
+            var seen = new HashSet<GifFrame>(ReferenceEqualityComparer.Instance);
+            var count = 0;
             long bytes = 0;
             foreach (var f in frames)
-                bytes += f.Frame.Rgba.Length;
-            return (vpState, frames.Count, bytes, pendingLines.Count, readingFrame, capturingLineShot);
+            {
+                if (seen.Add(f.Frame))
+                {
+                    count++;
+                    bytes += f.Frame.Rgba.Length;
+                }
+            }
+            wholeLine.AccumulateUniqueStats(seen, ref count, ref bytes);
+            var pending = pendingLines.Count + (wholeLine.IsActive ? 1 : 0);
+            return (vpState, count, bytes, pending, readingFrame, capturingLineShot);
         }
     }
 
     /// <summary>Optional predicate checking whether a scheduled line is still open on screen.</summary>
     public Func<long, bool>? IsLineStillOpen { get; set; }
+
+    /// <summary>Optional callback reporting whether the active whole-line animation should finalize and at what timestamp.</summary>
+    public Func<long, LineClipStopInfo>? GetLineStopInfo { get; set; }
 
     /// <summary>Releases animation buffers immediately when animated capture is disabled or dimensions changed.</summary>
     public void ApplyPerformanceSettings()
@@ -99,10 +113,20 @@ public sealed class GameFrames : IDisposable
         var wantedWidth = Math.Clamp(config.GifWidth, 160, 1280);
         lock (gate)
         {
-            if (!config.CaptureGif || (frames.First is { } first && first.Value.Frame.Width != wantedWidth))
+            var widthChanged = frames.First is { } first && first.Value.Frame.Width != wantedWidth;
+            if (!config.CaptureGif || widthChanged)
             {
                 frames.Clear();
                 pendingLines.Clear();
+                wholeLine.Clear();
+            }
+            else if (config.GifWholeLine)
+            {
+                pendingLines.Clear();
+            }
+            else
+            {
+                wholeLine.Clear();
             }
         }
         if (!config.CaptureScreenshot && !config.CaptureGif && !config.BlurVoicedDialogue)
@@ -128,6 +152,7 @@ public sealed class GameFrames : IDisposable
             {
                 if (frames.Count > 0) frames.Clear();
                 if (pendingLines.Count > 0) pendingLines.Clear();
+                if (wholeLine.IsActive) wholeLine.Clear();
             }
         }
 
@@ -300,7 +325,15 @@ public sealed class GameFrames : IDisposable
             }, true).ConfigureAwait(false);
             var frame = await Task.Run(() => ToRgba(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, data)).ConfigureAwait(false);
             PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Rgba.Length);
-            var ready = new List<(long, List<GifFrame>)>();
+            long activeWholeLineId;
+            lock (gate)
+                activeWholeLineId = config.GifWholeLine ? wholeLine.ActiveLineId : 0;
+            var stopInfo = activeWholeLineId > 0 && GetLineStopInfo is { } stopQuery
+                ? stopQuery(activeWholeLineId)
+                : default;
+
+            var ready = new List<CapturedClip>();
+            var nominalFps = Math.Clamp(config.GifFps, 2, 24);
             lock (gate)
             {
                 // Flush stale frames if resolution changed (GifWidth slider, preset switch, or window resize).
@@ -308,18 +341,37 @@ public sealed class GameFrames : IDisposable
                 {
                     frames.Clear();
                     pendingLines.Clear();
+                    wholeLine.Clear();
                 }
                 frames.AddLast((ticks, frame));
                 var length = ClipLength;
-                // Each new line's first seconds are kept as a clip of their own; the rolling buffer
-                // only covers the current moment. Memory stays at a few clips however long you read.
-                for (var i = pendingLines.Count - 1; i >= 0; i--)
+
+                if (config.GifWholeLine)
                 {
-                    var start = pendingLines[i];
-                    if (ticks < start + length)
-                        continue;
-                    ready.Add((start, frames.Where(f => f.Ticks >= start && f.Ticks <= start + length).Select(f => f.Frame).ToList()));
-                    pendingLines.RemoveAt(i);
+                    if (wholeLine.IsActive && wholeLine.ActiveLineId == activeWholeLineId)
+                    {
+                        if (wholeLine.AddFrame(ticks, frame, stopInfo) is { } finished)
+                            ready.Add(finished);
+                    }
+                    pendingLines.Clear();
+                }
+                else
+                {
+                    // Each new line's first seconds are kept as a clip of their own; the rolling buffer
+                    // only covers the current moment. Memory stays at a few clips however long you read.
+                    for (var i = pendingLines.Count - 1; i >= 0; i--)
+                    {
+                        var start = pendingLines[i];
+                        if (ticks < start + length)
+                            continue;
+                        var slice = frames.Where(f => f.Ticks >= start && f.Ticks <= start + length).ToList();
+                        if (slice.Count >= 2)
+                        {
+                            var fps = ClipBudget.ComputeEffectiveFps(slice, Stopwatch.Frequency, nominalFps);
+                            ready.Add(new CapturedClip(start, slice.Select(f => f.Frame).ToList(), fps));
+                        }
+                        pendingLines.RemoveAt(i);
+                    }
                 }
 
                 var keep = length + Stopwatch.Frequency;
@@ -327,10 +379,10 @@ public sealed class GameFrames : IDisposable
                     frames.RemoveFirst();
             }
 
-            foreach (var (start, clip) in ready)
+            foreach (var clip in ready)
             {
-                if (clip.Count >= 2)
-                    ClipReady?.Invoke(start, clip);
+                if (clip.Frames.Count >= 2)
+                    ClipReady?.Invoke(clip);
             }
         }
         catch (Exception ex)
@@ -477,20 +529,63 @@ public sealed class GameFrames : IDisposable
 
     private long ClipLength => (long)(Stopwatch.Frequency * Math.Clamp(config.GifSeconds, 1, 10));
 
-    /// <summary>A dialogue line appeared: keep its first seconds for the animation and schedule a still capture.</summary>
+    /// <summary>A dialogue line appeared: start tracking its animation and schedule a still capture.</summary>
     public void OnLineStarted(long ticks, long lineId = 0)
     {
+        CapturedClip? completed = null;
         lock (gate)
         {
             if (config.CaptureScreenshot && config.CacheLineScreenshots && config.MaxCachedScreenshots > 0 && lineId > 0)
                 pendingLineShot = (lineId, ticks + Stopwatch.Frequency / 5); // ~200 ms so cutscene/dialog fade settles
             if (config.CaptureGif && config.MaxCachedClips > 0)
             {
-                pendingLines.Add(ticks);
-                if (pendingLines.Count > 8)
-                    pendingLines.RemoveAt(0);
+                if (config.GifWholeLine && lineId > 0)
+                {
+                    completed = wholeLine.StartLine(lineId, ticks, config.GifMaxSeconds, config.GifFps);
+                    pendingLines.Clear();
+                }
+                else
+                {
+                    wholeLine.Clear();
+                    pendingLines.Add(ticks);
+                    if (pendingLines.Count > 8)
+                        pendingLines.RemoveAt(0);
+                }
             }
         }
+        if (completed is { Frames.Count: >= 2 } clip)
+            ClipReady?.Invoke(clip);
+    }
+
+    /// <summary>Finalizes the active whole-line clip immediately when its dialogue window closes, voice finishes, or max duration hits.</summary>
+    public void PollActiveLine(long nowTicks)
+    {
+        if (!config.CaptureGif || !config.GifWholeLine)
+            return;
+        long activeId;
+        lock (gate)
+            activeId = wholeLine.ActiveLineId;
+        if (activeId <= 0)
+            return;
+
+        var stopInfo = GetLineStopInfo is { } stopQuery ? stopQuery(activeId) : default;
+        CapturedClip? completed = null;
+        lock (gate)
+        {
+            if (wholeLine.ActiveLineId == activeId)
+                completed = wholeLine.PollStop(nowTicks, stopInfo);
+        }
+        if (completed is { Frames.Count: >= 2 } clip)
+            ClipReady?.Invoke(clip);
+    }
+
+    /// <summary>Returns a non-destructive snapshot of the frames captured so far for the currently active whole-line clip.</summary>
+    public CapturedClip? SnapshotActiveLine(long lineId)
+    {
+        if (lineId <= 0)
+            return null;
+        lock (gate)
+            return wholeLine.Snapshot(lineId);
     }
 
     /// <summary>Drops buffered animation frames and pending capture queues.</summary>
@@ -500,23 +595,36 @@ public sealed class GameFrames : IDisposable
         {
             frames.Clear();
             pendingLines.Clear();
+            wholeLine.Clear();
             pendingLineShot = null;
         }
     }
 
-    /// <summary>Buffered frames from <paramref name="fromTicks"/>, optionally falling back to the latest ones.</summary>
-    public List<GifFrame> FramesFrom(long fromTicks, bool allowLatestFallback = true)
+    /// <summary>Buffered frames from <paramref name="fromTicks"/> with measured effective FPS, optionally falling back to the latest ones.</summary>
+    public CapturedClip? FramesFromWithFps(long fromTicks, bool allowLatestFallback = true)
     {
         var length = ClipLength;
+        var nominalFps = Math.Clamp(config.GifFps, 2, 24);
         lock (gate)
         {
-            var list = frames.Where(f => f.Ticks >= fromTicks && f.Ticks <= fromTicks + length).Select(f => f.Frame).ToList();
-            if (list.Count >= 2 || !allowLatestFallback)
-                return list;
-            var latest = frames.LastOrDefault().Ticks;
-            return frames.Where(f => f.Ticks >= latest - length).Select(f => f.Frame).ToList();
+            var slice = frames.Where(f => f.Ticks >= fromTicks && f.Ticks <= fromTicks + length).ToList();
+            if (slice.Count < 2)
+            {
+                if (!allowLatestFallback)
+                    return null;
+                var latest = frames.LastOrDefault().Ticks;
+                slice = frames.Where(f => f.Ticks >= latest - length).ToList();
+            }
+            if (slice.Count < 2)
+                return null;
+            var fps = ClipBudget.ComputeEffectiveFps(slice, Stopwatch.Frequency, nominalFps);
+            return new CapturedClip(fromTicks, slice.Select(f => f.Frame).ToList(), fps);
         }
     }
+
+    /// <summary>Buffered frames from <paramref name="fromTicks"/>, optionally falling back to the latest ones.</summary>
+    public List<GifFrame> FramesFrom(long fromTicks, bool allowLatestFallback = true) =>
+        FramesFromWithFps(fromTicks, allowLatestFallback)?.Frames ?? [];
 
     /// <summary>A JPEG of the current game picture, at most the configured width.</summary>
     public async Task<byte[]> ScreenshotAsync()
@@ -633,6 +741,7 @@ public sealed class GameFrames : IDisposable
             }
             frames.Clear();
             pendingLines.Clear();
+            wholeLine.Clear();
             pendingLineShot = null;
         }
         if (pending is not null)
