@@ -129,7 +129,23 @@ public sealed class GamepadNavigator : IDisposable
     private static GamepadButtons ReadButtons()
     {
         var mask = GamepadButtons.None;
-        foreach (var b in AllButtons) if (DalamudServices.Gamepad.Raw(b) > 0) mask |= b;
+        for (var i = 0; i < AllButtons.Length; i++)
+        {
+            var b = AllButtons[i];
+            if (DalamudServices.Gamepad.Raw(b) > 0) mask |= b;
+        }
+        return mask;
+    }
+
+    private static GamepadButtons ReadButtons(GamepadButtons filter)
+    {
+        if (filter == GamepadButtons.None) return GamepadButtons.None;
+        var mask = GamepadButtons.None;
+        for (var i = 0; i < AllButtons.Length; i++)
+        {
+            var b = AllButtons[i];
+            if ((filter & b) != 0 && DalamudServices.Gamepad.Raw(b) > 0) mask |= b;
+        }
         return mask;
     }
 
@@ -143,7 +159,11 @@ public sealed class GamepadNavigator : IDisposable
         if (!Active && !config.ControllerEnabled && config.ControllerQuickReplayButton == GamepadButtons.None && config.ControllerBlurToggleButton == GamepadButtons.None)
             { previous = GamepadButtons.None; DrawBacklogIdle(); return; }
 
-        var (now, raw) = (DateTime.UtcNow, ReadButtons());
+        var now = DateTime.UtcNow;
+        var raw = Active
+            ? ReadButtons()
+            : ReadButtons((config.ControllerEnabled ? config.ControllerHoldButton : GamepadButtons.None)
+                | config.ControllerQuickReplayButton | config.ControllerBlurToggleButton);
         var pressed = raw & ~previous;
         previous = raw;
 

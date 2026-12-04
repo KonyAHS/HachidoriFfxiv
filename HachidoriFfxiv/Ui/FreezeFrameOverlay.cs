@@ -104,16 +104,20 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
             if (now < suppressKeysUntilUtc && NativeInput.IsOsKeyDown(suppressedOsVk)) NativeInput.ConsumeGameKey(suppressedVirtualKey);
             else (suppressedOsVk, suppressedVirtualKey, suppressKeysUntilUtc) = (0, VirtualKey.NO_KEY, DateTime.MinValue);
         }
-        if (!NativeInput.IsGameForeground()) { primaryWasDown = escWasDown = false; return; }
+        if (!NativeInput.IsGameForeground()) { primaryWasDown = escWasDown = gamepadBackWasDown = false; return; }
 
-        var escDown = NativeInput.IsOsKeyDown(NativeInput.VkEscape);
-        if (escDown && !escWasDown && (active || IsOpen)) escPressedSinceLastDraw = true;
-        escWasDown = escDown;
+        if (active || IsOpen)
+        {
+            var escDown = NativeInput.IsOsKeyDown(NativeInput.VkEscape);
+            if (escDown && !escWasDown) escPressedSinceLastDraw = true;
+            escWasDown = escDown;
 
-        var padBackDown = false;
-        try { padBackDown = DalamudServices.Gamepad.Raw(GamepadButtons.East) > 0; } catch { }
-        if (padBackDown && !gamepadBackWasDown && (active || IsOpen) && (now - enteredAt).TotalMilliseconds > 250) escPressedSinceLastDraw = true;
-        gamepadBackWasDown = padBackDown;
+            var padBackDown = false;
+            try { padBackDown = DalamudServices.Gamepad.Raw(GamepadButtons.East) > 0; } catch { }
+            if (padBackDown && !gamepadBackWasDown && (now - enteredAt).TotalMilliseconds > 250) escPressedSinceLastDraw = true;
+            gamepadBackWasDown = padBackDown;
+        }
+        else escWasDown = gamepadBackWasDown = false;
 
         var hotkey = config.FreezeFrameHotkey;
         var primaryVk = PrimaryOsVk(hotkey);

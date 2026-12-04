@@ -17,7 +17,7 @@ internal static class PerfTelemetry
     private static readonly (Slot Slot, string Name)[] UpdateSlotNames = [(Slot.UpdateTextCapture, "textCapture.update"), (Slot.UpdateNativeHover, "nativeHover.update")];
     private static readonly ConcurrentDictionary<string, TimingSeries> ExtraUpdates = new(StringComparer.Ordinal), Operations = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, CounterCell> Counters = new(StringComparer.Ordinal);
-    private static readonly object SlowGate = new();
+    private static readonly object DrawGate = new(), SlowGate = new();
     private static readonly SlowFrame[] SlowRing = new SlowFrame[SlowFrameCapacity];
     private static int slowHead, slowCount;
     private static long totalSlowFrames, drawGen0Frames, drawGen1Frames, drawGen2Frames;
@@ -35,30 +35,33 @@ internal static class PerfTelemetry
         private DateTime lastUtc;
 
         public long Count { get { lock (gate) return count; } }
+        public long CountUnlocked => count;
 
         public void Record(double ms, bool ok = true, long bytes = 0, bool trackTimestamp = false)
         {
             if (ms < 0 || !double.IsFinite(ms)) ms = 0;
-            lock (gate)
-            {
-                count++; if (!ok) errors++; sumMs += ms;
-                if (ms < minMs) minMs = ms; if (ms > maxMs) maxMs = ms; lastMs = ms;
-                if (ms >= 2.0) over2Ms++; if (ms >= 4.0) over4Ms++; if (ms >= 8.0) over8Ms++; if (ms >= 16.0) over16Ms++;
-                if (bytes > 0) totalBytes += bytes;
-                samples[sampleCursor] = ms; sampleCursor = (sampleCursor + 1) & (SampleWindow - 1);
-                if (sampleCount < SampleWindow) sampleCount++;
-                if (trackTimestamp) lastUtc = DateTime.UtcNow;
-            }
+            lock (gate) RecordUnlocked(ms, ok, bytes, trackTimestamp);
         }
 
-        public void Reset()
+        public void RecordUnlocked(double ms, bool ok = true, long bytes = 0, bool trackTimestamp = false)
         {
-            lock (gate)
-            {
-                Array.Clear(samples); sampleCursor = sampleCount = 0;
-                count = errors = over2Ms = over4Ms = over8Ms = over16Ms = totalBytes = 0;
-                sumMs = maxMs = lastMs = 0; minMs = double.PositiveInfinity; lastUtc = default;
-            }
+            if (ms < 0 || !double.IsFinite(ms)) ms = 0;
+            count++; if (!ok) errors++; sumMs += ms;
+            if (ms < minMs) minMs = ms; if (ms > maxMs) maxMs = ms; lastMs = ms;
+            if (ms >= 2.0) over2Ms++; if (ms >= 4.0) over4Ms++; if (ms >= 8.0) over8Ms++; if (ms >= 16.0) over16Ms++;
+            if (bytes > 0) totalBytes += bytes;
+            samples[sampleCursor] = ms; sampleCursor = (sampleCursor + 1) & (SampleWindow - 1);
+            if (sampleCount < SampleWindow) sampleCount++;
+            if (trackTimestamp) lastUtc = DateTime.UtcNow;
+        }
+
+        public void Reset() { lock (gate) ResetUnlocked(); }
+
+        public void ResetUnlocked()
+        {
+            Array.Clear(samples); sampleCursor = sampleCount = 0;
+            count = errors = over2Ms = over4Ms = over8Ms = over16Ms = totalBytes = 0;
+            sumMs = maxMs = lastMs = 0; minMs = double.PositiveInfinity; lastUtc = default;
         }
 
         public JsonObject ToJson(bool includeHitchBuckets = false)
@@ -70,6 +73,15 @@ internal static class PerfTelemetry
                 (o2, o4, o8, o16, bytes, ts) = (over2Ms, over4Ms, over8Ms, over16Ms, totalBytes, lastUtc);
                 copy = samples[..sampleCount];
             }
+            return FormatJson(copy, c, err, o2, o4, o8, o16, bytes, sum, min, max, last, ts, includeHitchBuckets);
+        }
+
+        public JsonObject ToJsonUnlocked(bool includeHitchBuckets = false) =>
+            FormatJson(samples[..sampleCount], count, errors, over2Ms, over4Ms, over8Ms, over16Ms, totalBytes,
+                sumMs, double.IsPositiveInfinity(minMs) ? 0 : minMs, maxMs, lastMs, lastUtc, includeHitchBuckets);
+
+        private static JsonObject FormatJson(double[] copy, long c, long err, long o2, long o4, long o8, long o16, long bytes, double sum, double min, double max, double last, DateTime ts, bool includeHitchBuckets)
+        {
             Array.Sort(copy);
             var obj = new JsonObject
             {
@@ -88,11 +100,19 @@ internal static class PerfTelemetry
 
     public static void RecordDrawFrame(double totalMs, double mediaMs, double blurMs, double hoverMs, double gamepadMs, double windowsMs, double popupsMs, int gen0Delta, int gen1Delta, int gen2Delta)
     {
-        Slots[(int)Slot.DrawTotal].Record(totalMs); Slots[(int)Slot.DrawMedia].Record(mediaMs); Slots[(int)Slot.DrawBlur].Record(blurMs);
-        Slots[(int)Slot.DrawHover].Record(hoverMs); Slots[(int)Slot.DrawGamepad].Record(gamepadMs); Slots[(int)Slot.DrawWindows].Record(windowsMs); Slots[(int)Slot.DrawPopups].Record(popupsMs);
-        if (gen0Delta > 0) Interlocked.Increment(ref drawGen0Frames);
-        if (gen1Delta > 0) Interlocked.Increment(ref drawGen1Frames);
-        if (gen2Delta > 0) Interlocked.Increment(ref drawGen2Frames);
+        lock (DrawGate)
+        {
+            Slots[(int)Slot.DrawTotal].RecordUnlocked(totalMs);
+            Slots[(int)Slot.DrawMedia].RecordUnlocked(mediaMs);
+            Slots[(int)Slot.DrawBlur].RecordUnlocked(blurMs);
+            Slots[(int)Slot.DrawHover].RecordUnlocked(hoverMs);
+            Slots[(int)Slot.DrawGamepad].RecordUnlocked(gamepadMs);
+            Slots[(int)Slot.DrawWindows].RecordUnlocked(windowsMs);
+            Slots[(int)Slot.DrawPopups].RecordUnlocked(popupsMs);
+            if (gen0Delta > 0) drawGen0Frames++;
+            if (gen1Delta > 0) drawGen1Frames++;
+            if (gen2Delta > 0) drawGen2Frames++;
+        }
         if (totalMs >= SlowFrameThresholdMs || gen2Delta > 0) RecordSlowFrame(new(DateTime.UtcNow, "draw", totalMs, mediaMs, blurMs, hoverMs, gamepadMs, windowsMs, popupsMs, gen0Delta, gen1Delta, gen2Delta));
     }
 
@@ -126,7 +146,14 @@ internal static class PerfTelemetry
         var (updates, drawPhases, ops, counters, slowFrames) = (new JsonObject(), new JsonObject(), new JsonObject(), new JsonObject(), new JsonArray());
         foreach (var (slot, name) in UpdateSlotNames) if (Slots[(int)slot].Count > 0) updates[name] = Slots[(int)slot].ToJson(true);
         foreach (var kv in ExtraUpdates.OrderBy(k => k.Key, StringComparer.Ordinal)) if (kv.Value.Count > 0) updates[kv.Key] = kv.Value.ToJson(true);
-        foreach (var (slot, name) in DrawPhaseNames) if (Slots[(int)slot].Count > 0) drawPhases[name] = Slots[(int)slot].ToJson();
+        JsonObject drawTotal;
+        long g0Frames, g1Frames, g2Frames;
+        lock (DrawGate)
+        {
+            drawTotal = Slots[(int)Slot.DrawTotal].ToJsonUnlocked(true);
+            foreach (var (slot, name) in DrawPhaseNames) if (Slots[(int)slot].CountUnlocked > 0) drawPhases[name] = Slots[(int)slot].ToJsonUnlocked();
+            (g0Frames, g1Frames, g2Frames) = (drawGen0Frames, drawGen1Frames, drawGen2Frames);
+        }
 
         long slowTotal;
         lock (SlowGate)
@@ -151,8 +178,8 @@ internal static class PerfTelemetry
             ["sessionUptimeSeconds"] = R1((DateTime.UtcNow - StartedUtc).TotalSeconds), ["slowFrameThresholdMs"] = SlowFrameThresholdMs, ["runtime"] = CaptureRuntimeSnapshot(),
             ["frames"] = new JsonObject
             {
-                ["draw"] = Slots[(int)Slot.DrawTotal].ToJson(true), ["drawPhases"] = drawPhases, ["updates"] = updates,
-                ["gcDuringDraw"] = new JsonObject { ["gen0Frames"] = Interlocked.Read(ref drawGen0Frames), ["gen1Frames"] = Interlocked.Read(ref drawGen1Frames), ["gen2Frames"] = Interlocked.Read(ref drawGen2Frames) },
+                ["draw"] = drawTotal, ["drawPhases"] = drawPhases, ["updates"] = updates,
+                ["gcDuringDraw"] = new JsonObject { ["gen0Frames"] = g0Frames, ["gen1Frames"] = g1Frames, ["gen2Frames"] = g2Frames },
                 ["slowFrameCount"] = slowTotal, ["slowFrames"] = slowFrames,
             },
             ["operations"] = ops, ["counters"] = counters,
@@ -199,9 +226,14 @@ internal static class PerfTelemetry
 
     internal static void Reset()
     {
-        foreach (var s in Slots) s.Reset();
+        lock (DrawGate)
+        {
+            for (var i = 0; i <= (int)Slot.DrawPopups; i++) Slots[i].ResetUnlocked();
+            drawGen0Frames = drawGen1Frames = drawGen2Frames = 0;
+        }
+        Slots[(int)Slot.UpdateTextCapture].Reset();
+        Slots[(int)Slot.UpdateNativeHover].Reset();
         ExtraUpdates.Clear(); Operations.Clear(); Counters.Clear();
-        Interlocked.Exchange(ref drawGen0Frames, 0); Interlocked.Exchange(ref drawGen1Frames, 0); Interlocked.Exchange(ref drawGen2Frames, 0);
         lock (SlowGate) { Array.Clear(SlowRing); slowHead = slowCount = 0; totalSlowFrames = 0; }
     }
 

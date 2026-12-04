@@ -16,12 +16,26 @@ internal static class NativeInput
     public const int VkF = 0x46;
     public const int VkF9 = 0x78;
 
+    private static readonly long ForegroundCacheTtlTicks = Stopwatch.Frequency / 125;
+    private static long lastForegroundCheckTicks;
+    private static bool lastForegroundResult;
+
     public static bool IsGameForeground()
     {
+        var now = Stopwatch.GetTimestamp();
+        var prev = Volatile.Read(ref lastForegroundCheckTicks);
+        if (prev != 0 && now - prev < ForegroundCacheTtlTicks) return lastForegroundResult;
         var fg = GetForegroundWindow();
-        if (fg == 0) return PlatformInfo.Current.IsWine;
-        _ = GetWindowThreadProcessId(fg, out var pid);
-        return pid == (uint)Environment.ProcessId;
+        bool result;
+        if (fg == 0) result = PlatformInfo.Current.IsWine;
+        else
+        {
+            _ = GetWindowThreadProcessId(fg, out var pid);
+            result = pid == (uint)Environment.ProcessId;
+        }
+        lastForegroundResult = result;
+        Volatile.Write(ref lastForegroundCheckTicks, now);
+        return result;
     }
 
     public static bool IsOsKeyDown(int vk)

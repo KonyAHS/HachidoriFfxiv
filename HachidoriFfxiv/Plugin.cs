@@ -122,24 +122,45 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnLineCapturedForStats(GameLine line) => stats.RecordLine(line.Source.ToString(), line.Speaker, line.Text, line.Time);
     private void OnChatLinesChanged(IReadOnlyList<string> lines) { if (config.TokenizedHover) foreach (var line in lines) _ = service.SegmentAsync(line); }
-    private static double Timed(Action action) { var t = DiagnosticLog.Now(); action(); return PerfTelemetry.ElapsedMs(t); }
-
     private void Draw()
     {
         var t0 = DiagnosticLog.Now();
         int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
         using var sizedFonts = fonts.LockFrame();
 
-        var mediaMs = Timed(media.Draw);
+        var ts = DiagnosticLog.Now();
+        media.Draw();
+        var mediaMs = PerfTelemetry.ElapsedMs(ts);
         popups.NpcImages.PollOperations();
         freezeFrame.BeforeWindowsDraw();
 
         double blurMs = 0, hoverMs = 0, gamepadMs = 0;
         if (freezeFrame.Active) { if (gamepad.Active) gamepad.Exit(); voicedBlur.Draw(controllerActive: false, freezeFrameActive: true); }
-        else { blurMs = Timed(() => voicedBlur.Draw(gamepad.Active, freezeFrame.Active)); hoverMs = Timed(() => nativeHover.Draw(popups)); gamepadMs = Timed(gamepad.Draw); }
+        else
+        {
+            ts = DiagnosticLog.Now();
+            voicedBlur.Draw(gamepad.Active, freezeFrame.Active);
+            blurMs = PerfTelemetry.ElapsedMs(ts);
 
-        var windowsMs = Timed(() => { reader.IsOpen = config.ReaderEnabled; windows.Draw(); freezeFrame.AfterWindowsDraw(); });
-        var popupsMs = Timed(popups.Draw);
+            ts = DiagnosticLog.Now();
+            nativeHover.Draw(popups);
+            hoverMs = PerfTelemetry.ElapsedMs(ts);
+
+            ts = DiagnosticLog.Now();
+            gamepad.Draw();
+            gamepadMs = PerfTelemetry.ElapsedMs(ts);
+        }
+
+        ts = DiagnosticLog.Now();
+        reader.IsOpen = config.ReaderEnabled;
+        windows.Draw();
+        freezeFrame.AfterWindowsDraw();
+        var windowsMs = PerfTelemetry.ElapsedMs(ts);
+
+        ts = DiagnosticLog.Now();
+        popups.Draw();
+        var popupsMs = PerfTelemetry.ElapsedMs(ts);
+
         PerfTelemetry.RecordDrawFrame(PerfTelemetry.ElapsedMs(t0), mediaMs, blurMs, hoverMs, gamepadMs, windowsMs, popupsMs, GC.CollectionCount(0) - g0, GC.CollectionCount(1) - g1, GC.CollectionCount(2) - g2);
     }
 

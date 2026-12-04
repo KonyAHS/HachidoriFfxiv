@@ -58,9 +58,18 @@ public sealed class VoicedDialogueBlurOverlay : IDisposable
         try
         {
             GameUiInterop.CollectVisibleDialogueBoxes(config.CaptureTalk, config.CaptureBattleTalk && config.BlurVoicedDialogue && config.VoicedBlurIncludeBattleTalk, frameTargets);
-            targets = frameTargets.Count == 0 ? [] : frameTargets.ToArray();
+            if (!TargetsUnchanged(targets, frameTargets))
+                targets = frameTargets.Count == 0 ? [] : frameTargets.ToArray();
         }
         catch { targets = []; }
+    }
+
+    private static bool TargetsUnchanged(DialogueBoxTarget[] current, List<DialogueBoxTarget> next)
+    {
+        if (current.Length != next.Count) return false;
+        for (var i = 0; i < current.Length; i++)
+            if (current[i] != next[i]) return false;
+        return true;
     }
 
     public void Draw(bool controllerActive, bool freezeFrameActive)

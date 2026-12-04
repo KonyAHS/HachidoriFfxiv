@@ -14,6 +14,7 @@ public sealed class PublishGate(TimeSpan? settle = null, TimeSpan? repeatWindow 
     private readonly Dictionary<string, (string Text, DateTime Changed)> pending = new();
     private readonly Dictionary<string, (string Text, DateTime Time)> sent = new();
     private readonly List<string> ready = new();
+    private readonly List<string> expiredKeys = new();
 
     public void Offer(string source, string text, DateTime now)
     {
@@ -27,11 +28,17 @@ public sealed class PublishGate(TimeSpan? settle = null, TimeSpan? repeatWindow 
 
     public IReadOnlyList<string> Drain(DateTime now)
     {
-        foreach (var (source, line) in pending.ToArray())
+        if (pending.Count == 0 && ready.Count == 0) return [];
+        if (pending.Count > 0)
         {
-            if (now - line.Changed < settle) continue;
-            Release(source, line.Text, now);
-            pending.Remove(source);
+            expiredKeys.Clear();
+            foreach (var kv in pending)
+                if (now - kv.Value.Changed >= settle) expiredKeys.Add(kv.Key);
+            for (var i = 0; i < expiredKeys.Count; i++)
+            {
+                var source = expiredKeys[i];
+                if (pending.Remove(source, out var line)) Release(source, line.Text, now);
+            }
         }
         if (ready.Count == 0) return [];
         var lines = ready.ToArray();

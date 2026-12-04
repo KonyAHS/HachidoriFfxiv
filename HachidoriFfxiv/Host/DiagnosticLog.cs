@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Encodings.Web;
+using System.Threading.Channels;
 
 namespace HachidoriFfxiv;
 
@@ -9,7 +10,7 @@ internal enum DiagLevel { Debug, Info, Warn, Error }
 internal static partial class DiagnosticLog
 {
     internal const int RingCapacity = 2000;
-    private const int WarnErrorRingCapacity = 250, MilestoneCapacity = 100, FileGenerations = 4;
+    private const int WarnErrorRingCapacity = 250, MilestoneCapacity = 100, FileGenerations = 4, MaxQueuedLines = 8192;
     private const long FileLimitBytes = 2 * 1024 * 1024;
     private static readonly TimeSpan ForwardCooldown = TimeSpan.FromSeconds(30);
     private static readonly string[] UserProfileDirs = ResolveUserProfileDirs();
@@ -20,10 +21,12 @@ internal static partial class DiagnosticLog
     private static readonly Dictionary<string, DateTime> LastForwarded = new(StringComparer.Ordinal);
     private static readonly long[] LevelCounts = new long[4];
     private static readonly Dictionary<string, long> AreaCounts = new(StringComparer.Ordinal);
+    private static readonly Channel<string> PendingLines = Channel.CreateBounded<string>(new BoundedChannelOptions(MaxQueuedLines) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = false, SingleWriter = false });
     private static long totalRecorded, evictedEvents, fileBytes;
     private static StreamWriter? file;
     private static string? filePath;
-    private static int nextOp;
+    private static volatile bool sessionActive;
+    private static int nextOp, writerStarted;
     private static JsonObject build = new();
     private static readonly JsonSerializerOptions LineJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly JsonSerializerOptions ExportJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, WriteIndented = true };
@@ -59,8 +62,21 @@ internal static partial class DiagnosticLog
     public static string Redact(string? text)
     {
         if (string.IsNullOrEmpty(text)) return string.Empty;
-        var safe = RedactProviderKeyRegex().Replace(RedactKeyValueRegex().Replace(RedactBearerRegex().Replace(RedactUrlRegex().Replace(text, "<url>"), "$1 <redacted>"), "$1$2<redacted>"), "<redacted>");
-        foreach (var home in UserProfileDirs) safe = safe.Replace(home, "<user>", StringComparison.OrdinalIgnoreCase);
+        var safe = text;
+        if (safe.Contains("://", StringComparison.Ordinal))
+            safe = RedactUrlRegex().Replace(safe, "<url>");
+        if (safe.Contains("bearer", StringComparison.OrdinalIgnoreCase) || safe.Contains("deepl-auth-key", StringComparison.OrdinalIgnoreCase))
+            safe = RedactBearerRegex().Replace(safe, "$1 <redacted>");
+        if (safe.IndexOfAny(':', '=') >= 0 && (safe.Contains("key", StringComparison.OrdinalIgnoreCase) || safe.Contains("token", StringComparison.OrdinalIgnoreCase) || safe.Contains("secret", StringComparison.OrdinalIgnoreCase) || safe.Contains("authorization", StringComparison.OrdinalIgnoreCase)))
+            safe = RedactKeyValueRegex().Replace(safe, "$1$2<redacted>");
+        if (safe.Contains("sk-", StringComparison.Ordinal) || safe.Contains("AIza", StringComparison.Ordinal) || safe.Contains("gsk_", StringComparison.Ordinal) || safe.Contains(":fx", StringComparison.Ordinal))
+            safe = RedactProviderKeyRegex().Replace(safe, "<redacted>");
+        for (var i = 0; i < UserProfileDirs.Length; i++)
+        {
+            var home = UserProfileDirs[i];
+            if (safe.Contains(home, StringComparison.OrdinalIgnoreCase))
+                safe = safe.Replace(home, "<user>", StringComparison.OrdinalIgnoreCase);
+        }
         return safe;
     }
 
@@ -123,19 +139,44 @@ internal static partial class DiagnosticLog
             var path = Path.Combine(directory, "hachidori-diag.jsonl");
             lock (FileGate)
             {
-                file?.Dispose(); filePath = path; OpenFile();
+                DrainPendingLocked();
+                file?.Dispose();
+                while (PendingLines.Reader.TryRead(out _)) { }
+                filePath = path;
+                OpenFile();
                 WriteLine(new JsonObject { ["t"] = DateTime.UtcNow.ToString("O"), ["session"] = buildStamp.DeepClone() }.ToJsonString(LineJson));
+                file!.Flush();
+                sessionActive = true;
             }
+            EnsureWriterStarted();
         }
-        catch (Exception ex) { lock (FileGate) { file = null; filePath = null; } Write("diag", $"Persistent log unavailable: {ex.Message}", DiagLevel.Warn); }
-        lock (Gate) foreach (var e in Events) Persist(e);
+        catch (Exception ex) { lock (FileGate) { sessionActive = false; file = null; filePath = null; } Write("diag", $"Persistent log unavailable: {ex.Message}", DiagLevel.Warn); }
+        Event[] existing;
+        lock (Gate) existing = Events.ToArray();
+        for (var i = 0; i < existing.Length; i++) Persist(existing[i]);
     }
 
-    public static void StopSession() { lock (FileGate) { file?.Dispose(); file = null; filePath = null; } }
+    public static void StopSession()
+    {
+        lock (FileGate)
+        {
+            sessionActive = false;
+            DrainPendingLocked();
+            file?.Dispose();
+            file = null;
+            filePath = null;
+        }
+    }
+
+    public static void FlushSession()
+    {
+        lock (FileGate) DrainPendingLocked();
+    }
 
     public static string Export(string directory, JsonObject context)
     {
         Directory.CreateDirectory(directory);
+        FlushSession();
         var path = Path.Combine(directory, $"hachidori-ffxiv-debug-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}.json");
         var (performance, sessionLogFiles) = (PerfTelemetry.Snapshot(), ListSessionLogFiles(directory));
         lock (Gate)
@@ -212,11 +253,46 @@ internal static partial class DiagnosticLog
         try { sink(e.Level, $"[{e.Area}] {e.Message}"); } catch { }
     }
 
+    private static void EnsureWriterStarted()
+    {
+        if (Interlocked.CompareExchange(ref writerStarted, 1, 0) != 0) return;
+        _ = Task.Run(static async () =>
+        {
+            while (await PendingLines.Reader.WaitToReadAsync().ConfigureAwait(false))
+                lock (FileGate) DrainPendingLocked();
+        });
+    }
+
     private static void Persist(Event e)
     {
-        if (file is null) return;
-        var line = ToJson(e).ToJsonString(LineJson);
-        lock (FileGate) { if (file is null) return; try { if (fileBytes + line.Length > FileLimitBytes) Rotate(); WriteLine(line); } catch { file?.Dispose(); file = null; } }
+        if (!sessionActive) return;
+        PendingLines.Writer.TryWrite(ToJson(e).ToJsonString(LineJson));
+    }
+
+    private static void DrainPendingLocked()
+    {
+        if (file is null)
+        {
+            while (PendingLines.Reader.TryRead(out _)) { }
+            return;
+        }
+        var wroteAny = false;
+        try
+        {
+            while (PendingLines.Reader.TryRead(out var line))
+            {
+                if (fileBytes + line.Length > FileLimitBytes) Rotate();
+                WriteLine(line);
+                wroteAny = true;
+            }
+            if (wroteAny) file!.Flush();
+        }
+        catch
+        {
+            sessionActive = false;
+            try { file?.Dispose(); } catch { }
+            file = null;
+        }
     }
 
     private static void WriteLine(string line) { file!.WriteLine(line); fileBytes += Encoding.UTF8.GetByteCount(line) + 2; }
@@ -225,7 +301,7 @@ internal static partial class DiagnosticLog
     {
         var stream = new FileStream(filePath!, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
         fileBytes = stream.Length;
-        file = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
+        file = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = false };
     }
 
     private static void Rotate()
