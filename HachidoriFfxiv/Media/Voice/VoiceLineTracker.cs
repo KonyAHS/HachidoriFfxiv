@@ -68,6 +68,75 @@ public sealed unsafe class VoiceLineTracker : IDisposable
     public bool? LastVoiceLanguageIndependent => lastVoiceLanguageIndependentState switch { 1 => false, 2 => true, _ => null };
     public string DetectionModeSummary => HooksActive ? "Native hooks + SoundManager pool" : poolAvailable ? "SoundManager pool (native hooks unavailable)" : "Loudness fallback (native hooks & SoundManager pool unavailable)";
 
+    internal static ReadOnlySpan<byte> TrimAsciiWhitespace(ReadOnlySpan<byte> span)
+    {
+        int start = 0, end = span.Length;
+        while (start < end && span[start] <= 0x20) start++;
+        while (end > start && span[end - 1] <= 0x20) end--;
+        return span[start..end];
+    }
+
+    internal static ReadOnlySpan<byte> ReadSoundPathUtf8(ref SoundData data)
+    {
+        var name = TrimAsciiWhitespace(data.GetFileName().AsSpan());
+        if (!name.IsEmpty) return name;
+        return data.SoundResourceHandle != null ? TrimAsciiWhitespace(data.SoundResourceHandle->FileName.AsSpan()) : ReadOnlySpan<byte>.Empty;
+    }
+
+    internal static bool StartsWithPathPrefixUtf8(ReadOnlySpan<byte> span, ReadOnlySpan<byte> lowerPrefix)
+    {
+        if (span.Length < lowerPrefix.Length) return false;
+        for (var i = 0; i < lowerPrefix.Length; i++)
+        {
+            var b = span[i];
+            if (b == (byte)'\\') b = (byte)'/';
+            else if (b is >= (byte)'A' and <= (byte)'Z') b = (byte)(b + 32);
+            if (b != lowerPrefix[i]) return false;
+        }
+        return true;
+    }
+
+    internal static bool EndsWithScdUtf8(ReadOnlySpan<byte> span)
+    {
+        if (span.Length < 4) return false;
+        var s = span[^4..];
+        return s[0] == (byte)'.'
+            && (s[1] | 0x20) == (byte)'s'
+            && (s[2] | 0x20) == (byte)'c'
+            && (s[3] | 0x20) == (byte)'d';
+    }
+
+    internal static bool MatchesNormalizedPathUtf8(ReadOnlySpan<byte> raw, string? normalized)
+    {
+        if (string.IsNullOrEmpty(normalized) || raw.Length != normalized.Length) return false;
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var b = raw[i];
+            if (b == (byte)'\\') b = (byte)'/';
+            else if (b is >= (byte)'A' and <= (byte)'Z') b = (byte)(b + 32);
+            var c = normalized[i];
+            if (c is >= 'A' and <= 'Z') c = (char)(c + 32);
+            if (b != c) return false;
+        }
+        return true;
+    }
+
+    internal static bool CouldBeVoiceLineUtf8(ReadOnlySpan<byte> raw)
+    {
+        var span = TrimAsciiWhitespace(raw);
+        if (span.Length < 8 || !EndsWithScdUtf8(span)) return false;
+        if (StartsWithPathPrefixUtf8(span, "cut/"u8)) return true;
+        if (!StartsWithPathPrefixUtf8(span, "sound/"u8)) return false;
+        var rest = span[6..];
+        return !StartsWithPathPrefixUtf8(rest, "battle/"u8)
+            && !StartsWithPathPrefixUtf8(rest, "foot/"u8)
+            && !StartsWithPathPrefixUtf8(rest, "instruments/"u8)
+            && !StartsWithPathPrefixUtf8(rest, "strm/"u8)
+            && !StartsWithPathPrefixUtf8(rest, "vfx/"u8)
+            && !StartsWithPathPrefixUtf8(rest, "zingle/"u8)
+            && !StartsWithPathPrefixUtf8(rest, "voice/vo_emote/"u8);
+    }
+
     internal static string? ReadSoundPath(ref SoundData data) =>
         data.GetFileName().ToString() is { Length: > 0 } name && !string.IsNullOrWhiteSpace(name) ? VoiceLinePath.Normalize(name)
         : data.SoundResourceHandle != null ? VoiceLinePath.Normalize(data.SoundResourceHandle->FileName.ToString()) : null;
@@ -91,8 +160,9 @@ public sealed unsafe class VoiceLineTracker : IDisposable
             {
                 ref var data = ref entries[i];
                 if (!data.IsActive || data.IsLoadingSoundResource || data.SoundResourceHandle == null) continue;
+                if (!CouldBeVoiceLineUtf8(ReadSoundPathUtf8(ref data)) || !VoiceLinePath.IsValidVoiceSize(data.SoundResourceHandle->FileSize)) continue;
                 var normalized = ReadSoundPath(ref data);
-                if (normalized is null || !VoiceLinePath.IsVoiceLine(normalized, out var kind) || !VoiceLinePath.IsValidVoiceSize(data.SoundResourceHandle->FileSize)) continue;
+                if (normalized is null || !VoiceLinePath.IsVoiceLine(normalized, out var kind)) continue;
 
                 RegisterResourceHandle((nint)data.SoundResourceHandle, normalized, kind);
                 if (!data.IsPlaying()) continue;
@@ -143,11 +213,16 @@ public sealed unsafe class VoiceLineTracker : IDisposable
         try
         {
             var handle = (ResourceHandle*)resourceHandlePtr;
-            var fileName = handle->FileName.ToString();
-            if (fileName.EndsWith(".scd", StringComparison.OrdinalIgnoreCase) && Marshal.ReadIntPtr(resourceHandlePtr + ResourceDataOffset) is var dataPtr && dataPtr != nint.Zero)
+            var fileSpan = TrimAsciiWhitespace(handle->FileName.AsSpan());
+            if (EndsWithScdUtf8(fileSpan) && Marshal.ReadIntPtr(resourceHandlePtr + ResourceDataOffset) is var dataPtr && dataPtr != nint.Zero)
             {
-                if (VoiceLinePath.Normalize(fileName) is { } norm && VoiceLinePath.IsVoiceLine(norm, out var kind) && VoiceLinePath.IsValidVoiceSize(handle->FileSize)) { knownVoiceLines[dataPtr] = (norm, kind); PrewarmLanguageCheck(norm); }
-                else knownVoiceLines.TryRemove(dataPtr, out _);
+                if (CouldBeVoiceLineUtf8(fileSpan) && VoiceLinePath.IsValidVoiceSize(handle->FileSize)
+                    && VoiceLinePath.Normalize(handle->FileName.ToString()) is { } norm && VoiceLinePath.IsVoiceLine(norm, out var kind))
+                {
+                    knownVoiceLines[dataPtr] = (norm, kind);
+                    PrewarmLanguageCheck(norm);
+                }
+                else if (!knownVoiceLines.IsEmpty) knownVoiceLines.TryRemove(dataPtr, out _);
             }
         }
         catch (Exception ex) { DiagnosticLog.Write("voice", $"LoadSoundFile detour error: {ex.Message}"); }

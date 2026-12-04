@@ -62,7 +62,15 @@ public sealed class NativeTextLayout
         return new(cells);
     }
 
-    public Cell? Hit(Vector2 point) { foreach (var c in Cells) if (Contains(c.Min, c.Max, point)) return c; return null; }
+    public Cell? Hit(Vector2 point)
+    {
+        for (var i = 0; i < Cells.Count; i++)
+        {
+            var c = Cells[i];
+            if (Contains(c.Min, c.Max, point)) return c;
+        }
+        return null;
+    }
 
     public Cell? HitScreen(Vector2 point, Vector2 origin, Vector2 scale, Vector2 clipMin, Vector2 clipMax)
     {
@@ -81,56 +89,85 @@ internal static class NativeChatLayout
         float width, float height, int alignment, float glyphHeight, float lineAdvance, bool bottomAligned,
         Func<ReadOnlySpan<byte>, float> measure, float visibleTop = 0f, float visibleHeight = -1f)
     {
-        var lines = new List<(int Start, int End, string Text, (int Index, int Start, int End)[] Glyphs)>();
-        var glyphs = new List<(int Index, int Start, int End)>();
-        var plain = new StringBuilder();
-        Span<char> utf16 = stackalloc char[2];
+        var lineBounds = new List<(int Start, int End)>(32);
         var lineStart = 0;
-
-        void EndLine(int end, int next) { lines.Add((lineStart, end, plain.ToString(), glyphs.ToArray())); plain.Clear(); glyphs.Clear(); lineStart = next; }
-
         foreach (var entry in new ReadOnlySeStringSpan(text).GetOffsetEnumerator())
         {
             var offset = entry.Offset;
             var payload = entry.Payload;
-            if (payload.Type == ReadOnlySePayloadType.Macro && payload.MacroCode == MacroCode.NewLine) { EndLine(offset, offset + payload.EnvelopeByteLength); continue; }
+            if (payload.Type == ReadOnlySePayloadType.Macro && payload.MacroCode == MacroCode.NewLine)
+            {
+                lineBounds.Add((lineStart, offset));
+                lineStart = offset + payload.EnvelopeByteLength;
+                continue;
+            }
             if (payload.Type != ReadOnlySePayloadType.Text) continue;
             var bytes = payload.Body;
-            for (var i = 0; i < bytes.Length;)
+            var i = 0;
+            while (i < bytes.Length)
             {
-                var start = offset + i;
-                if (bytes[i] is (byte)'\r' or (byte)'\n') { i += bytes[i] == '\r' && i + 1 < bytes.Length && bytes[i + 1] == '\n' ? 2 : 1; EndLine(start, offset + i); continue; }
-                Rune.DecodeFromUtf8(bytes[i..], out var rune, out var consumed);
-                i += consumed;
-                glyphs.Add((plain.Length, start, offset + i));
-                plain.Append(utf16[..rune.EncodeToUtf16(utf16)]);
+                var rel = bytes[i..].IndexOfAny((byte)'\r', (byte)'\n');
+                if (rel < 0) break;
+                i += rel;
+                var breakStart = offset + i;
+                i += bytes[i] == '\r' && i + 1 < bytes.Length && bytes[i + 1] == '\n' ? 2 : 1;
+                lineBounds.Add((lineStart, breakStart));
+                lineStart = offset + i;
             }
         }
-        if (lineStart < text.Length) EndLine(text.Length, text.Length);
+        if (lineStart < text.Length) lineBounds.Add((lineStart, text.Length));
 
         var parts = new List<(string, NativeTextLayout)>();
-        if (lines.Count == 0 || lineAdvance <= 0f) return parts;
+        if (lineBounds.Count == 0 || lineAdvance <= 0f) return parts;
         float viewTop = Math.Max(0f, visibleTop), viewHeight = visibleHeight > 0f ? Math.Min(height - viewTop, visibleHeight) : height;
         if (viewHeight <= 0f) return parts;
 
-        int visibleCount = Math.Min(lines.Count, (int)Math.Ceiling(viewHeight / lineAdvance)), firstRow = bottomAligned ? lines.Count - visibleCount : 0, horiz = Math.Clamp(alignment % 3, 0, 2);
+        int visibleCount = Math.Min(lineBounds.Count, (int)Math.Ceiling(viewHeight / lineAdvance)), firstRow = bottomAligned ? lineBounds.Count - visibleCount : 0, horiz = Math.Clamp(alignment % 3, 0, 2);
         var contentH = glyphHeight + (visibleCount - 1) * lineAdvance;
         float y = bottomAligned ? viewTop + viewHeight - contentH : viewTop + Math.Max(0, viewHeight - contentH) * Math.Clamp(alignment / 3, 0, 2) / 2f, viewBottom = viewTop + viewHeight;
+
+        var glyphs = new List<(int Index, int Start, int End)>(64);
+        var plain = new StringBuilder(128);
+        Span<char> utf16 = stackalloc char[2];
         for (var i = firstRow; i < firstRow + visibleCount && y < viewBottom; i++, y += lineAdvance)
         {
-            var line = lines[i];
-            if (!line.Text.EnumerateRunes().Any(r => Japanese.IsJapanese(r.Value))) continue;
-            var x = horiz == 0 ? 0 : Math.Max(0, width - measure(text[line.Start..line.End])) * horiz / 2f;
-            var cells = new List<NativeTextLayout.Cell>(line.Glyphs.Length);
-            int prevEnd = line.Start; float right = 0f;
-            foreach (var g in line.Glyphs)
+            var bound = lineBounds[i];
+            var lineSlice = text[bound.Start..bound.End];
+            if (lineSlice.IsEmpty) continue;
+            plain.Clear();
+            glyphs.Clear();
+            var hasJapanese = false;
+            foreach (var entry in new ReadOnlySeStringSpan(lineSlice).GetOffsetEnumerator())
             {
-                var left = g.Start == prevEnd ? right : measure(text[line.Start..g.Start]);
-                right = measure(text[line.Start..g.End]);
+                var payload = entry.Payload;
+                if (payload.Type != ReadOnlySePayloadType.Text) continue;
+                var offset = entry.Offset;
+                var bytes = payload.Body;
+                for (var p = 0; p < bytes.Length;)
+                {
+                    var start = offset + p;
+                    Rune.DecodeFromUtf8(bytes[p..], out var rune, out var consumed);
+                    p += consumed;
+                    if (!hasJapanese && Japanese.IsJapanese(rune.Value)) hasJapanese = true;
+                    glyphs.Add((plain.Length, start, offset + p));
+                    plain.Append(utf16[..rune.EncodeToUtf16(utf16)]);
+                }
+            }
+            if (!hasJapanese || glyphs.Count == 0) continue;
+
+            var lineText = plain.ToString();
+            var x = horiz == 0 ? 0 : Math.Max(0, width - measure(lineSlice)) * horiz / 2f;
+            var cells = new List<NativeTextLayout.Cell>(glyphs.Count);
+            int prevEnd = 0; float right = 0f;
+            for (var gi = 0; gi < glyphs.Count; gi++)
+            {
+                var g = glyphs[gi];
+                var left = g.Start == prevEnd ? right : measure(lineSlice[..g.Start]);
+                right = measure(lineSlice[..g.End]);
                 prevEnd = g.End;
                 if (right > left) cells.Add(new(g.Index, new(x + left, y), new(x + right, y + glyphHeight)));
             }
-            if (cells.Count > 0) parts.Add((line.Text, new NativeTextLayout(cells)));
+            if (cells.Count > 0) parts.Add((lineText, new NativeTextLayout(cells)));
         }
         return parts;
     }

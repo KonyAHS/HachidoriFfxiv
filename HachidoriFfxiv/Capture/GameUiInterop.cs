@@ -12,7 +12,12 @@ internal readonly record struct UiInteropHealth(bool TalkVisible, bool TalkBodyR
 /// <summary>Centralizes addon-specific FFXIVClientStructs reads and structural fallbacks.</summary>
 internal static unsafe class GameUiInterop
 {
+    private readonly record struct SubtitleMeasureKey(nint Node, ushort Width, ushort Height, byte FontSize, byte AlignmentType, int RawLength, ulong RawHash);
     private static readonly string[] SpeechBubbleFallbackNames = ["_MiniTalk", "MiniTalk", "_Balloon", "Balloon"];
+    private static readonly string[] ChatPanelNames = ["ChatLogPanel_0", "ChatLogPanel_1", "ChatLogPanel_2", "ChatLogPanel_3"];
+    private static SubtitleMeasureKey lastSubtitleKey;
+    private static Vector2 lastSubtitleDrawSize;
+    private static bool hasLastSubtitleMeasure;
 
     internal static bool TryGetNodeBounds(AtkResNode* node, out Vector2 min, out Vector2 max, float minSize = 0f)
     {
@@ -77,7 +82,22 @@ internal static unsafe class GameUiInterop
         return ReadOnlySpan<byte>.Empty;
     }
 
-    private static ReadOnlySpan<byte> UnitNameUtf8(AtkUnitBase* unit) { var raw = (ReadOnlySpan<byte>)unit->Name; var nul = raw.IndexOf((byte)0); return nul >= 0 ? raw[..nul] : raw; }
+    internal static ReadOnlySpan<byte> UnitNameUtf8(AtkUnitBase* unit) { var raw = (ReadOnlySpan<byte>)unit->Name; var nul = raw.IndexOf((byte)0); return nul >= 0 ? raw[..nul] : raw; }
+
+    internal static string ReadUnitNameCached(AtkUnitBase* unit, ref nint cachedPtr, ref string cachedName)
+    {
+        var utf8 = UnitNameUtf8(unit);
+        if (utf8.IsEmpty) { cachedPtr = 0; cachedName = string.Empty; return string.Empty; }
+        if ((nint)unit == cachedPtr && cachedName.Length == utf8.Length)
+        {
+            var match = true;
+            for (var i = 0; i < utf8.Length; i++)
+                if (utf8[i] >= 0x80 || cachedName[i] != (char)utf8[i]) { match = false; break; }
+            if (match) return cachedName;
+        }
+        cachedPtr = (nint)unit;
+        return cachedName = unit->NameString;
+    }
 
     private static bool TryParseChatPanelIndexUtf8(ReadOnlySpan<byte> name, out int index)
     {
@@ -107,11 +127,12 @@ internal static unsafe class GameUiInterop
         {
             ref var all = ref stage->RaptureAtkUnitManager->AllLoadedUnitsList;
             for (var i = 0; i < all.Count; i++)
-                if (all.Entries[i].Value is var u && u != null && u->IsVisible && TryParseChatPanelIndexUtf8(UnitNameUtf8(u), out var idx)) panels.Add((idx, u->NameString, (nint)u));
+                if (all.Entries[i].Value is var u && u != null && u->IsVisible && TryParseChatPanelIndexUtf8(UnitNameUtf8(u), out var idx))
+                    panels.Add((idx, (uint)idx < (uint)ChatPanelNames.Length ? ChatPanelNames[idx] : u->NameString, (nint)u));
             if (panels.Count > 0) { if (panels.Count > 1) panels.Sort(static (a, b) => a.PanelIndex.CompareTo(b.PanelIndex)); return; }
         }
-        for (var i = 0; i < 4; i++)
-            if (DalamudServices.GameGui.GetAddonByName($"ChatLogPanel_{i}") is { IsNull: false, IsVisible: true } addon) panels.Add((i, $"ChatLogPanel_{i}", addon.Address));
+        for (var i = 0; i < ChatPanelNames.Length; i++)
+            if (DalamudServices.GameGui.GetAddonByName(ChatPanelNames[i]) is { IsNull: false, IsVisible: true } addon) panels.Add((i, ChatPanelNames[i], addon.Address));
     }
 
     internal static List<(string Name, nint Address, uint DepthLayer)> GetVisibleSpeechBubbleAddons() { var a = new List<(string, nint, uint)>(4); CollectVisibleSpeechBubbleAddons(a); return a; }
@@ -204,7 +225,16 @@ internal static unsafe class GameUiInterop
     {
         (min, max) = (nodeMin, nodeMax);
         if (raw.Length > 4096) return false;
-        var drawSize = MeasureTextUtf8(node, raw);
+        ulong h = 14695981039346656037UL;
+        for (var i = 0; i < raw.Length; i++) h = (h ^ raw[i]) * 1099511628211UL;
+        var key = new SubtitleMeasureKey((nint)node, node->Width, node->Height, node->FontSize, node->AlignmentFontType, raw.Length, h);
+        Vector2 drawSize;
+        if (hasLastSubtitleMeasure && key == lastSubtitleKey) drawSize = lastSubtitleDrawSize;
+        else
+        {
+            drawSize = MeasureTextUtf8(node, raw);
+            (lastSubtitleKey, lastSubtitleDrawSize, hasLastSubtitleMeasure) = (key, drawSize, true);
+        }
         if (drawSize.X <= 0 || drawSize.Y <= 0) return false;
         float scaledW = Math.Min(nodeMax.X - nodeMin.X, drawSize.X * (nodeMax.X - nodeMin.X) / node->Width), scaledH = Math.Min(nodeMax.Y - nodeMin.Y, drawSize.Y * (nodeMax.Y - nodeMin.Y) / node->Height);
         if (scaledW <= 4f || scaledH <= 4f) return false;

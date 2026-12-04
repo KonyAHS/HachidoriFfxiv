@@ -149,17 +149,23 @@ public sealed unsafe class BgmTracker
                 {
                     ref var data = ref entries[i];
                     if (!data.IsActive || data.IsLoadingSoundResource || data.SoundResourceHandle == null || !data.IsPlaying() || data.GetIsFadingOut()) continue;
-                    var path = VoiceLineTracker.ReadSoundPath(ref data);
+                    var rawPath = VoiceLineTracker.ReadSoundPathUtf8(ref data);
+                    if (rawPath.IsEmpty) continue;
+                    var isOrch = VoiceLineTracker.MatchesNormalizedPathUtf8(rawPath, orchPath);
+                    var isBgmSystem = VoiceLineTracker.MatchesNormalizedPathUtf8(rawPath, bgmSystemPath);
+                    var isMusic = VoiceLineTracker.StartsWithPathPrefixUtf8(rawPath, "music/"u8);
+                    if (!isOrch && !isBgmSystem && !isMusic) continue;
+
+                    var path = isOrch ? orchPath! : isBgmSystem ? bgmSystemPath! : VoiceLineTracker.ReadSoundPath(ref data);
                     if (string.IsNullOrEmpty(path) || BgmSceneSelector.IsNullBgm(path)) continue;
 
                     var vol = data.GetVolume();
                     var elRaw = data.GetElapsedTime();
                     double? el = float.IsFinite(elRaw) && elRaw is >= 0f and < 86400f ? elRaw : null;
-                    var isOrch = orchPath is not null && string.Equals(path, orchPath, StringComparison.OrdinalIgnoreCase);
 
                     if (isOrch && vol > 0.01f && vol > orch.Vol) orch = (data.GetSoundNumber(), el, vol);
-                    if (bgmSystemPath is not null && string.Equals(path, bgmSystemPath, StringComparison.OrdinalIgnoreCase) && vol > matched.Vol) matched = (data.GetSoundNumber(), el, vol);
-                    if (path.StartsWith("music/", StringComparison.OrdinalIgnoreCase) && vol > 0.01f
+                    if (isBgmSystem && vol > matched.Vol) matched = (data.GetSoundNumber(), el, vol);
+                    if (isMusic && vol > 0.01f
                         && (overriddenPaths is null || !overriddenPaths.Contains(path) || isOrch)
                         && (!explicitSilence || isOrch || vol >= 0.05f)
                         && vol > fallback.Vol)

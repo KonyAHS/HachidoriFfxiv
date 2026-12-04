@@ -14,15 +14,16 @@ public enum LineSource { Talk, BattleTalk, Chat, Manual, Popup }
 /// <summary>The logged-in character's name in katakana, for rewriting captured text.</summary>
 public static class PlayerName
 {
-    private static string cachedKey = string.Empty;
+    private static string cachedName = string.Empty, cachedOverride = string.Empty;
     private static IReadOnlyList<(string Latin, string Kana)> cached = [];
 
     public static IReadOnlyList<(string Latin, string Kana)> Replacements(Configuration config)
     {
         if (!config.KatakanaPlayerName || !DalamudServices.PlayerState.IsLoaded) return [];
         var name = DalamudServices.PlayerState.CharacterName;
-        var key = name + "\u0001" + config.PlayerNameKatakana;
-        if (key != cachedKey) (cached, cachedKey) = (NameKana.Replacements(name, config.PlayerNameKatakana), key);
+        var overrideVal = config.PlayerNameKatakana ?? string.Empty;
+        if (!string.Equals(name, cachedName, StringComparison.Ordinal) || !string.Equals(overrideVal, cachedOverride, StringComparison.Ordinal))
+            (cached, cachedName, cachedOverride) = (NameKana.Replacements(name, overrideVal), name, overrideVal);
         return cached;
     }
 

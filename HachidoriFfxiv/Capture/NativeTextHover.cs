@@ -22,7 +22,13 @@ public sealed unsafe class NativeTextHover : IDisposable
 {
     private sealed record Part(RichBlock Block, NativeTextLayout Layout);
     private readonly record struct TextStyle(ushort Width, ushort Height, byte FontSize, byte AlignmentFontType, byte LineSpacing, byte CharSpacing, TextFlags Flags, bool ChatBottomAligned, int ChatClipTop, int ChatClipHeight);
-    private sealed record Cached(TextStyle Style, byte[] Raw, Part[] Parts);
+    private sealed class Cached(TextStyle style, byte[] raw, Part[] parts, long lastSeenTicks)
+    {
+        public TextStyle Style { get; } = style;
+        public byte[] Raw { get; } = raw;
+        public Part[] Parts { get; } = parts;
+        public long LastSeenTicks = lastSeenTicks;
+    }
     private sealed record Region(string Addon, Part Text, Vector2 Min, Vector2 Max, Vector2 ClipMin, Vector2 ClipMax, Vector2 Scale, bool Body = false);
     private sealed class ChatScrollState { public bool WasBottom = true; public uint LastTotalLines, LastFirstVisible; public DateTime NewMessageGraceUntilUtc; }
 
@@ -30,10 +36,13 @@ public sealed unsafe class NativeTextHover : IDisposable
     public sealed record FrozenRegion(string Addon, bool IsTooltip, int DrawOrder, RichBlock Block, NativeTextLayout Layout, Vector2 Min, Vector2 Max, Vector2 ClipMin, Vector2 ClipMax, Vector2 Scale);
 
     private static readonly string[] DialogueAddons = ["Talk", "_BattleTalk"];
+    private static readonly long CacheTtlTicks = Stopwatch.Frequency * 10;
+    private const int MaxCacheEntries = 64;
 
     private readonly Configuration config;
     private readonly Dictionary<nint, Cached> cache = new();
     private readonly Dictionary<nint, ChatScrollState> chatScroll = new();
+    private readonly Dictionary<string, Func<RichBlock, int, ScanContext>> contextFactories = new(StringComparer.Ordinal);
     private readonly List<Region> frameRegions = new();
     private readonly HashSet<nint> frameVisited = new(), frameSeen = new();
     private readonly List<nint> staleKeys = new();
@@ -44,6 +53,9 @@ public sealed unsafe class NativeTextHover : IDisposable
     private DateTime lastError, lastChatProbe;
     private Action<FrozenRegion[]>? pendingFreezeCallback;
     private AtkTextNode* bodyNode;
+    private nint cachedHoveredPtr, cachedFocusedPtr;
+    private string cachedHoveredName = string.Empty, cachedFocusedName = string.Empty;
+    private long frameTicks;
     private bool controllerScan;
 
     public event Action<IReadOnlyList<string>>? ChatLinesChanged;
@@ -88,6 +100,7 @@ public sealed unsafe class NativeTextHover : IDisposable
             }
 
             frameRegions.Clear(); frameVisited.Clear(); frameSeen.Clear();
+            frameTicks = started;
             try
             {
                 var subtitle = DalamudServices.GameGui.GetAddonByName("TalkSubtitle");
@@ -101,7 +114,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                 if (ControllerScan)
                 {
                     var focused = stage != null && stage->RaptureAtkUnitManager != null ? stage->RaptureAtkUnitManager->FocusedAddon : null;
-                    FocusedAddonName = focused != null && focused->IsVisible ? focused->NameString : string.Empty;
+                    FocusedAddonName = focused != null && focused->IsVisible ? GameUiInterop.ReadUnitNameCached(focused, ref cachedFocusedPtr, ref cachedFocusedName) : string.Empty;
                     ScanDialogueAddons(frameRegions, frameVisited, frameSeen, ignoreMouse: true);
                     if (frameRegions.Count == 0 && stage != null && stage->RaptureAtkUnitManager != null)
                     {
@@ -118,7 +131,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                 }
                 else if (hovered != null && hovered->IsVisible)
                 {
-                    var name = LastHoveredAddon = hovered->NameString;
+                    var name = LastHoveredAddon = GameUiInterop.ReadUnitNameCached(hovered, ref cachedHoveredPtr, ref cachedHoveredName);
                     if (IsChat(name)) ReadChat(hovered, frameRegions, frameVisited, frameSeen, ignoreMouse: false);
                     else if (Allowed(name) && name != "TalkSubtitle") ReadAddon(hovered, name, frameRegions, frameVisited, frameSeen, ignoreMouse: false);
                     ReadSpeechBubbles(hovered->DepthLayer, name, frameRegions, frameVisited, frameSeen, ignoreMouse: false);
@@ -132,14 +145,10 @@ public sealed unsafe class NativeTextHover : IDisposable
                 }
 
                 if (frameRegions.Count > 1) frameRegions.Sort(static (a, b) => Area(a.Min, a.Max).CompareTo(Area(b.Min, b.Max)));
-                regions = frameRegions.Count == 0 ? [] : frameRegions.ToArray();
+                if (!RegionsUnchanged(regions, frameRegions))
+                    regions = frameRegions.Count == 0 ? [] : frameRegions.ToArray();
                 HasControllerScanSnapshot = ControllerScan;
-                if (cache.Count > 0)
-                {
-                    staleKeys.Clear();
-                    foreach (var key in cache.Keys) if (!frameSeen.Contains(key)) staleKeys.Add(key);
-                    foreach (var key in staleKeys) cache.Remove(key);
-                }
+                PruneLayoutCache(started);
                 LastError = null;
             }
             catch (Exception ex)
@@ -302,7 +311,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                 : SeString.Parse(raw).TextValue is { Length: > 0 and <= 2048 } text && text.EnumerateRunes().Any(static r => Japanese.IsJapanese(r.Value))
                     ? [new Part(new RichBlock().Add(text), NativeTextLayout.Build(text, style.Width, style.Height, (int)node->AlignmentType, glyphHeight, advance, (style.Flags & TextFlags.WordWrap) != 0, (ReadOnlySpan<char> prefix) => GameUiInterop.MeasureTextUtf16(node, prefix)))]
                     : [];
-            cache[key] = cached = new Cached(style, raw.ToArray(), parts);
+            cache[key] = cached = new Cached(style, raw.ToArray(), parts, frameTicks);
             if (chat && !ignoreMouse && parts.Length > 0 && ChatLinesChanged is not null)
             {
                 var take = Math.Min(3, parts.Length);
@@ -311,11 +320,44 @@ public sealed unsafe class NativeTextHover : IDisposable
                 ChatLinesChanged.Invoke(recent);
             }
         }
+        else cached.LastSeenTicks = frameTicks;
         var body = bodyNode != null && node == bodyNode;
-        foreach (var part in cached.Parts) next.Add(new Region(name, part, min, max, clipMin, clipMax, scale, body));
+        for (var i = 0; i < cached.Parts.Length; i++) next.Add(new Region(name, cached.Parts[i], min, max, clipMin, clipMax, scale, body));
     }
 
-    private Func<RichBlock, int, ScanContext> MakeContext(string addon) => (block, index) => new ScanContext(NameKana.Apply(block.ScanText, PlayerName.Replacements(config), ref index), index, $"{config.DocumentTitle} — {addon}");
+    private static bool RegionsUnchanged(Region[] current, List<Region> next)
+    {
+        if (current.Length != next.Count) return false;
+        for (var i = 0; i < current.Length; i++)
+            if (current[i] != next[i]) return false;
+        return true;
+    }
+
+    private void PruneLayoutCache(long nowTicks)
+    {
+        if (cache.Count == 0) return;
+        staleKeys.Clear();
+        foreach (var kv in cache)
+            if (!frameSeen.Contains(kv.Key) && nowTicks - kv.Value.LastSeenTicks > CacheTtlTicks) staleKeys.Add(kv.Key);
+        for (var i = 0; i < staleKeys.Count; i++) cache.Remove(staleKeys[i]);
+        while (cache.Count > MaxCacheEntries)
+        {
+            nint oldestKey = 0;
+            var oldestTicks = long.MaxValue;
+            foreach (var kv in cache)
+                if (!frameSeen.Contains(kv.Key) && kv.Value.LastSeenTicks < oldestTicks) { oldestTicks = kv.Value.LastSeenTicks; oldestKey = kv.Key; }
+            if (oldestKey == 0) break;
+            cache.Remove(oldestKey);
+        }
+    }
+
+    private Func<RichBlock, int, ScanContext> MakeContext(string addon)
+    {
+        if (contextFactories.TryGetValue(addon, out var fn)) return fn;
+        fn = (block, index) => new ScanContext(NameKana.Apply(block.ScanText, PlayerName.Replacements(config), ref index), index, $"{config.DocumentTitle} — {addon}");
+        if (contextFactories.Count < MaxCacheEntries) contextFactories[addon] = fn;
+        return fn;
+    }
     private static float Area(Vector2 min, Vector2 max) => (max.X - min.X) * (max.Y - min.Y);
     private static bool IsChat(string name) => name.StartsWith("ChatLog", StringComparison.Ordinal);
 
@@ -332,11 +374,18 @@ public sealed unsafe class NativeTextHover : IDisposable
     public List<TextTarget> Targets()
     {
         var (vpPos, list) = (ImGui.GetMainViewport().Pos, new List<TextTarget>());
-        foreach (var r in regions)
+        for (var i = 0; i < regions.Length; i++)
         {
+            var r = regions[i];
             Vector2 origin = r.Min + vpPos, clipMin = r.ClipMin + vpPos, clipMax = r.ClipMax + vpPos;
-            var cells = new List<(int, Vector2, Vector2)>();
-            foreach (var c in r.Text.Layout.Cells) { var (min, max) = (Vector2.Max(origin + c.Min * r.Scale, clipMin), Vector2.Min(origin + c.Max * r.Scale, clipMax)); if (max.X > min.X && max.Y > min.Y) cells.Add((c.Index, min, max)); }
+            var layoutCells = r.Text.Layout.Cells;
+            var cells = new List<(int, Vector2, Vector2)>(layoutCells.Count);
+            for (var cIdx = 0; cIdx < layoutCells.Count; cIdx++)
+            {
+                var c = layoutCells[cIdx];
+                var (min, max) = (Vector2.Max(origin + c.Min * r.Scale, clipMin), Vector2.Min(origin + c.Max * r.Scale, clipMax));
+                if (max.X > min.X && max.Y > min.Y) cells.Add((c.Index, min, max));
+            }
             if (cells.Count > 0) list.Add(new TextTarget(r.Addon, r.Text.Block, cells, MakeContext(r.Addon), r.Body));
         }
         return list;
@@ -358,8 +407,10 @@ public sealed unsafe class NativeTextHover : IDisposable
             {
                 var theme = Rendering.Css.PopupTheme.Current;
                 var hlColor = theme.IsPlugin ? ImGui.GetColorU32(ImGuiCol.TextSelectedBg) : Rendering.Css.CssColor.ToAbgr(theme.Highlight);
-                foreach (var g in r.Text.Layout.Cells)
+                var layoutCells = r.Text.Layout.Cells;
+                for (var gIdx = 0; gIdx < layoutCells.Count; gIdx++)
                 {
+                    var g = layoutCells[gIdx];
                     if (g.Index < hl.Start || g.Index >= hl.End) continue;
                     var (gMin, gMax) = (Vector2.Max(origin + g.Min * r.Scale, clipMin), Vector2.Min(origin + g.Max * r.Scale, clipMax));
                     if (gMax.X > gMin.X && gMax.Y > gMin.Y) draw.AddRectFilled(gMin, gMax, hlColor);
