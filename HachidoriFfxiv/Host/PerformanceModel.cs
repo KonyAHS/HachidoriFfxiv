@@ -229,7 +229,9 @@ public static class PerformanceModel
         int maxConcurrentEncodes = 1,
         double encodedClipBaselineMb = 0.35,
         int screenshotMaxWidth = 1600,
-        float screenshotQuality = 0.85f)
+        float screenshotQuality = 0.85f,
+        bool gifWholeLine = false,
+        int gifMaxSeconds = 15)
     {
         var webViewMb = platformSupportsWebView2 && useWebViewPopup && followTheme ? 300 : 0;
         var voiceMb = recordVoiceLines
@@ -255,19 +257,39 @@ public static class PerformanceModel
             var rawClips = eagerEncodeClips
                 ? Math.Min(clampedClips, clampedEncodes)
                 : clampedClips;
-            var rawClipFrames = rawClips * secs * fps;
+
+            double rawClipBytes;
+            double activeExtraBytes = 0.0;
+            double clipPixelFrames;
+            if (gifWholeLine)
+            {
+                var maxSecs = Media.ClipBudget.ClampMaxSeconds(gifMaxSeconds);
+                var perClipFrames = Math.Min(maxSecs * fps, Media.ClipBudget.MaxFramesFor(width, height));
+                var perClipBytes = perClipFrames * frameBytes;
+                // Active open line shares frames within the rolling ring; only older frames add RAM.
+                activeExtraBytes = Math.Max(0, perClipFrames - ringFrames) * frameBytes;
+                // MediaMiner caps total cached raw RGBA clips at MaxCachedRawClipBytes (always keeping at least 1 clip).
+                rawClipBytes = rawClips == 0
+                    ? 0.0
+                    : Math.Min(rawClips * perClipBytes, Math.Max(perClipBytes, (double)Media.ClipBudget.MaxCachedRawClipBytes));
+                clipPixelFrames = width * (double)height * perClipFrames;
+            }
+            else
+            {
+                rawClipBytes = rawClips * secs * fps * frameBytes;
+                clipPixelFrames = width * (double)height * fps * secs;
+            }
 
             var encodedClipMb = 0.0;
             if (eagerEncodeClips && clampedClips > rawClips)
             {
                 const double baselinePixelFrames = 720.0 * 404.0 * 12.0 * 3.0;
-                var pixelFrames = width * (double)height * fps * secs;
-                var scale = Math.Pow(Math.Max(0.05, pixelFrames / baselinePixelFrames), 0.85);
+                var scale = Math.Pow(Math.Max(0.05, clipPixelFrames / baselinePixelFrames), 0.85);
                 var perClipMb = Math.Max(0.05, encodedClipBaselineMb) * scale;
                 encodedClipMb = (clampedClips - rawClips) * perClipMb;
             }
 
-            animMb = (int)Math.Ceiling(((ringFrames + rawClipFrames) * frameBytes) / (1024.0 * 1024.0) + encodedClipMb);
+            animMb = (int)Math.Ceiling((ringFrames * frameBytes + activeExtraBytes + rawClipBytes) / (1024.0 * 1024.0) + encodedClipMb);
         }
 
         var shotsMb = 0.0;

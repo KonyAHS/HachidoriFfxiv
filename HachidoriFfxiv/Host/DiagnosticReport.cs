@@ -233,6 +233,8 @@ internal static class DiagnosticReport
                 ["gifWidth"] = config.GifWidth,
                 ["gifFps"] = config.GifFps,
                 ["gifSeconds"] = config.GifSeconds,
+                ["gifWholeLine"] = config.GifWholeLine,
+                ["gifMaxSeconds"] = config.GifMaxSeconds,
                 ["avifCrf"] = config.AvifCrf,
                 ["webpQuality"] = config.WebpQuality,
                 ["ffmpegDetected"] = ffmpegPath is not null,

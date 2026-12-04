@@ -638,6 +638,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
         // Mining
         Add("Mining", "Card Media", "Visual capture mode", "screenshot picture animation gif avif webp video", false, DrawVisualCaptureControl);
+        Add("Mining", "Card Media", "Capture full line duration", "whole line full duration animation gif avif webp clip", false, DrawGifWholeLineControl);
+        Add("Mining", "Card Media", "Max line animation (s)", "whole line full duration max cap seconds gif avif", true, DrawGifMaxSecondsControl);
         Add("Mining", "Card Media", "Sentence audio mode", "record voice wasapi tts voicevox aivisspeech audio", false, DrawSentenceAudioControl);
         Add("Mining", "Card Media", "Toast on mine", "anki notification toast card created", false, DrawAnkiNotifyToggleControl);
         Add("Mining", "Card Media", "Screenshot max width", "resolution size px", true, DrawScreenshotMaxWidthControl);
@@ -686,6 +688,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Add("Performance", "Cache Sizes & Buffers", "Animation width", "gif avif resolution px", true, DrawGifWidthControl);
         Add("Performance", "Cache Sizes & Buffers", "Animation FPS", "frames per second gif avif", true, DrawGifFpsControl);
         Add("Performance", "Cache Sizes & Buffers", "Animation length (s)", "duration seconds clip", true, DrawGifSecondsControl);
+        Add("Performance", "Cache Sizes & Buffers", "Max line animation (s)", "whole line full duration max cap seconds clip", true, DrawGifMaxSecondsControl);
         Add("Performance", "Cache Sizes & Buffers", "Line history size", "backlog line limit count", true, DrawHistorySizeControl);
 
         // Controller

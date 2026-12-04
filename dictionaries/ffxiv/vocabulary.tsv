@@ -7953,6 +7953,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 グリーミングマウンテン	ぐりーみんぐまうんてん	Gleamslope	location		PlaceName:5223;PlaceName:5449	
 グリーリースタイズ	ぐりーりーすたいず	Greely Sties	location		PlaceName:3079	
 グリーリーブリッジ	ぐりーりーぶりっじ	Greely Bridge	location		PlaceName:3082	
+グリーンDPS	ぐりーんでぃーぴーえす	Green DPS (damage-focused healer)	slang	Role	curated-jp-lingo	Healer who focuses heavily on dealing DPS while minimizing GCD heals (from the green healer role icon); used as either praise or a joke about neglecting heals.
 グリーンウィダ	ぐりーんうぃだ	Grynewyda	character		ENpcResident:1002633	
 グリーンクロット	ぐりーんくろっと	green clot	enemy		BNpcName:12717	
 グリーングライダー	ぐりーんぐらいだー	green glider	enemy		BNpcName:8577	
@@ -8784,6 +8785,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 ゴリシュチェ	ごりしゅちぇ	Goryshche	enemy		BNpcName:4015	
 ゴリニチ	ごりにち	Gorynich	enemy		BNpcName:2778	
 ゴリブ	ごりぶ	Gorib	enemy		BNpcName:8858	
+ゴリラ	ごりら	Gorilla / Brute-force DPS (especially high-DPS healer)	slang	Slang	curated-jp-lingo	Slang for an aggressive, damage-obsessed player—especially a healer who spams attack spells like a DPS (ゴリラヒーラー).
 ゴルガニュ牧場		Gorgagne Mills	location		PlaceName:2207	
 ゴルガニュ牧草地		Gorgagne Holding	location		PlaceName:2223	
 ゴルゴタウルス	ごるごたうるす	gorgotaur	enemy		BNpcName:2009	
@@ -16542,6 +16544,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 ピクト効果アップIII		Enhanced Pictomancy III	trait	PCT	Trait:543	
 ピクト効果アップIV		Enhanced Pictomancy IV	trait	PCT	Trait:545	
 ピクト効果アップV		Enhanced Pictomancy V	trait	PCT	Trait:544	
+ピクミン	ぴくみん	Pikmin / Following the marked player (Follow the Dorito)	slang	Slang	curated-jp-lingo	Following behind a knowledgeable or marked party member (often with a triangle marker) to resolve mechanics without reading them yourself.
 ピグマイオイ	ぴぐまいおい	pygmaioi	enemy		BNpcName:5041	
 ピコット	ぴこっと	Picot	character		ENpcResident:1051889;ENpcResident:1051894;ENpcResident:1051895;ENpcResident:1051900;ENpcResident:1051901;ENpcResident:1052039;BNpcName:10253	
 ピコットの懸命なファン		pining Picot fan	character		ENpcResident:1057912	
@@ -18024,6 +18027,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 プラ・エンニ茸窟		Pla Enni	location		PlaceName:3156	
 プリオルフェ	ぷりおるふぇ	Priorfaix	character		ENpcResident:1011921	
 プリクリー・スパインモール	ぷりくりー・すぱいんもーる	prickly barbmole	enemy		BNpcName:13512	
+プリケツ	ぷりけつ	"Plump/cute butt (Lalafell meme; cf. EN ""Potato / Popoto"")"	slang	Slang	curated-jp-lingo	Playful slang often used in JP FFXIV community memes about Lalafell's round physique and emotes (e.g. Play Dead).
 プリズナーズ・デライト	ぷりずなーず・でらいと	prisoner's delight	enemy		BNpcName:438	
 プリズマチックインビジブル	ぷりずまちっくいんびじぶる	Prismatic Deception	term	E11S	Action:22130	
 プリズマチック・シンク	ぷりずまちっく・しんく	The Prismatic Pull	location		PlaceName:5293;PlaceName:5314	
@@ -23227,6 +23231,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 三歌姫の熱心なファン		Songbirds fanatic	character		ENpcResident:1052102;ENpcResident:1052481;ENpcResident:1058022	
 三番弟子のナマズオ		third Namazu disciple	character		ENpcResident:1022471;ENpcResident:1022474	
 三葉吹きのシャイメ		Cymet	enemy		BNpcName:8375	
+三角マーカー	さんかくまーかー	Triangle marker / Danger Dorito / Safety Dorito	slang	Mechanics	curated-jp-lingo	"Overhead triangle marker; either a mechanic marker warning others to watch out (""Danger Dorito"") or a target marker placed on a raid caller to follow (""Safety Dorito"")."
 三角岬		Peak Point	location		PlaceName:4246	
 三角錐状態		Pyramid	status		Status:1071	Evasion is increased.
 三連魔		Triplecast	action	BLM	Action:7421	
@@ -24539,6 +24544,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 初見です	しょけんです	First time here!	slang	Chat	curated-jp-lingo	Polite greeting letting the party know you are new to the duty.
 初見です。よろしくお願いします		It’s my first time here, pleased to be your acquaintance!	lingo	Chat	https://www.akhmorning.com/resources/ffxiv-en-jp-dictionary/	Romaji: Shoken desu. Yoroshiku onegaishimasu! · (pleased to be at your case, etc)
 初見未予習	しょけんみよしゅう	Blind run (first time, no guides)	pf	PF	https://xivjpraids.com/terminology/	First-time run with no prior guide or video study expected.
+初見殺し	しょけんごろし	Knowledge check / Gotcha mechanic	slang	Mechanics	curated-jp-lingo	"Literally ""first-timer killer""; a mechanic that is very likely to kill players seeing it for the first time without prior knowledge."
 初週	しょしゅう	Week 1	pf	PF	curated-jp-lingo	First week of a raid tier release.
 別れ		Parting Ways	music		Orchestrion:225	Obtained from a piece of the Accursed Hoard in Heaven-on-High.
 別エリアへ移動		Gatekeeper	location		PlaceName:1294	
@@ -25702,6 +25708,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 地脈之間		The Heart of Earth	location		PlaceName:2441	
 地脈歪曲層		Aetherial Distortion	location		PlaceName:4133	
 地脈調整区		Aetherial Manipulation	location		PlaceName:3730	
+地雷	じらい	Trap player / Trap party / Red flag	slang	Slang	curated-jp-lingo	"Literally ""land mine""; a problematic player or trap party in PF/DF that causes wipes or friction."
 地雷		Land mine	lingo	AkhMorning	https://www.akhmorning.com/resources/ffxiv-en-jp-dictionary/	Romaji: Jirai · In FFXIV, this means “trap”. Any form of dungeon or raid runs where the player acted the following: Rude, disrespectful, being unnecessary anal to the point of annoying, players with no basic game knowledge, players that don’t greet or say any word in dungeons…
 地雷		mine	enemy		BNpcName:9643;BNpcName:12510;BNpcName:14011	
 地震		Geostorms	weather		Weather:112	
@@ -26395,6 +26402,7 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 姐御のメトゥリ・カットラン		Methuli Cattlan the Hard	character		ENpcResident:1009212	
 姑獲鳥		Guhuo Niao	enemy		BNpcName:6003	
 委員長の執務室		Board Room	location		PlaceName:2893	
+姫ちゃん	ひめちゃん	Princess / Pampered player	slang	Slang	curated-jp-lingo	Derogatory slang for a player who expects special treatment, carries, or favors from other party or FC members.
 姫ちゃん		A derogatory term meaning “Spoiled Princess”	lingo	AkhMorning	https://www.akhmorning.com/resources/ffxiv-en-jp-dictionary/	Romaji: Himechan · Usually defined as players who get favourable treatment through being an approachable, sweet girl to male players in a group or FC in order to gain favours that no others would get otherwise. Players who are carried all the way from the start of the game to…
 姫の舞踊		Little Ladies' Dance	emote		Emote:250	
 姿勢のいいスタッフ		astute attendant	character		ENpcResident:1036158;ENpcResident:1036405	
@@ -30457,7 +30465,9 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 治療師の女性		Spagyrics chirurgeon	character		ENpcResident:1030480	
 治癒		Recuperation	status		Status:274;Status:1230	Regenerating HP over time.
 治癒者の薬		Spirit of the Savior	status		Status:2313	Potency of all HP restoration actions is increased.
+沼	ぬま	Prog hell / PF jail / RNG hell	slang	Slang	curated-jp-lingo	"Literally ""swamp/bog""; getting endlessly stuck in progression, Party Finder reclears, or bad loot/RNG drops."
 沼の式鬼		numa-no-shiki	enemy		BNpcName:7927	
+沼る	ぬまる	To get stuck in prog hell / RNG hell	slang	Slang	curated-jp-lingo	Verb form of 沼; being trapped in repeated wipes, Party Finder jail, or terrible drop rates.
 沼人ユーキルの独房		Joukil Halfmoor's Cell	location		PlaceName:532	
 泉のシキガミ		shikigami of the spring	enemy		BNpcName:7010	
 泉の右手		right hand of the spring	enemy		BNpcName:7011	
@@ -35991,9 +36001,11 @@ x無人島：仮：0006		x無人島：仮：0006	character		ENpcResident:1043459
 釣られたシラヌイ		hooked shiranui	enemy		BNpcName:5897	
 釣られたハリセンボム		hooked bombfish	enemy		BNpcName:5900	
 釣られたユメミガイ		hooked yumemi	enemy		BNpcName:5898	
+釣り	つり	Pull / Pulling enemies	slang	Combat	curated-jp-lingo	"Literally ""fishing""; pulling an enemy or boss into combat (distinct from the Fisher gathering activity)."
 釣り		fishing	autotranslate		Completion:1626	
 釣り道楽のナマズオ		Namazu fisher	character		ENpcResident:1025779	
 釣り餌		Bait	action	FSH	Action:288	
+釣る	つる	To pull (an enemy or boss)	slang	Combat	curated-jp-lingo	Verb form of 釣り; initiating combat by aggroing a boss or pulling enemies from a pack.
 釣師のエヌバヌ		Eenu Vanu	character		ENpcResident:1016090;ENpcResident:1016097;ENpcResident:1016161;ENpcResident:1016162;ENpcResident:1016465	
 釣師のモーグリ族		mellow moogle	character		ENpcResident:1017455;ENpcResident:1017456	
 鈍物ベルガンドの独房		Bergand the Broken's Cell	location		PlaceName:530	

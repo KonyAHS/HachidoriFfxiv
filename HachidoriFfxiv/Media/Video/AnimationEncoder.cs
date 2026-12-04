@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -23,10 +24,11 @@ public static class AnimationEncoder
 {
     /// <summary>Returns the bytes, the file extension and a note when a fallback format was used.</summary>
     public static async Task<(byte[] Data, string Extension, string? Note)> EncodeAsync(
-        IReadOnlyList<GifFrame> frames, int fps, AnimationFormat format, string? ffmpeg, int avifCrf, int webpQuality, CancellationToken ct = default)
+        IReadOnlyList<GifFrame> frames, double fps, AnimationFormat format, string? ffmpeg, int avifCrf, int webpQuality, CancellationToken ct = default)
     {
         if (frames.Count == 0)
             throw new ArgumentException("No frames to encode.", nameof(frames));
+        var clampedFps = double.IsFinite(fps) ? Math.Clamp(fps, 1.0, 30.0) : 12.0;
         // Guard against mixed-resolution frames (e.g. GifWidth changed mid-capture or game window resized).
         if (frames.Count > 1)
         {
@@ -42,7 +44,7 @@ public static class AnimationEncoder
             {
                 try
                 {
-                    return (await RunAsync(frames, fps, ffmpeg!, AvifArguments(av1, avifCrf), "avif", ct).ConfigureAwait(false), "avif", null);
+                    return (await RunAsync(frames, clampedFps, ffmpeg!, AvifArguments(av1, avifCrf), "avif", ct).ConfigureAwait(false), "avif", null);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
@@ -63,7 +65,7 @@ public static class AnimationEncoder
             {
                 try
                 {
-                    var webp = await RunAsync(frames, fps, ffmpeg!,
+                    var webp = await RunAsync(frames, clampedFps, ffmpeg!,
                         ["-c:v", "libwebp_anim", "-quality", Math.Clamp(webpQuality, 30, 100).ToString(), "-lossless", "0", "-compression_level", "4"],
                         "webp", ct).ConfigureAwait(false);
                     return (webp, "webp", note is null ? null : $"{note}, saved WebP");
@@ -79,7 +81,7 @@ public static class AnimationEncoder
             }
         }
 
-        var gif = GifEncoder.Encode(frames, 1000 / Math.Max(1, fps));
+        var gif = GifEncoder.Encode(frames, Math.Max(20, (int)Math.Round(1000.0 / clampedFps)));
         return (gif, "gif", note is null ? null : $"{note}, saved GIF");
     }
 
@@ -91,7 +93,7 @@ public static class AnimationEncoder
     };
 
     /// <summary>Raw RGBA frames piped into FFmpeg, written to a temporary file of the given container.</summary>
-    private static async Task<byte[]> RunAsync(IReadOnlyList<GifFrame> frames, int fps, string ffmpeg, string[] codec, string container, CancellationToken ct)
+    private static async Task<byte[]> RunAsync(IReadOnlyList<GifFrame> frames, double fps, string ffmpeg, string[] codec, string container, CancellationToken ct)
     {
         var width = frames[0].Width & ~1;
         var height = frames[0].Height & ~1;
@@ -112,7 +114,7 @@ public static class AnimationEncoder
         string[] arguments =
         [
             "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", $"{width}x{height}", "-framerate", fps.ToString(), "-i", "-",
+            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", $"{width}x{height}", "-framerate", fps.ToString("0.###", CultureInfo.InvariantCulture), "-i", "-",
             .. codec,
             "-pix_fmt", "yuv420p", "-loop", "0", "-f", container, fileName,
         ];
@@ -120,6 +122,7 @@ public static class AnimationEncoder
             start.ArgumentList.Add(arg);
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("FFmpeg did not start");
+        try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { /* Wine or restricted permissions */ }
         var errors = process.StandardError.ReadToEndAsync(ct);
         _ = process.StandardOutput.ReadToEndAsync(ct);
         try
@@ -144,7 +147,7 @@ public static class AnimationEncoder
             }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(60 + frames.Count / 3, 60, 180)));
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             if (process.ExitCode != 0 || !File.Exists(output))
             {

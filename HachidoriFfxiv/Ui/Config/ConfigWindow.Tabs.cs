@@ -207,6 +207,9 @@ public sealed partial class ConfigWindow
                         config.Save();
                     }
 
+                    DrawGifWholeLineControl();
+
+                    var usingGifFallback = config.AnimationFormat == AnimationFormat.Gif;
                     if (config.AnimationFormat != AnimationFormat.Gif)
                     {
                         var ffmpeg = media.FfmpegPath;
@@ -214,6 +217,7 @@ public sealed partial class ConfigWindow
                         var ready = config.AnimationFormat == AnimationFormat.Avif ? caps.Av1 is not null : caps.Webp;
                         if (!ready)
                         {
+                            usingGifFallback = ffmpeg is null || !caps.Webp;
                             ImGui.TextColored(ConfigStyle.Emphasis, ffmpeg is null
                                 ? "FFmpeg not found — saving GIF until installed."
                                 : "Installed FFmpeg lacks AV1/WebP support — falling back.");
@@ -232,6 +236,11 @@ public sealed partial class ConfigWindow
                         {
                             ImGui.TextDisabled($"FFmpeg: {ffmpeg}");
                         }
+                    }
+
+                    if (config.GifWholeLine && usingGifFallback)
+                    {
+                        ImGui.TextColored(ConfigStyle.Emphasis, "Full-line GIFs can be large (10–25 MB) — AVIF or WebP with FFmpeg is recommended.");
                     }
                 }
 
@@ -294,6 +303,8 @@ public sealed partial class ConfigWindow
                     }
                     if (config.CaptureGif)
                     {
+                        if (config.GifWholeLine)
+                            DrawGifMaxSecondsControl();
                         DrawAvifCrfControl();
                         DrawWebpQualityControl();
                         DrawFfmpegPathControl();
@@ -733,9 +744,13 @@ public sealed partial class ConfigWindow
                 if (config.CaptureGif)
                 {
                     ConfigStyle.SubHeading("Animation Dimensions", ConfigStyle.Secondary);
+                    DrawGifWholeLineControl();
                     DrawGifWidthControl();
                     DrawGifFpsControl();
-                    DrawGifSecondsControl();
+                    if (config.GifWholeLine)
+                        DrawGifMaxSecondsControl();
+                    else
+                        DrawGifSecondsControl();
                 }
             }
         }

@@ -110,7 +110,9 @@ public static class PerformancePresets
         config.MaxConcurrentEncodes,
         EncodedClipBaselineMb(config.AnimationFormat),
         config.ScreenshotMaxWidth,
-        config.ScreenshotQuality);
+        config.ScreenshotQuality,
+        config.GifWholeLine,
+        config.GifMaxSeconds);
 
     /// <summary>Estimates memory usage if <paramref name="preset"/> were applied on top of <paramref name="config"/>.</summary>
     public static MemoryEstimate EstimateForPreset(Configuration config, PerformancePreset preset, bool platformSupportsWebView2)
@@ -149,7 +151,9 @@ public static class PerformancePresets
             v.MaxConcurrentEncodes,
             EncodedClipBaselineMb(config.AnimationFormat),
             config.ScreenshotMaxWidth,
-            config.ScreenshotQuality);
+            config.ScreenshotQuality,
+            config.GifWholeLine,
+            config.GifMaxSeconds);
     }
 
     private static double EncodedClipBaselineMb(Media.AnimationFormat format) => format switch

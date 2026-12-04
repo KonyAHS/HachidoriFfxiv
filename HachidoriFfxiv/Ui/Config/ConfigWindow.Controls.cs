@@ -527,6 +527,22 @@ public sealed partial class ConfigWindow
     private void DrawGifSecondsControl() =>
         NumberInt("Animation length (s)", () => config.GifSeconds, v => config.GifSeconds = v, 1, 8, Defaults.GifSeconds, deferSave: ApplyPerformanceChange);
 
+    private void DrawGifWholeLineControl()
+    {
+        var whole = config.GifWholeLine;
+        if (ImGui.Checkbox("Capture full line duration", ref whole))
+        {
+            config.GifWholeLine = whole;
+            ApplyPerformanceChange();
+        }
+        HelpMarker("Captures the entire dialogue line until it advances, closes, or its voice finishes (up to the max length cap). Automatically thins frames on very long lines to keep memory and file size bounded. AVIF or WebP is strongly recommended over GIF.");
+    }
+
+    private void DrawGifMaxSecondsControl() =>
+        NumberInt("Max line animation (s)", () => config.GifMaxSeconds, v => config.GifMaxSeconds = v, 5, 30, Defaults.GifMaxSeconds,
+            help: "Upper duration limit for full-line animations so long reading pauses or AFK lines do not record indefinitely.",
+            deferSave: ApplyPerformanceChange);
+
     private void DrawAvifCrfControl() =>
         NumberInt("AVIF quality (CRF, lower is better)", () => config.AvifCrf, v => config.AvifCrf = v, 18, 50, Defaults.AvifCrf, deferSave: config.Save);
 

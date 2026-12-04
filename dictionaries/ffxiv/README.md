@@ -12,8 +12,8 @@ systems, character portraits, and Japanese player/Party Finder lingo.
 
 > **Spoiler notice:** Contains character names, titles, and portraits across all FFXIV expansions.
 
-Dictionary revision `2026.11.24.1` (game snapshot **7.58**) contains
-**37,840 entries** across 31 categories:
+Dictionary revision `2026.12.03.1` (game snapshot **7.58**) contains
+**37,852 entries** across 31 categories:
 
 - **10,026 characters / NPCs** (including official NPC titles, full names,
   dotless spellings, and nicknames such as `ラマチ`, `ラハ`, `ゼノス`, `エメト`,
@@ -29,7 +29,7 @@ Dictionary revision `2026.11.24.1` (game snapshot **7.58**) contains
   phrases (`Completion`), **298 emotes**, **95 weather types**, and **758
   Orchestrion rolls**
 - **Player lingo & community slang**: **396 AkhMorning JP–EN entries**,
-  **60 Party Finder terms**, **156 community slang / mechanics terms**,
+  **60 Party Finder terms**, **168 community slang / mechanics terms**,
   **89 acronyms**, **34 job abbreviations** (including single-character PF job
   codes), **32 JP Worlds**, and **28 Materia** entries. Includes raid calls and
   localized mechanic names from Eden's Promise and Asphodelos (Savage), plus

@@ -247,6 +247,8 @@ public sealed class Configuration : IPluginConfiguration
     public int GifWidth { get; set; } = 720;
     public int GifFps { get; set; } = 12;
     public int GifSeconds { get; set; } = 3;
+    public bool GifWholeLine { get; set; } = false;
+    public int GifMaxSeconds { get; set; } = 15;
 
     /// <summary>1 once the low early animation defaults (400 px, 8 fps) were raised.</summary>
     public int AnimationDefaults { get; set; } = 0;
@@ -407,6 +409,8 @@ public sealed class Configuration : IPluginConfiguration
         GifWidth = d.GifWidth;
         GifFps = d.GifFps;
         GifSeconds = d.GifSeconds;
+        GifWholeLine = d.GifWholeLine;
+        GifMaxSeconds = d.GifMaxSeconds;
         AnkiConnectUrl = d.AnkiConnectUrl;
         AnkiConnectApiKey = d.AnkiConnectApiKey;
         TranslationEnabled = d.TranslationEnabled;
@@ -554,6 +558,8 @@ public sealed class Configuration : IPluginConfiguration
         GifWidth = d.GifWidth;
         GifFps = d.GifFps;
         GifSeconds = d.GifSeconds;
+        GifWholeLine = d.GifWholeLine;
+        GifMaxSeconds = d.GifMaxSeconds;
         UseWebViewPopup = d.UseWebViewPopup;
     }
 
