@@ -11,13 +11,19 @@ public sealed class OfflineMode : IDisposable
     private readonly HachidoriLink link;
     private readonly string libraryDirectory;
     private readonly HttpClient http = new() { Timeout = Timeout.InfiniteTimeSpan };
-    private readonly object engineGate = new(), gate = new();
+    private readonly record struct SnapshotCacheKey(
+        JsonObject? StoreSnapshot, OfflineManifest Manifest, bool CaptureScreenshot, string AnkiUrl, string AnkiKey,
+        bool PreferStandalone, string Deck, string Model, string DupBehavior, string DupScope, string Tags, int FieldsHash, int FieldsCount);
+
+    private readonly object engineGate = new(), gate = new(), snapshotCacheGate = new();
     private readonly CancellationTokenSource lifetime = new();
     private NativeEngine? native;
     private volatile LocalEngine? engine;
     private volatile string? engineError;
     private bool loaded;
     private string? loadedState, syncedRevisions;
+    private SnapshotCacheKey cachedSnapshotKey;
+    private JsonObject? cachedEffectiveSnapshot;
     private CancellationTokenSource? pendingSave, pendingSync, activeImportCts;
     private Task? syncTask, importTask;
     private int importRunning;
@@ -46,7 +52,29 @@ public sealed class OfflineMode : IDisposable
     public string? LastImportError { get; private set; }
     public NativeVersion? EngineVersion => Engine()?.Version;
     public IReadOnlyList<(LocalDictionary Dictionary, string Error)> LoadFailures => engine?.Failures ?? [];
-    public JsonObject EffectiveSnapshot => StandaloneDictionaries.BuildEffectiveSnapshot(Store, config.StandaloneAnki, config.CaptureScreenshot, config.AnkiConnectUrl, config.AnkiConnectApiKey);
+    public JsonObject EffectiveSnapshot
+    {
+        get
+        {
+            var sa = config.StandaloneAnki;
+            var key = new SnapshotCacheKey(Store.Snapshot, Store.Manifest, config.CaptureScreenshot, config.AnkiConnectUrl, config.AnkiConnectApiKey,
+                sa.PreferStandalone, sa.Deck, sa.Model, sa.DuplicateBehavior, sa.DuplicateScope, sa.Tags, ComputeFieldsHash(sa.Fields), sa.Fields.Count);
+            lock (snapshotCacheGate)
+            {
+                if (cachedEffectiveSnapshot is not null && cachedSnapshotKey == key) return cachedEffectiveSnapshot;
+                cachedSnapshotKey = key;
+                return cachedEffectiveSnapshot = StandaloneDictionaries.BuildEffectiveSnapshot(Store, sa, config.CaptureScreenshot, config.AnkiConnectUrl, config.AnkiConnectApiKey);
+            }
+        }
+    }
+
+    private static int ComputeFieldsHash(Dictionary<string, string> fields)
+    {
+        var hash = 0;
+        foreach (var kv in fields)
+            hash ^= HashCode.Combine(StringComparer.Ordinal.GetHashCode(kv.Key), kv.Value is null ? 0 : StringComparer.Ordinal.GetHashCode(kv.Value));
+        return hash;
+    }
 
     private LocalEngine? Engine()
     {

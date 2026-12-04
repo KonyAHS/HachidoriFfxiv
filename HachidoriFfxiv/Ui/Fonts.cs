@@ -80,6 +80,6 @@ public sealed class Fonts : IDisposable
 
     public readonly struct FrameLocks(List<ILockedImFont> locks) : IDisposable
     {
-        public void Dispose() { RichText.SetFontLadders(EmptyLadders); for (var i = 0; i < locks.Count; i++) locks[i].Dispose(); locks.Clear(); }
+        public void Dispose() { RichText.SuspendFontLadders(); for (var i = 0; i < locks.Count; i++) locks[i].Dispose(); locks.Clear(); }
     }
 }

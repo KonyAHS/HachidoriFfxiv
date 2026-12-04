@@ -494,6 +494,12 @@ static unsafe void CheckPopupScopes(Action<bool, string> check)
                           && MathF.Abs(RichText.Sized(fontSize * 3f).Size - fontSize * 1.7f) < 0.001f,
                         $"text sizes snap to a rasterised font on frame {frame + 1}");
                     RichText.Draw(block, 240, (0, 10), false);
+                    var layoutBeforeSuspend = block.CachedLayout;
+                    RichText.SuspendFontLadders();
+                    RichText.SetFontLadders(new() { [(nint)font.Handle] = [new(font, 1f), new(font, 0.5f), new(font, 1.7f)] });
+                    RichText.Draw(block, 240, (0, 10), false);
+                    check(ReferenceEquals(block.CachedLayout, layoutBeforeSuspend),
+                        $"RichBlock layout cache survives per-frame font lock/suspend cycle on frame {frame + 1}");
                     RichText.SetFontLadders(new());
                 }
                 using var nested = new PopupWindowScope("regression-nested", ImGuiWindowFlags.None, false);

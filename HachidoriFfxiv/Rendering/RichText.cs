@@ -46,8 +46,35 @@ public sealed class RichBlock
     public Vector2 LastOrigin { get; internal set; }
     public int LastDrawnFrame { get; internal set; } = -1;
 
-    public string ScanText => scanText ??= string.Concat(Runs.Select(static r => r.Text));
-    public bool IsEmpty => Image is null && Runs.TrueForAll(r => r.Text.Length == 0);
+    public string ScanText => scanText ??= BuildScanText();
+    public bool IsEmpty
+    {
+        get
+        {
+            if (Image is not null) return false;
+            for (var i = 0; i < Runs.Count; i++) if (Runs[i].Text.Length > 0) return false;
+            return true;
+        }
+    }
+
+    private string BuildScanText()
+    {
+        if (Runs.Count == 0) return string.Empty;
+        if (Runs.Count == 1) return Runs[0].Text;
+        var total = 0;
+        for (var i = 0; i < Runs.Count; i++) total += Runs[i].Text.Length;
+        if (total == 0) return string.Empty;
+        return string.Create(total, Runs, static (dst, runs) =>
+        {
+            var pos = 0;
+            for (var i = 0; i < runs.Count; i++)
+            {
+                var t = runs[i].Text;
+                t.AsSpan().CopyTo(dst[pos..]);
+                pos += t.Length;
+            }
+        });
+    }
     public RichBlock Add(string text, uint color = 0, float scale = 1f, bool bold = false) => text.Length > 0 ? Add(new RichRun { Text = text, Color = color, Scale = scale, Bold = bold }) : this;
     public RichBlock Add(RichRun run) { Runs.Add(run); scanText = null; CachedLayout = null; return this; }
 
@@ -56,6 +83,7 @@ public sealed class RichBlock
         public float Width, BaseSize, Height;
         public nint Font;
         public int LadderVersion;
+        public bool HasLadders;
         public readonly List<Glyph> Glyphs = [];
         public readonly List<Line> Lines = [];
         public readonly List<Decoration> Decorations = [];
@@ -76,9 +104,10 @@ public static unsafe class RichText
     private struct Unit { public int Run, Start, End; public bool Atomic, Space, Newline; public float W; }
 
     private static readonly Dictionary<(nint Font, int Codepoint), float> Advances = new();
-    private static Dictionary<nint, CachedRung[]> ladders = new();
+    private static readonly Dictionary<nint, CachedRung[]> EmptyCachedLadders = new();
+    private static Dictionary<nint, CachedRung[]> ladders = EmptyCachedLadders, lastNonEmptyLadders = EmptyCachedLadders;
     private static int ladderVersion;
-    private static uint contrastBackground, contrastText;
+    private static uint contrastBackground, contrastText, readableCacheBg, readableCacheText;
     private static readonly Dictionary<uint, uint> Readable = new();
 
     public static uint DefaultLinkColor => 0xFFF5B06A;
@@ -89,7 +118,11 @@ public static unsafe class RichText
     {
         if (background == contrastBackground && text == contrastText) return;
         (contrastBackground, contrastText) = (background, text);
-        Readable.Clear();
+        if (background != 0 && (background != readableCacheBg || text != readableCacheText))
+        {
+            (readableCacheBg, readableCacheText) = (background, text);
+            Readable.Clear();
+        }
     }
 
     public static uint ReadableColor(uint color)
@@ -107,13 +140,46 @@ public static unsafe class RichText
     private static float ContrastRatio(uint a, uint b) { float la = Luminance(a), lb = Luminance(b); return (MathF.Max(la, lb) + 0.05f) / (MathF.Min(la, lb) + 0.05f); }
     private static uint Lerp(uint a, uint b, float t) { uint M(int s) => (uint)MathF.Round(((a >> s) & 255) * (1 - t) + ((b >> s) & 255) * t) << s; return M(0) | M(8) | M(16) | (a & 0xFF000000); }
 
+    /// <summary>Temporarily detaches per-frame font handles between frames without invalidating cached layouts or glyph advances.</summary>
+    internal static void SuspendFontLadders() => ladders = EmptyCachedLadders;
+
     public static void SetFontLadders(Dictionary<nint, SizedFontRung[]> next)
     {
-        var same = next.Count == ladders.Count && next.All(kv => ladders.TryGetValue(kv.Key, out var old) && kv.Value.Length == old.Length && !kv.Value.Where((r, i) => (nint)r.Font.Handle != (nint)old[i].Font.Handle || r.Scale != old[i].Scale).Any());
-        if (same) return;
-        ladders = next.ToDictionary(kv => kv.Key, kv => Array.ConvertAll(kv.Value, r => new CachedRung(r.Font, r.Scale, MathF.Log(r.Scale))));
+        if (next.Count == 0)
+        {
+            if (ladders.Count == 0) return;
+            ladders = EmptyCachedLadders;
+            return;
+        }
+        if (LaddersEqual(next, lastNonEmptyLadders))
+        {
+            ladders = lastNonEmptyLadders;
+            return;
+        }
+        var rebuilt = new Dictionary<nint, CachedRung[]>(next.Count);
+        foreach (var kv in next)
+        {
+            var src = kv.Value;
+            var arr = new CachedRung[src.Length];
+            for (var i = 0; i < src.Length; i++) arr[i] = new CachedRung(src[i].Font, src[i].Scale, MathF.Log(src[i].Scale));
+            rebuilt[kv.Key] = arr;
+        }
+        ladders = lastNonEmptyLadders = rebuilt;
         ladderVersion++;
         Advances.Clear();
+    }
+
+    private static bool LaddersEqual(Dictionary<nint, SizedFontRung[]> next, Dictionary<nint, CachedRung[]> existing)
+    {
+        if (next.Count != existing.Count) return false;
+        foreach (var kv in next)
+        {
+            if (!existing.TryGetValue(kv.Key, out var old) || kv.Value.Length != old.Length) return false;
+            var cur = kv.Value;
+            for (var i = 0; i < cur.Length; i++)
+                if ((nint)cur[i].Font.Handle != (nint)old[i].Font.Handle || cur[i].Scale != old[i].Scale) return false;
+        }
+        return true;
     }
 
     public static (ImFontPtr Font, float Size) Sized(float size)
@@ -131,8 +197,9 @@ public static unsafe class RichText
         var (font, baseSize) = (ImGui.GetFont(), ImGui.GetFontSize());
         width = MathF.Max(width, baseSize * 2);
         var fontId = (nint)font.Handle;
+        var hasLadders = ladders.Count > 0;
         var layout = block.CachedLayout;
-        if (layout is null || layout.Font != fontId || MathF.Abs(layout.Width - width) > 0.5f || MathF.Abs(layout.BaseSize - baseSize) > 0.01f || layout.LadderVersion != ladderVersion)
+        if (layout is null || layout.Font != fontId || MathF.Abs(layout.Width - width) > 0.5f || MathF.Abs(layout.BaseSize - baseSize) > 0.01f || layout.LadderVersion != ladderVersion || layout.HasLadders != hasLadders)
             layout = block.CachedLayout = BuildLayout(block, fontId, baseSize, width);
 
         var (origin, drawList, textColor) = (ImGui.GetCursorScreenPos() + new Vector2(0, block.MarginTopEm * baseSize), ImGui.GetWindowDrawList(), ImGui.GetColorU32(ImGuiCol.Text));
@@ -221,7 +288,7 @@ public static unsafe class RichText
 
     private static RichBlock.Layout BuildLayout(RichBlock block, nint fontId, float baseSize, float width)
     {
-        var layout = new RichBlock.Layout { Width = width, BaseSize = baseSize, Font = fontId, LadderVersion = ladderVersion };
+        var layout = new RichBlock.Layout { Width = width, BaseSize = baseSize, Font = fontId, LadderVersion = ladderVersion, HasLadders = ladders.Count > 0 };
         var (units, runOffsets, runFonts, offset) = (new List<Unit>(), new int[block.Runs.Count], new RunFont[block.Runs.Count], 0);
 
         for (var r = 0; r < block.Runs.Count; r++)
