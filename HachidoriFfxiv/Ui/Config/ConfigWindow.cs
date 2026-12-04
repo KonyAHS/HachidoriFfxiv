@@ -80,7 +80,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private bool firstDraw = true;
     private KeybindRecordTarget recordingKeyTarget;
 
-    private const string SetupTab = "Setup", KeybindsTabName = "Keybinds", ReaderTab = "Reader";
+    private const string SetupTab = "Setup", PopupTab = "Popup", MiningTab = "Mining", ReaderTab = "Reader", PerformanceTab = "Performance", WebSocketsTab = "WebSockets", KeybindsTabName = "Keybinds";
 
     public ConfigWindow(
         Configuration config, HachidoriService service, OfflineMode? offline, Fonts fonts, NativeTextHover nativeHover,
@@ -116,7 +116,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         keyRecorderDrawnThisFrame = false;
         keybindsTabDrawnThisFrame = false;
         var scale = ImGuiHelpers.GlobalScale;
-        if (firstDraw) { firstDraw = false; pendingSelectTab = !config.QuickGuideDismissed && !service.Link.Connected && !service.UsingOffline ? SetupTab : "Popup"; }
+        if (firstDraw) { firstDraw = false; pendingSelectTab = !config.QuickGuideDismissed && !service.Link.Connected && !service.UsingOffline ? SetupTab : PopupTab; }
 
         DrawHeaderBar(scale);
         DrawSearchAndToolbar(scale);
@@ -129,14 +129,12 @@ public sealed partial class ConfigWindow : Window, IDisposable
             if (tabs.Success)
             {
                 DrawTab(SetupTab, null, DrawSetupTab, scale);
-                DrawTab("Popup", () => { config.ResetPopupDefaults(); config.ResetThemeDefaults(); Changed(true); }, DrawPopupTab, scale);
-                DrawTab("Mining", () => { config.ResetMiningDefaults(); media.RefreshFfmpegPath(); ApplyPerformanceChange(); }, DrawMiningTab, scale);
-                DrawTab("GSM", () => { config.ResetPublishDefaults(); Changed(true); }, DrawGsmTab, scale);
-                DrawTab("Performance", () => { config.ResetPerformanceDefaults(); ApplyPerformanceChange(); }, DrawPerformanceTab, scale);
-                DrawTab(KeybindsTabName, () => { config.ResetKeybindsDefaults(); Changed(true); }, () => { keybindsTabDrawnThisFrame = true; keybindsTab.Draw(scale); }, scale);
-                DrawTab("Controller", () => { config.ResetControllerDefaults(); config.Save(); }, DrawControllerTab, scale);
+                DrawTab(PopupTab, () => { config.ResetPopupDefaults(); config.ResetThemeDefaults(); Changed(true); }, DrawPopupTab, scale);
+                DrawTab(MiningTab, () => { config.ResetMiningDefaults(); media.RefreshFfmpegPath(); ApplyPerformanceChange(); }, DrawMiningTab, scale);
                 DrawTab(ReaderTab, () => { config.ResetReaderDefaults(); config.ResetCaptureDefaults(); Changed(true); }, DrawReaderTab, scale);
-                DrawTab("Connection", () => { config.ResetConnectionDefaults(); service.Link.Reconnect(); Changed(true); }, DrawConnectionTab, scale);
+                DrawTab(PerformanceTab, () => { config.ResetPerformanceDefaults(); ApplyPerformanceChange(); }, DrawPerformanceTab, scale);
+                DrawTab(WebSocketsTab, () => { config.ResetPublishDefaults(); Changed(true); }, DrawWebSocketsTab, scale);
+                DrawTab(KeybindsTabName, () => { config.ResetControllerDefaults(); config.ResetKeybindsDefaults(); Changed(true); }, () => { keybindsTabDrawnThisFrame = true; keybindsTab.Draw(scale, Advanced); }, scale);
                 pendingSelectTab = null;
             }
         }
@@ -155,9 +153,9 @@ public sealed partial class ConfigWindow : Window, IDisposable
     {
         var (link, pos, avail) = (service.Link, ImGui.GetCursorScreenPos(), ImGui.GetContentRegionAvail().X);
         var (pillCol, pillText, statusText) = !service.UsingOffline && link.Connected
-            ? (ConfigStyle.Primary, "CONNECTED", $"Hachidori v{link.HostVersion} · {link.DictionaryCount} dicts")
+            ? (ConfigStyle.Good, "CONNECTED", $"Hachidori v{link.HostVersion} · {link.DictionaryCount} dicts")
             : service.UsingOffline && offline is { } off
-                ? (ConfigStyle.Secondary, "BUILT-IN", $"{off.Store.Manifest.Dictionaries.Count} local dict{(off.Store.Manifest.Dictionaries.Count == 1 ? "" : "s")} ready")
+                ? (ConfigStyle.Primary, "BUILT-IN", $"{off.Store.Manifest.Dictionaries.Count} local dict{(off.Store.Manifest.Dictionaries.Count == 1 ? "" : "s")} ready")
                 : (ConfigStyle.Emphasis, "SETUP", "Choose a dictionary source in Setup");
 
         var btnGap = 4f * scale;
@@ -256,14 +254,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private static bool Section(string id, string title, bool defaultOpen = true, Vector4? accent = null)
     {
-        using var textCol = accent is { } a ? ImRaii.PushColor(ImGuiCol.Text, a) : null;
+        using var textCol = ImRaii.PushColor(ImGuiCol.Text, accent ?? ConfigStyle.Primary);
         ImGui.Spacing();
         var open = ImGui.CollapsingHeader($"{title}###sec-{id}", defaultOpen ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None);
         if (open) ImGui.Spacing();
         return open;
     }
 
-    private static void AdvancedDivider() => ConfigStyle.SubHeading("Advanced", ConfigStyle.Emphasis);
+    private static void AdvancedDivider() => ConfigStyle.SubHeading("Advanced", ConfigStyle.Muted);
 
     private void Combo(string label, int index, string[] items, Action<int> onPick, float width = 240f, float minW = 110f, string? help = null)
     {

@@ -122,13 +122,21 @@ internal struct ExpiringNotice
 internal static class ConfigStyle
 {
     public static readonly Vector4 Primary = new(0.47f, 0.66f, 0.92f, 1f);
-    public static readonly Vector4 Secondary = new(0.70f, 0.62f, 0.94f, 1f);
+    public static readonly Vector4 HeaderHover = new(0.62f, 0.78f, 1.00f, 1f);
+    public static readonly Vector4 Secondary = new(0.75f, 0.66f, 0.96f, 1f);
     public static readonly Vector4 Emphasis = new(0.93f, 0.74f, 0.38f, 1f);
     public static readonly Vector4 Good = new(0.45f, 0.78f, 0.55f, 1f);
     public static readonly Vector4 Bad = new(0.92f, 0.50f, 0.50f, 1f);
     public static readonly Vector4 Muted = new(0.68f, 0.70f, 0.76f, 1f);
 
     private static readonly Dictionary<string, bool> CardOpenState = new(StringComparer.Ordinal);
+
+    /// <summary>Highlights a primary/key setting control inside a card with the unified key-setting color.</summary>
+    public static void KeySetting(Action draw)
+    {
+        using var col = ImRaii.PushColor(ImGuiCol.Text, Secondary);
+        draw();
+    }
 
     public static void StatusPill(string text, Vector4 accent) =>
         ImGui.Dummy(DrawPill(ImGui.GetWindowDrawList(), ImGui.GetCursorScreenPos(), text, accent, ImGuiHelpers.GlobalScale));
@@ -166,7 +174,7 @@ internal static class ConfigStyle
 
         float lineH = ImGui.GetTextLineHeight(), r = MathF.Max(4f * scale, lineH * 0.22f);
         var c = startPos + new Vector2(10f * scale + r, headerH * 0.5f);
-        var chevCol = ImGui.ColorConvertFloat4ToU32(hovered ? Emphasis : headerAccent);
+        var chevCol = ImGui.ColorConvertFloat4ToU32(hovered ? HeaderHover : headerAccent);
         if (isOpen) draw.AddTriangleFilled(c + new Vector2(-r, -r * 0.6f), c + new Vector2(r, -r * 0.6f), c + new Vector2(0, r * 0.85f), chevCol);
         else draw.AddTriangleFilled(c + new Vector2(-r * 0.6f, -r), c + new Vector2(r * 0.85f, 0), c + new Vector2(-r * 0.6f, r), chevCol);
 
@@ -179,7 +187,7 @@ internal static class ConfigStyle
         }
 
         var titleX = 18f * scale + r * 2f;
-        draw.AddText(startPos + new Vector2(titleX, (headerH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(hovered ? Emphasis : headerAccent),
+        draw.AddText(startPos + new Vector2(titleX, (headerH - lineH) * 0.5f), ImGui.ColorConvertFloat4ToU32(hovered ? HeaderHover : headerAccent),
             UiLayout.TruncateToWidth(title, MathF.Max(40f * scale, availW - titleX - badgeReserve)));
 
         if (isOpen)
@@ -265,11 +273,11 @@ internal static class ConfigStyle
         var clicked = ImGui.InvisibleButton(id, new Vector2(width, height));
         var hovered = ImGui.IsItemHovered();
         var (draw, max) = (ImGui.GetWindowDrawList(), pos + new Vector2(width, height));
-        draw.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(selected ? Emphasis with { W = 0.16f } : hovered ? Primary with { W = 0.14f } : new Vector4(0.08f, 0.09f, 0.12f, 0.45f)), 5f * scale);
-        draw.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(selected ? Emphasis with { W = 0.80f } : hovered ? Primary with { W = 0.60f } : new Vector4(0.35f, 0.37f, 0.44f, 0.45f)), 5f * scale, ImDrawFlags.None, selected ? 1.6f : 1f);
+        draw.AddRectFilled(pos, max, ImGui.ColorConvertFloat4ToU32(selected ? Secondary with { W = 0.18f } : hovered ? Secondary with { W = 0.10f } : new Vector4(0.11f, 0.115f, 0.13f, 0.55f)), 5f * scale);
+        draw.AddRect(pos, max, ImGui.ColorConvertFloat4ToU32(selected ? Secondary with { W = 0.85f } : hovered ? Secondary with { W = 0.50f } : new Vector4(0.34f, 0.35f, 0.39f, 0.45f)), 5f * scale, ImDrawFlags.None, selected ? 1.6f : 1f);
         var (font, fontSize) = (ImGui.GetFont(), ImGui.GetFontSize());
         draw.PushClipRect(pos + new Vector2(2f), max - new Vector2(2f), true);
-        draw.AddText(font, fontSize, pos + new Vector2(padX, padY), ImGui.ColorConvertFloat4ToU32(selected ? Emphasis : hovered ? Primary : new Vector4(0.95f, 0.96f, 0.98f, 1f)), title, innerW);
+        draw.AddText(font, fontSize, pos + new Vector2(padX, padY), ImGui.ColorConvertFloat4ToU32(selected ? Secondary : new Vector4(0.95f, 0.96f, 0.98f, 1f)), title, innerW);
         draw.AddText(font, fontSize, pos + new Vector2(padX, padY + titleH + 5f * scale), ImGui.ColorConvertFloat4ToU32(Muted), subtitle, innerW);
         draw.PopClipRect();
         return clicked;
@@ -293,7 +301,7 @@ internal static class ConfigStyle
 
     public static bool AccentButton(string label, Vector4? accent = null, Vector2 size = default)
     {
-        var c = accent ?? Primary;
+        var c = accent ?? Secondary;
         using var c1 = ImRaii.PushColor(ImGuiCol.Button, c with { W = 0.24f });
         using var c2 = ImRaii.PushColor(ImGuiCol.ButtonHovered, c with { W = 0.38f });
         using var c3 = ImRaii.PushColor(ImGuiCol.ButtonActive, c with { W = 0.50f });

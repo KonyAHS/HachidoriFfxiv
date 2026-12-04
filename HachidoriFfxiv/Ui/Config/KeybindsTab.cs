@@ -84,7 +84,10 @@ public sealed class KeybindsTab
         captureAccumulated = GamepadButtons.None;
     }
 
-    public void Draw(float scale)
+    private static readonly string[] HintsPositionChoices = ["Auto (avoid dialogue & popups)", "Top center", "Bottom center", "Top right", "Bottom right", "Top left", "Bottom left"];
+    private static readonly Configuration Defaults = new();
+
+    public void Draw(float scale, bool advanced = false)
     {
         if (ImGui.IsKeyPressed(ImGuiKey.Escape) && (capturingGamepad || selectedActionId is not null))
         {
@@ -120,10 +123,10 @@ public sealed class KeybindsTab
 
         DrawControllerDiagram(defs, scale);
         DrawSelectedActionPicker(defs, scale);
-        DrawModeFooterOptions(scale);
+        DrawModeFooterOptions(scale, advanced);
     }
 
-    // ------------------------------------------------------------------ Top Mode Switcher (Pandora segmented pill bar)
+    // ------------------------------------------------------------------ Top Mode Switcher (segmented pill bar)
 
     private void DrawTopModeBar(float scale)
     {
@@ -135,7 +138,7 @@ public sealed class KeybindsTab
         var singleRow = !showStyleToggle || modeW + styleW + 14f * scale <= avail;
 
         var modeIdx = (int)viewMode;
-        if (DrawSegmentedControl("##kb-mode-seg", modeLabels, ref modeIdx, scale, ConfigStyle.Primary))
+        if (DrawSegmentedControl("##kb-mode-seg", modeLabels, ref modeIdx, scale, ConfigStyle.Secondary))
         {
             viewMode = (KeybindsViewMode)modeIdx;
             CancelTransientState();
@@ -175,19 +178,17 @@ public sealed class KeybindsTab
         var canvasMin = ImGui.GetCursorScreenPos();
         var canvasMax = canvasMin + layout.CanvasSize;
         var draw = ImGui.GetWindowDrawList();
-        var rounding = 8f * scale;
+        var rounding = 5f * scale;
 
-        // Recessed Pandora-style dark canvas with subtle shadow, border & top highlight.
-        draw.AddRectFilled(canvasMin + new Vector2(0, 2f * scale), canvasMax + new Vector2(0, 3f * scale), 0x45000000u, rounding);
-        draw.AddRectFilled(canvasMin, canvasMax, 0xF0151822u, rounding);
-        draw.AddLine(new Vector2(canvasMin.X + rounding, canvasMin.Y + 0.5f), new Vector2(canvasMax.X - rounding, canvasMin.Y + 0.5f), 0x18FFFFFFu, 1f);
-        draw.AddRect(canvasMin, canvasMax, 0xFF2D3344u, rounding, ImDrawFlags.None, 1f);
+        // Regular grey card canvas matching ConfigStyle.Card (ImGuiCol.FrameBg + Separator).
+        draw.AddRectFilled(canvasMin, canvasMax, ImGui.GetColorU32(ImGuiCol.FrameBg), rounding);
+        draw.AddRect(canvasMin, canvasMax, ImGui.GetColorU32(ImGuiCol.Separator), rounding, ImDrawFlags.None, 1f);
 
         // Subtle mode header caption inside canvas top-left.
         var modeCaption = viewMode == KeybindsViewMode.ControllerMode
             ? (config.ControllerEnabled ? "CONTROLLER READING MODE · CLICK ANY ACTION TO REBIND" : "CONTROLLER READING MODE (DISABLED)")
             : "NORMAL GAMEPLAY & CUTSCENE TRIGGERS · CLICK ANY ACTION TO REBIND";
-        draw.AddText(canvasMin + new Vector2(12f * scale, 6f * scale), 0x809AA4B8u, modeCaption);
+        draw.AddText(canvasMin + new Vector2(12f * scale, 6f * scale), ImGui.ColorConvertFloat4ToU32(ConfigStyle.Muted with { W = 0.85f }), modeCaption);
 
         // 1. Render controller SVG silhouette centered in the canvas.
         var svgOrigin = canvasMin + layout.SvgOrigin;
@@ -213,7 +214,7 @@ public sealed class KeybindsTab
                 if ((pass == 1) != emphasized) continue;
 
                 var t = Ease(HashId("wire", c.Action.Id), emphasized ? 1f : 0f);
-                var baseCol = c.Action.HasConflict ? 0xFF56B8F2u : c.Action.AccentAbgr;
+                var baseCol = c.Action.HasConflict ? ImGui.ColorConvertFloat4ToU32(ConfigStyle.Emphasis) : c.Action.AccentAbgr;
                 var wireAlpha = c.Action.Remappable ? (0.58f + 0.42f * t) : (0.36f + 0.44f * t);
                 var wireCol = WithAlpha(baseCol, wireAlpha);
                 var thickness = (1.6f + 1.3f * MathF.Max(t, flash)) * scale;
@@ -225,7 +226,7 @@ public sealed class KeybindsTab
                     {
                         var p0 = canvasMin + wire[i];
                         var p1 = canvasMin + wire[i + 1];
-                        draw.AddLine(p0, p1, 0xB80E1018u, thickness + 2.2f * scale);
+                        draw.AddLine(p0, p1, 0x900E0E10u, thickness + 2.2f * scale);
                     }
                     for (var i = 0; i < wire.Count - 1; i++)
                     {
@@ -316,22 +317,26 @@ public sealed class KeybindsTab
             var hoverT = Ease(HashId("card", a.Id), (hovered || isSelected || isBtnHovered) ? 1f : 0f);
             var flash = FlashIntensity(a.Id);
 
-            var cardRound = 6f * scale;
-            var accent = a.HasConflict ? 0xFF56B8F2u : a.AccentAbgr;
-            var bgCol = a.Remappable
-                ? LerpColor(0xE81C212Eu, isSelected ? 0xF5263044u : 0xF2232939u, hoverT)
-                : LerpColor(0xC8181C26u, 0xDC1F2432u, hoverT);
+            var cardRound = 5f * scale;
+            var conflictCol = ImGui.ColorConvertFloat4ToU32(ConfigStyle.Emphasis);
+            var accent = a.HasConflict ? conflictCol : a.AccentAbgr;
+            var remappableIdle = ImGui.ColorConvertFloat4ToU32(new Vector4(0.14f, 0.14f, 0.15f, 0.92f));
+            var remappableHover = ImGui.ColorConvertFloat4ToU32(isSelected ? new Vector4(0.21f, 0.21f, 0.25f, 0.98f) : new Vector4(0.19f, 0.195f, 0.21f, 0.96f));
+            var fixedIdle = ImGui.ColorConvertFloat4ToU32(new Vector4(0.12f, 0.12f, 0.13f, 0.80f));
+            var fixedHover = ImGui.ColorConvertFloat4ToU32(new Vector4(0.16f, 0.165f, 0.18f, 0.88f));
+            var neutralBorder = ImGui.ColorConvertFloat4ToU32(new Vector4(0.32f, 0.32f, 0.35f, a.Remappable ? 0.85f : 0.60f));
+            var bgCol = a.Remappable ? LerpColor(remappableIdle, remappableHover, hoverT) : LerpColor(fixedIdle, fixedHover, hoverT);
             var borderCol = isSelected
                 ? WithAlpha(accent, 0.95f)
                 : a.HasConflict
-                    ? WithAlpha(0xFF56B8F2u, 0.72f + 0.25f * hoverT)
-                    : LerpColor(a.Remappable ? 0xFF2F374Au : 0xFF262C3Au, WithAlpha(accent, 0.85f), hoverT);
+                    ? WithAlpha(conflictCol, 0.72f + 0.25f * hoverT)
+                    : LerpColor(neutralBorder, WithAlpha(accent, 0.85f), hoverT);
 
             draw.AddRectFilled(min, max, bgCol, cardRound);
             if (flash > 0.01f)
                 draw.AddRectFilled(min, max, WithAlpha(0xFF6CD98Fu, 0.22f * flash), cardRound);
 
-            // Subtle accent bar on the wire-connected side (Rubi/Pandora polish).
+            // Subtle accent bar on the wire-connected side.
             var barThick = (2.5f + 1.0f * hoverT) * scale;
             if (c.Side == CalloutSide.Left)
                 draw.AddRectFilled(new Vector2(max.X - barThick, min.Y + 4f * scale), new Vector2(max.X, max.Y - 4f * scale), WithAlpha(accent, a.Remappable ? 0.88f : 0.45f), 2f * scale);
@@ -352,16 +357,18 @@ public sealed class KeybindsTab
             var badgePos = new Vector2(min.X + padX, min.Y + padY);
             draw.AddRectFilled(badgePos, badgePos + badgeSize, WithAlpha(accent, a.Remappable ? 0.22f : 0.13f), 4f * scale);
             draw.AddRect(badgePos, badgePos + badgeSize, WithAlpha(accent, a.Remappable ? 0.65f : 0.35f), 4f * scale);
-            draw.AddText(badgePos + new Vector2(5f * scale, 1f * scale), a.Remappable ? 0xFFF2F5FAu : 0xFFB8C0D0u, badgeText);
+            var textMain = ImGui.GetColorU32(ImGuiCol.Text);
+            var textMuted = ImGui.ColorConvertFloat4ToU32(ConfigStyle.Muted);
+            draw.AddText(badgePos + new Vector2(5f * scale, 1f * scale), a.Remappable ? textMain : textMuted, badgeText);
 
             var titleX = badgePos.X + badgeSize.X + 6f * scale;
             var titleAvail = MathF.Max(20f * scale, max.X - padX - titleX);
             var titleText = UiLayout.TruncateToWidth(a.Label, titleAvail);
-            draw.AddText(new Vector2(titleX, badgePos.Y + 1f * scale), a.Remappable ? 0xFFF2F5FAu : 0xFFC2C9D6u, titleText);
+            draw.AddText(new Vector2(titleX, badgePos.Y + 1f * scale), a.Remappable ? textMain : textMuted, titleText);
 
             var subY = badgePos.Y + badgeSize.Y + 2f * scale;
             var subText = a.HasConflict ? $"! {a.SharedNote}" : a.SharedNote ?? a.Detail;
-            var subCol = a.HasConflict ? 0xFF60C8F8u : a.SharedNote is not null ? 0xFFE6C88Au : 0xFF8C96AAu;
+            var subCol = a.HasConflict ? conflictCol : a.SharedNote is not null ? ImGui.ColorConvertFloat4ToU32(ConfigStyle.Primary) : textMuted;
             draw.AddText(new Vector2(min.X + padX, subY), subCol, UiLayout.TruncateToWidth(subText, MathF.Max(20f * scale, size.X - padX * 2f)));
 
             if (hovered)
@@ -401,7 +408,7 @@ public sealed class KeybindsTab
                 var chipLabel = $"+ {u.Label}##unbound-{u.Id}";
                 UiLayout.FlowSameLine(UiLayout.ButtonWidth(chipLabel, 6f * scale), 6f * scale);
                 var isSel = selectedActionId == u.Id;
-                using var col = isSel ? ImRaii.PushColor(ImGuiCol.Button, ConfigStyle.Primary with { W = 0.45f }) : null;
+                using var col = isSel ? ImRaii.PushColor(ImGuiCol.Button, ConfigStyle.Secondary with { W = 0.45f }) : null;
                 if (ImGui.Button(chipLabel)) { selectedActionId = isSel ? null : u.Id; capturingGamepad = false; }
                 UiLayout.Tooltip($"{u.Detail}\nClick to assign a controller button.");
             }
@@ -428,7 +435,7 @@ public sealed class KeybindsTab
 
             // Live gamepad press capture button + Unbind + Done.
             var listenLabel = capturingGamepad ? "Press button on controller… (Esc cancels)" : "Listen for controller press…";
-            using (capturingGamepad ? ImRaii.PushColor(ImGuiCol.Button, new Vector4(0.68f, 0.45f, 0.14f, 0.95f)) : null)
+            using (capturingGamepad ? ImRaii.PushColor(ImGuiCol.Button, ConfigStyle.Secondary with { W = 0.50f }) : null)
             {
                 if (ImGui.Button($"{listenLabel}##listen-pad"))
                 {
@@ -479,7 +486,7 @@ public sealed class KeybindsTab
                 var swapW = owner is not null && !isCur && !isIntentionalShare ? UiLayout.SmallButtonWidth("Swap") + 4f * scale : 0f;
                 var btnW = MathF.Max(52f * scale, cellAvail - swapW);
 
-                using (isCur ? ImRaii.PushColor(ImGuiCol.Button, ConfigStyle.Primary with { W = 0.42f }) : null)
+                using (isCur ? ImRaii.PushColor(ImGuiCol.Button, ConfigStyle.Secondary with { W = 0.42f }) : null)
                 using (owner is not null && !isCur && !isIntentionalShare ? ImRaii.PushColor(ImGuiCol.Border, ConfigStyle.Emphasis with { W = 0.7f }) : null)
                 {
                     var text = string.IsNullOrEmpty(sub) ? label : $"{label}  ·  {sub}";
@@ -503,7 +510,7 @@ public sealed class KeybindsTab
                     UiLayout.Tooltip($"Swap {def.Label} and {owner.Label} ({FormatShortCombo(current, ps)} ↔ {label}).");
                 }
             }
-        }, ConfigStyle.Primary, currentLabel, current == GamepadButtons.None ? ConfigStyle.Muted : ConfigStyle.Primary);
+        }, ConfigStyle.Primary, currentLabel, current == GamepadButtons.None ? ConfigStyle.Muted : ConfigStyle.Secondary);
     }
 
     private void DrawContextBindPopup(string popupId, BindingActionDef def, List<BindingActionDef> defs, bool ps)
@@ -551,26 +558,93 @@ public sealed class KeybindsTab
 
     // ------------------------------------------------------------------ Context Footer Settings
 
-    private void DrawModeFooterOptions(float scale)
+    private void DrawModeFooterOptions(float scale, bool advanced)
     {
         if (viewMode == KeybindsViewMode.ControllerMode)
         {
-            ConfigStyle.Card("kb-ctrl-quick", "Controller Mode Options", () =>
+            ConfigStyle.Card("kb-ctrl-quick", "Controller Reading Mode & Display", () =>
             {
-                var en = config.ControllerEnabled;
-                if (ImGui.Checkbox("Enable controller reading mode", ref en)) { config.ControllerEnabled = en; config.Save(); }
-                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Auto-scan under cursor"), 16f * scale);
-                var auto = config.ControllerAutoScan;
-                if (ImGui.Checkbox("Auto-scan under cursor", ref auto)) { config.ControllerAutoScan = auto; onChanged(true); }
-                UiLayout.Tooltip("When off, press the Look up word button to open the popup for the selected word.");
-
-                if (!PlatformInfo.Current.IsSteamDeck)
+                ConfigStyle.KeySetting(() =>
                 {
-                    UiLayout.FlowSameLine(UiLayout.CheckboxWidth("DualSense/DS4 touchpad"), 16f * scale);
-                    var tp = config.ControllerUseTouchpad;
-                    if (ImGui.Checkbox("DualSense/DS4 touchpad", ref tp)) { config.ControllerUseTouchpad = tp; onChanged(true); }
+                    var en = config.ControllerEnabled;
+                    if (ImGui.Checkbox("Enable controller reading mode", ref en)) { config.ControllerEnabled = en; config.Save(); }
+                });
+                UiLayout.FlowSameLine(ImGui.CalcTextSize("Macro:").X + ImGui.CalcTextSize("/hachidori pad").X + UiLayout.SmallButtonWidth("Copy") + 10 * scale, 14 * scale);
+                ImGui.TextColored(ConfigStyle.Muted, "Macro:"); ImGui.SameLine(0, 4 * scale);
+                ImGui.TextColored(ConfigStyle.Secondary, "/hachidori pad"); ImGui.SameLine(0, 6 * scale);
+                if (ImGui.SmallButton("Copy##kb-pad-macro")) { ImGui.SetClipboardText("/hachidori pad"); SetStatus("Copied /hachidori pad."); }
+
+                if (!config.ControllerEnabled) return;
+                ImGui.Spacing();
+
+                ConfigStyle.Grid("##kb-ctrl-flags", 210f,
+                    () =>
+                    {
+                        var auto = config.ControllerAutoScan;
+                        if (ImGui.Checkbox("Auto-scan under cursor", ref auto)) { config.ControllerAutoScan = auto; onChanged(true); }
+                        UiLayout.Tooltip("When off, press the Look up word button to open the popup for the selected word.");
+                        var hints = config.ControllerShowHints;
+                        if (ImGui.Checkbox("Show button hints", ref hints)) { config.ControllerShowHints = hints; onChanged(true); }
+                    },
+                    () =>
+                    {
+                        var psLbl = config.ControllerPlayStationLabels;
+                        if (ImGui.Checkbox("PlayStation labels", ref psLbl)) { config.ControllerPlayStationLabels = psLbl; onChanged(true); }
+                        if (PlatformInfo.Current.IsSteamDeck)
+                        {
+                            using (ImRaii.Disabled()) { var off = false; ImGui.Checkbox("DualSense/DS4 touchpad", ref off); }
+                            UiLayout.Tooltip("Steam Deck trackpads already move the reading cursor automatically via Steam Input mouse.");
+                        }
+                        else
+                        {
+                            var tp = config.ControllerUseTouchpad;
+                            if (ImGui.Checkbox("DualSense/DS4 touchpad", ref tp)) { config.ControllerUseTouchpad = tp; onChanged(true); }
+                        }
+                    });
+
+                if (config.ControllerShowHints)
+                {
+                    ImGui.Spacing();
+                    var posIdx = Math.Clamp((int)config.ControllerHintsPosition, 0, HintsPositionChoices.Length - 1);
+                    ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Hints position", 250f, 120f));
+                    if (ImGui.Combo("Hints position", ref posIdx, HintsPositionChoices, HintsPositionChoices.Length)) { config.ControllerHintsPosition = (ControllerHintsPosition)posIdx; config.Save(); }
+                    var compact = config.ControllerCompactHints;
+                    if (ImGui.Checkbox("Compact button hints", ref compact)) { config.ControllerCompactHints = compact; onChanged(true); }
+                    UiLayout.Tooltip("Shows only the core actions (move, mine/look up, audio, entry, backlog, exit) so the hints card stays minimal.");
                 }
-            }, ConfigStyle.Secondary, defaultOpen: true);
+                if (!config.ControllerAutoScan && config.ControllerScanButton == GamepadButtons.None)
+                    ImGui.TextColored(ConfigStyle.Emphasis, "Assign a Look up word button above so you can open popups.");
+
+                if (!advanced) return;
+                ConfigStyle.SubHeading("Advanced", ConfigStyle.Muted);
+                ConfigStyle.Grid("##kb-ctrl-adv-flags", 210f,
+                    () =>
+                    {
+                        var word = config.ControllerStartInWordMode;
+                        if (ImGui.Checkbox("Start in word mode", ref word)) { config.ControllerStartInWordMode = word; onChanged(true); }
+                        var autoBack = config.ControllerAutoOpenBacklog;
+                        if (ImGui.Checkbox("Auto-open backlog in cutscenes", ref autoBack)) { config.ControllerAutoOpenBacklog = autoBack; onChanged(true); }
+                        UiLayout.Tooltip("When opening controller mode during a cutscene with no dialogue box on screen, automatically open the backlog at the previous line. Never triggers in freeroam.");
+                        var chatBack = config.ControllerBacklogIncludeChat;
+                        if (ImGui.Checkbox("Include chat in backlog", ref chatBack)) { config.ControllerBacklogIncludeChat = chatBack; onChanged(true); }
+                    },
+                    () =>
+                    {
+                        var pin = config.ControllerPinOnAdvance;
+                        if (ImGui.Checkbox("Pin line on auto-advance", ref pin)) { config.ControllerPinOnAdvance = pin; onChanged(true); }
+                        var exitClose = config.ControllerExitWhenDialogueCloses;
+                        if (ImGui.Checkbox("Exit when dialogue closes", ref exitClose)) { config.ControllerExitWhenDialogueCloses = exitClose; onChanged(true); }
+                        var hideTint = config.ControllerHideScreenTint;
+                        if (ImGui.Checkbox("Hide screen tint while active", ref hideTint)) { config.ControllerHideScreenTint = hideTint; onChanged(true); }
+                        UiLayout.Tooltip("Removes Dalamud's slight dark screen tint while controller reading mode is active.");
+                    });
+                ImGui.Spacing();
+                var speed = config.ControllerCursorSpeed;
+                ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Left stick cursor speed", 240f, 120f));
+                if (ImGui.SliderFloat("Left stick cursor speed", ref speed, 300f, 2000f, "%.0f px/s")) config.ControllerCursorSpeed = Math.Clamp(speed, 300f, 2000f);
+                if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { config.ControllerCursorSpeed = Defaults.ControllerCursorSpeed; config.Save(); }
+                if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
+            }, ConfigStyle.Primary, config.ControllerEnabled ? "ON" : "OFF", config.ControllerEnabled ? ConfigStyle.Good : ConfigStyle.Muted, defaultOpen: true);
             return;
         }
 
@@ -630,7 +704,7 @@ public sealed class KeybindsTab
                 if (ImGui.SliderFloat("Hold duration", ref holdSec, 0.2f, 1.5f, "%.1f s")) config.ControllerHoldSeconds = Math.Clamp(holdSec, 0.2f, 1.5f);
                 if (ImGui.IsItemDeactivatedAfterEdit()) config.Save();
             }
-        }, ConfigStyle.Secondary, defaultOpen: true);
+        }, ConfigStyle.Primary, defaultOpen: true);
     }
 
     // ------------------------------------------------------------------ Action Definitions & Conflict Mapping
@@ -875,13 +949,13 @@ public sealed class KeybindsTab
 
         if (style == ControllerStyle.PlayStation)
         {
-            // Shoulders & sticks
-            CenteredText(122f, 33f, "L2", 0xFFB8C4DCu, smallFont);
-            CenteredText(318f, 33f, "R2", 0xFFB8C4DCu, smallFont);
-            CenteredText(120f, 64f, "L1", 0xFFD0D9ECu, smallFont);
-            CenteredText(320f, 64f, "R1", 0xFFD0D9ECu, smallFont);
-            CenteredText(166f, 198f, "L3", 0xFFA2AEC6u, smallFont * 0.92f);
-            CenteredText(274f, 198f, "R3", 0xFFA2AEC6u, smallFont * 0.92f);
+            // Shoulders & sticks (ABGR neutral cool-grey)
+            CenteredText(122f, 33f, "L2", 0xFFDCC4B8u, smallFont);
+            CenteredText(318f, 33f, "R2", 0xFFDCC4B8u, smallFont);
+            CenteredText(120f, 64f, "L1", 0xFFECD9D0u, smallFont);
+            CenteredText(320f, 64f, "R1", 0xFFECD9D0u, smallFont);
+            CenteredText(166f, 198f, "L3", 0xFFC6AEA2u, smallFont * 0.92f);
+            CenteredText(274f, 198f, "R3", 0xFFC6AEA2u, smallFont * 0.92f);
 
             // PlayStation geometric symbols (Triangle, Circle, Cross, Square) drawn cleanly with vector strokes!
             var r = 5.4f * k;
@@ -903,12 +977,12 @@ public sealed class KeybindsTab
         }
         else
         {
-            CenteredText(122f, 33f, "LT", 0xFFB8C4DCu, smallFont);
-            CenteredText(318f, 33f, "RT", 0xFFB8C4DCu, smallFont);
-            CenteredText(120f, 64f, "LB", 0xFFD0D9ECu, smallFont);
-            CenteredText(320f, 64f, "RB", 0xFFD0D9ECu, smallFont);
-            CenteredText(124f, 138f, "LS", 0xFFA2AEC6u, smallFont * 0.92f);
-            CenteredText(274f, 196f, "RS", 0xFFA2AEC6u, smallFont * 0.92f);
+            CenteredText(122f, 33f, "LT", 0xFFDCC4B8u, smallFont);
+            CenteredText(318f, 33f, "RT", 0xFFDCC4B8u, smallFont);
+            CenteredText(120f, 64f, "LB", 0xFFECD9D0u, smallFont);
+            CenteredText(320f, 64f, "RB", 0xFFECD9D0u, smallFont);
+            CenteredText(124f, 138f, "LS", 0xFFC6AEA2u, smallFont * 0.92f);
+            CenteredText(274f, 196f, "RS", 0xFFC6AEA2u, smallFont * 0.92f);
 
             var faceFont = MathF.Max(10f * scale, 12.5f * k);
             CenteredText(318f, 114f, "Y", 0xFF58C1E5u, faceFont);
@@ -934,8 +1008,8 @@ public sealed class KeybindsTab
         var min = ImGui.GetCursorScreenPos();
         var max = new Vector2(min.X + totalW, min.Y + h);
 
-        draw.AddRectFilled(min, max, 0xE8131620u, rounding);
-        draw.AddRect(min, max, 0xFF2D3344u, rounding);
+        draw.AddRectFilled(min, max, ImGui.GetColorU32(ImGuiCol.FrameBg), rounding);
+        draw.AddRect(min, max, ImGui.GetColorU32(ImGuiCol.Separator), rounding);
 
         using var scope = ImRaii.PushId(id);
         var x = min.X + pad;
@@ -960,7 +1034,7 @@ public sealed class KeybindsTab
                 draw.AddRect(itemMin, itemMax, borderCol, rounding - 1.5f * scale);
             }
 
-            var textCol = active ? 0xFFF4F7FCu : hovered ? 0xFFDCE3F0u : 0xFF98A2B6u;
+            var textCol = active ? ImGui.GetColorU32(ImGuiCol.Text) : hovered ? ImGui.ColorConvertFloat4ToU32(new Vector4(0.86f, 0.88f, 0.92f, 1f)) : ImGui.ColorConvertFloat4ToU32(ConfigStyle.Muted);
             draw.AddText(new Vector2(itemMin.X + itemPadX, itemMin.Y + ((itemMax.Y - itemMin.Y) - textSz.Y) * 0.5f), textCol, labels[i]);
             x += w;
         }

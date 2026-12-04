@@ -66,7 +66,7 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
         var scale = ImGuiHelpers.GlobalScale;
         using (ImRaii.Disabled(loading)) if (ImGui.SmallButton(loading ? "Refreshing Anki…" : "Refresh Anki Fields")) Refresh();
         UiLayout.FlowSameLine(UiLayout.ButtonWidth("Dry-Run Preview"), 8 * scale);
-        if (ConfigStyle.AccentButton("Dry-Run Preview", ConfigStyle.Primary)) { BuildPreview(source); showPreview = true; }
+        if (ConfigStyle.AccentButton("Dry-Run Preview", ConfigStyle.Secondary)) { BuildPreview(source); showPreview = true; }
         UiLayout.Tooltip("Preview exactly what a mined FFXIV card will write into each Anki field without adding a real note.");
 
         if (error is not null) { ImGui.TextColored(ConfigStyle.Emphasis, $"AnkiConnect unavailable: {error}"); ImGui.TextColored(ConfigStyle.Muted, "Open Anki with AnkiConnect (2055492159) to load live field dropdowns."); }
@@ -123,7 +123,7 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
     private void DrawStandaloneTemplateEditor(float scale, List<string> activeFields)
     {
         var sa = config.StandaloneAnki;
-        ConfigStyle.SubHeading("Note Type & Presets", ConfigStyle.Primary);
+        ConfigStyle.SubHeading("Note Type & Presets", ConfigStyle.Secondary);
 
         if (decks.Count > 0 && string.IsNullOrWhiteSpace(sa.Deck))
         {
@@ -167,7 +167,7 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
         if (activeFields.Count > 0)
         {
             UiLayout.FlowSameLine(UiLayout.ButtonWidth("Smart Auto-Map"), 4 * scale);
-            if (ConfigStyle.AccentButton("Smart Auto-Map", ConfigStyle.Primary))
+            if (ConfigStyle.AccentButton("Smart Auto-Map", ConfigStyle.Secondary))
                 { var res = StandaloneAnkiTemplates.AutoMapFields(sa, activeFields); ApplyMappingResult(res); statusMessage = $"Auto-mapped {res.MappedCount} fields for “{sa.Model}”."; onChanged(); }
         }
         foreach (var preset in StandaloneAnkiTemplates.Presets)
@@ -278,7 +278,7 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
     private void DrawPreviewTable(float scale)
     {
         ImGui.Spacing();
-        ImGui.TextColored(ConfigStyle.Primary, "Dry-Run Preview (sample word: 冒険者)");
+        ImGui.TextColored(ConfigStyle.Secondary, "Dry-Run Preview (sample word: 冒険者)");
         UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Close preview"));
         if (ImGui.SmallButton("Close preview")) showPreview = false;
         using var tbl = ImRaii.Table("##anki-preview-tbl", 2, ImGuiTableFlags.BordersInnerH | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
