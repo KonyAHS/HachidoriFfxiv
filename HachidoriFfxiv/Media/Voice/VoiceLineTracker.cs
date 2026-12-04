@@ -1,9 +1,3 @@
-using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Threading.Tasks;
 using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.Sound;
 using FFXIVClientStructs.FFXIV.Client.System.Resource.Handle;
@@ -11,163 +5,84 @@ using Lumina.Data.Files;
 
 namespace HachidoriFfxiv.Media;
 
-/// <summary>
-/// Detects real FFXIV voice-acted dialogue playback directly from the game's sound engine,
-/// using the same <c>LoadSoundFile</c> + <c>PlaySpecificSound</c> hooks proven by TextToTalk /
-/// SoundFilter / Echokraut, backed by a <see cref="SoundManager"/> active-pool companion for
-/// stop-time tracking and signature-drift resilience.
-/// </summary>
+/// <summary>Detects FFXIV voice-acted dialogue playback via LoadSoundFile/PlaySpecificSound hooks + SoundManager pool companion.</summary>
 public sealed unsafe class VoiceLineTracker : IDisposable
 {
-    // Signatures from TextToTalk / Anna Clemens's SoundFilter (updated for FFXIV 7.x).
-    private const string LoadSoundFileSigPrimary = "E8 ?? ?? ?? ?? 48 85 C0 75 12 B0 F6";
-    private const string LoadSoundFileSigFallback = "E8 ?? ?? ?? ?? 48 85 C0 75 05 40 B7 F6";
+    private const string LoadSoundFileSigPrimary = "E8 ?? ?? ?? ?? 48 85 C0 75 12 B0 F6", LoadSoundFileSigFallback = "E8 ?? ?? ?? ?? 48 85 C0 75 05 40 B7 F6";
     private const string PlaySpecificSoundSig = "48 89 5C 24 ?? 48 89 74 24 ?? 57 48 83 EC 20 33 F6 8B DA 48 8B F9 0F BA E2 0F";
-
-    // Poll SoundManager.SoundDataPool at ~25 Hz so ClientStructs-backed voice detection remains
-    // responsive and accurate even if raw byte signatures drift on patch day.
     private const long PollIntervalMs = 40;
     private const double DuplicateFireWindowSeconds = 0.12;
 
     private delegate nint LoadSoundFileDelegate(nint resourceHandlePtr, uint arg2);
     private delegate nint PlaySpecificSoundDelegate(nint soundPtr, int arg2);
 
-    private static readonly int ResourceDataOffset = Marshal.SizeOf<ResourceHandle>();
-    private static readonly int SoundDataOffset = Marshal.SizeOf<nint>();
+    private static readonly int ResourceDataOffset = Marshal.SizeOf<ResourceHandle>(), SoundDataOffset = Marshal.SizeOf<nint>();
 
     private readonly Hook<LoadSoundFileDelegate>? loadSoundFileHook;
     private readonly Hook<PlaySpecificSoundDelegate>? playSpecificSoundHook;
-
-    // Thread-safe map of loaded voice resource data pointers -> (path, kind).
-    // Kept across replays (game audio cache can replay without reloading) and pruned on address reuse.
     private readonly ConcurrentDictionary<nint, (string FilePath, VoiceLineKind Kind)> knownVoiceLines = new();
     private readonly ConcurrentDictionary<string, bool> languageIndependentCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> languageCheckInFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly object fireGate = new();
-    private readonly Dictionary<string, VoicePlaybackEvent> recentHookVoices = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, VoicePlaybackEvent> poolTrackedVoices = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, VoicePlaybackEvent> recentHookVoices = new(StringComparer.OrdinalIgnoreCase), poolTrackedVoices = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, float> poolPreloadedVoices = new(StringComparer.OrdinalIgnoreCase);
 
     private nint lastPlayedPtr;
-    private long lastPlayedTicks;
-    private long lastPollTicks;
+    private long lastPlayedTicks, lastPollTicks;
     private volatile string? lastVoicePath;
-    private volatile int lastVoiceLanguageIndependentState; // 0 = unknown, 1 = false, 2 = true
-    private volatile bool poolAvailable;
-    private volatile bool disposed;
+    private volatile int lastVoiceLanguageIndependentState;
+    private volatile bool poolAvailable, disposed;
 
     public VoiceLineTracker(string? loadSigOverride = null, string? playSigOverride = null)
     {
         try
         {
-            if (DalamudServices.SigScanner is not null && DalamudServices.GameInterop is not null)
-            {
-                var loadMatch = ScanFirst(out var loadPtr, ("override", loadSigOverride), ("primary", LoadSoundFileSigPrimary), ("fallback", LoadSoundFileSigFallback));
-                if (loadMatch is not null)
-                {
-                    loadSoundFileHook = DalamudServices.GameInterop.HookFromAddress<LoadSoundFileDelegate>(loadPtr, LoadSoundFileDetour);
-                    loadSoundFileHook.Enable();
-                }
+            if (DalamudServices.SigScanner is null || DalamudServices.GameInterop is null) return;
+            var loadMatch = ScanFirst(out var loadPtr, ("override", loadSigOverride), ("primary", LoadSoundFileSigPrimary), ("fallback", LoadSoundFileSigFallback));
+            if (loadMatch is not null) { loadSoundFileHook = DalamudServices.GameInterop.HookFromAddress<LoadSoundFileDelegate>(loadPtr, LoadSoundFileDetour); loadSoundFileHook.Enable(); }
+            var playMatch = ScanFirst(out var playPtr, ("override", playSigOverride), ("primary", PlaySpecificSoundSig));
+            if (playMatch is not null) { playSpecificSoundHook = DalamudServices.GameInterop.HookFromAddress<PlaySpecificSoundDelegate>(playPtr, PlaySpecificSoundDetour); playSpecificSoundHook.Enable(); }
 
-                var playMatch = ScanFirst(out var playPtr, ("override", playSigOverride), ("primary", PlaySpecificSoundSig));
-                if (playMatch is not null)
-                {
-                    playSpecificSoundHook = DalamudServices.GameInterop.HookFromAddress<PlaySpecificSoundDelegate>(playPtr, PlaySpecificSoundDetour);
-                    playSpecificSoundHook.Enable();
-                }
-
-                if (HooksActive)
-                {
-                    DiagnosticLog.Milestone("voice", $"Hooked LoadSoundFile ({loadMatch} sig, +0x{LoadOffset(loadPtr):x}) and PlaySpecificSound ({playMatch} sig, +0x{LoadOffset(playPtr):x}) for native game voice detection.");
-                    SeedKnownVoicesFromPool(logCount: true);
-                }
-                else
-                {
-                    DiagnosticLog.Milestone("voice", $"Native voice hooks partial/unavailable (load={loadMatch ?? "no match"}, play={playMatch ?? "no match"}); using SoundManager.SoundDataPool + loudness fallback.", DiagLevel.Warn);
-                }
-            }
+            if (HooksActive) { DiagnosticLog.Milestone("voice", $"Hooked LoadSoundFile ({loadMatch} sig, +0x{LoadOffset(loadPtr):x}) and PlaySpecificSound ({playMatch} sig, +0x{LoadOffset(playPtr):x}) for native game voice detection."); SeedKnownVoicesFromPool(); }
+            else DiagnosticLog.Milestone("voice", $"Native voice hooks partial/unavailable (load={loadMatch ?? "no match"}, play={playMatch ?? "no match"}); using SoundManager.SoundDataPool + loudness fallback.", DiagLevel.Warn);
         }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Fault("voice", ex, "Could not initialize native voice hooks");
-            loadSoundFileHook?.Dispose();
-            playSpecificSoundHook?.Dispose();
-            loadSoundFileHook = null;
-            playSpecificSoundHook = null;
-        }
+        catch (Exception ex) { DiagnosticLog.Fault("voice", ex, "Could not initialize native voice hooks"); loadSoundFileHook?.Dispose(); playSpecificSoundHook?.Dispose(); loadSoundFileHook = null; playSpecificSoundHook = null; }
     }
 
-    /// <summary>The name of the first signature that matches, so a patch-day log says which one broke.</summary>
     private static string? ScanFirst(out nint address, params (string Name, string? Signature)[] signatures)
     {
         address = nint.Zero;
-        foreach (var (name, raw) in signatures)
-        {
-            var sig = raw?.Trim();
-            if (string.IsNullOrEmpty(sig))
-                continue;
-            if (DalamudServices.SigScanner.TryScanText(sig, out address))
-                return name;
-        }
+        foreach (var (name, raw) in signatures) if (raw?.Trim() is { Length: > 0 } sig && DalamudServices.SigScanner.TryScanText(sig, out address)) return name;
         return null;
     }
 
-    private static long LoadOffset(nint address) =>
-        address == nint.Zero ? 0 : (long)address - (long)DalamudServices.SigScanner.Module.BaseAddress;
+    private static long LoadOffset(nint address) => address == nint.Zero ? 0 : (long)address - (long)DalamudServices.SigScanner.Module.BaseAddress;
 
-    /// <summary>Raised whenever FFXIV starts playing a voice-acted dialogue .scd file.</summary>
     public event Action<VoicePlaybackEvent>? VoicePlayed;
-
-    /// <summary>Whether both native game sound hooks are installed and active.</summary>
     public bool HooksActive => loadSoundFileHook is not null && playSpecificSoundHook is not null;
-
     public bool LoadHookActive => loadSoundFileHook is not null;
     public bool PlayHookActive => playSpecificSoundHook is not null;
     public bool PoolAvailable => poolAvailable;
     public int KnownVoiceCount => knownVoiceLines.Count;
-
-    /// <summary>Human-readable summary of which voice detection tier is active.</summary>
-    public string DetectionModeSummary =>
-        HooksActive ? "Native hooks + SoundManager pool"
-        : poolAvailable ? "SoundManager pool (native hooks unavailable)"
-        : "Loudness fallback (native hooks & SoundManager pool unavailable)";
-
-    /// <summary>The most recently played voice .scd path (for diagnostics).</summary>
     public string? LastVoicePath => lastVoicePath;
+    public bool? LastVoiceLanguageIndependent => lastVoiceLanguageIndependentState switch { 1 => false, 2 => true, _ => null };
+    public string DetectionModeSummary => HooksActive ? "Native hooks + SoundManager pool" : poolAvailable ? "SoundManager pool (native hooks unavailable)" : "Loudness fallback (native hooks & SoundManager pool unavailable)";
 
-    /// <summary>Whether the most recently played voice .scd was classified as language-independent (dragonspeak/creatures).</summary>
-    public bool? LastVoiceLanguageIndependent => lastVoiceLanguageIndependentState switch
-    {
-        1 => false,
-        2 => true,
-        _ => null,
-    };
+    internal static string? ReadSoundPath(ref SoundData data) =>
+        data.GetFileName().ToString() is { Length: > 0 } name && !string.IsNullOrWhiteSpace(name) ? VoiceLinePath.Normalize(name)
+        : data.SoundResourceHandle != null ? VoiceLinePath.Normalize(data.SoundResourceHandle->FileName.ToString()) : null;
 
-    /// <summary>
-    /// Polls <see cref="SoundManager.SoundDataPool"/> on the main thread (~10 Hz) to track when
-    /// active voice lines stop playing and as a secondary detector if sound hooks are unavailable.
-    /// </summary>
     public void Update(long nowTicks)
     {
-        if (disposed)
-            return;
-
-        var minStep = Stopwatch.Frequency * PollIntervalMs / 1000;
-        if (nowTicks - lastPollTicks < minStep)
-            return;
+        if (disposed || nowTicks - lastPollTicks < Stopwatch.Frequency * PollIntervalMs / 1000) return;
         lastPollTicks = nowTicks;
-
         try
         {
-            var soundManager = SoundManager.Instance();
-            if (soundManager == null || soundManager->SoundDataPool == null)
-            {
-                poolAvailable = false;
-                return;
-            }
+            var sm = SoundManager.Instance();
+            if (sm == null || sm->SoundDataPool == null) { poolAvailable = false; return; }
             poolAvailable = true;
 
-            var entries = soundManager->SoundDataPool->Entries;
+            var entries = sm->SoundDataPool->Entries;
             HashSet<string>? activeNow = null;
             List<(string Path, VoiceLineKind Kind, float Elapsed, long StartTicks)>? newPoolCandidates = null;
             var hooksActive = HooksActive;
@@ -175,200 +90,85 @@ public sealed unsafe class VoiceLineTracker : IDisposable
             for (var i = 0; i < entries.Length; i++)
             {
                 ref var data = ref entries[i];
-                if (!data.IsActive || data.IsLoadingSoundResource || data.SoundResourceHandle == null)
-                    continue;
+                if (!data.IsActive || data.IsLoadingSoundResource || data.SoundResourceHandle == null) continue;
+                var normalized = ReadSoundPath(ref data);
+                if (normalized is null || !VoiceLinePath.IsVoiceLine(normalized, out var kind) || !VoiceLinePath.IsValidVoiceSize(data.SoundResourceHandle->FileSize)) continue;
 
-                var path = ReadSoundPath(ref data);
-                if (!VoiceLinePath.IsVoiceLine(path, out var kind))
-                    continue;
-
-                var normalized = VoiceLinePath.Normalize(path)!;
-                var fileSize = data.SoundResourceHandle->FileSize;
-                if (!VoiceLinePath.IsValidVoiceSize(fileSize))
-                    continue;
-
-                // Keep knownVoiceLines populated even for voices loaded before the plugin started
-                // or hot-reloaded mid-cutscene (when LoadSoundFile already ran earlier).
                 RegisterResourceHandle((nint)data.SoundResourceHandle, normalized, kind);
-
-                if (!data.IsPlaying())
-                    continue;
-
+                if (!data.IsPlaying()) continue;
                 (activeNow ??= new(StringComparer.OrdinalIgnoreCase)).Add(normalized);
 
                 var elapsedRaw = data.GetElapsedTime();
-                var elapsedValid = float.IsFinite(elapsedRaw) && elapsedRaw >= 0f && elapsedRaw < 60f ? elapsedRaw : 0f;
-
+                var elapsed = float.IsFinite(elapsedRaw) && elapsedRaw is >= 0f and < 60f ? elapsedRaw : 0f;
                 if (hooksActive)
                 {
-                    // Native hooks are authoritative for playback start; use the pool only to track
-                    // EndTicks on the exact VoicePlaybackEvent emitted by PlaySpecificSound.
                     VoicePlaybackEvent? hookEvent = null;
-                    lock (fireGate)
-                    {
-                        if (recentHookVoices.TryGetValue(normalized, out var candidate)
-                            && Math.Abs(nowTicks - candidate.StartTicks) < Stopwatch.Frequency * 30)
-                        {
-                            hookEvent = candidate;
-                        }
-                    }
-
-                    if (hookEvent is not null && !poolTrackedVoices.ContainsKey(normalized))
-                        poolTrackedVoices[normalized] = hookEvent;
+                    lock (fireGate) if (recentHookVoices.TryGetValue(normalized, out var c) && Math.Abs(nowTicks - c.StartTicks) < Stopwatch.Frequency * 30) hookEvent = c;
+                    if (hookEvent is not null) poolTrackedVoices.TryAdd(normalized, hookEvent);
                     continue;
                 }
-
-                if (poolTrackedVoices.ContainsKey(normalized))
-                    continue;
-
-                // Pool-only fallback (when native hooks are unavailable): if a cutscene preloaded
-                // this voice in a batch earlier, only emit once its playback clock actually advances.
+                if (poolTrackedVoices.ContainsKey(normalized)) continue;
                 if (poolPreloadedVoices.TryGetValue(normalized, out var preloadElapsed))
                 {
-                    if (elapsedValid > preloadElapsed + 0.01f)
-                    {
-                        poolPreloadedVoices.Remove(normalized);
-                        var startTicks = nowTicks - (long)(elapsedValid * Stopwatch.Frequency);
-                        poolTrackedVoices[normalized] = EmitVoice(normalized, kind, startTicks, "pool");
-                    }
+                    if (elapsed > preloadElapsed + 0.01f) { poolPreloadedVoices.Remove(normalized); poolTrackedVoices[normalized] = EmitVoice(normalized, kind, nowTicks - (long)(elapsed * Stopwatch.Frequency), "pool"); }
                     continue;
                 }
-
-                var candStart = nowTicks - (long)(elapsedValid * Stopwatch.Frequency);
-                (newPoolCandidates ??= new()).Add((normalized, kind, elapsedValid, candStart));
+                (newPoolCandidates ??= []).Add((normalized, kind, elapsed, nowTicks - (long)(elapsed * Stopwatch.Frequency)));
             }
 
             if (newPoolCandidates is { Count: > 0 })
             {
-                // Cutscenes preload all dialogue .scd slots into SoundDataPool simultaneously at scene start.
-                if (newPoolCandidates.Count >= 3 && newPoolCandidates.TrueForAll(c => c.Kind == VoiceLineKind.Cutscene))
-                {
-                    foreach (var cand in newPoolCandidates)
-                        poolPreloadedVoices[cand.Path] = cand.Elapsed;
-                }
-                else
-                {
-                    foreach (var cand in newPoolCandidates)
-                        poolTrackedVoices[cand.Path] = EmitVoice(cand.Path, cand.Kind, cand.StartTicks, "pool");
-                }
+                if (newPoolCandidates.Count >= 3 && newPoolCandidates.TrueForAll(static c => c.Kind == VoiceLineKind.Cutscene))
+                    foreach (var c in newPoolCandidates) poolPreloadedVoices[c.Path] = c.Elapsed;
+                else foreach (var c in newPoolCandidates) poolTrackedVoices[c.Path] = EmitVoice(c.Path, c.Kind, c.StartTicks, "pool");
             }
-
-            if (poolPreloadedVoices.Count > 0)
-            {
-                List<string>? evictedPreloads = null;
-                foreach (var key in poolPreloadedVoices.Keys)
-                {
-                    if (activeNow is null || !activeNow.Contains(key))
-                        (evictedPreloads ??= new()).Add(key);
-                }
-
-                if (evictedPreloads is not null)
-                {
-                    foreach (var key in evictedPreloads)
-                        poolPreloadedVoices.Remove(key);
-                }
-            }
-
-            if (poolTrackedVoices.Count > 0)
-            {
-                List<string>? stopped = null;
-                foreach (var kv in poolTrackedVoices)
-                {
-                    if (activeNow is null || !activeNow.Contains(kv.Key))
-                    {
-                        kv.Value.EndTicks = nowTicks;
-                        (stopped ??= new()).Add(kv.Key);
-                    }
-                }
-
-                if (stopped is not null)
-                {
-                    foreach (var key in stopped)
-                        poolTrackedVoices.Remove(key);
-                }
-            }
+            PruneInactive(poolPreloadedVoices, activeNow);
+            PruneInactive(poolTrackedVoices, activeNow, ev => ev.EndTicks = nowTicks);
         }
-        catch
-        {
-            // Never disrupt the game draw loop if SoundManager is mid-transition.
-        }
+        catch { }
+    }
+
+    private static void PruneInactive<T>(Dictionary<string, T> map, HashSet<string>? activeNow, Action<T>? onRemove = null)
+    {
+        if (map.Count == 0) return;
+        List<string>? dead = null;
+        foreach (var kv in map) if (activeNow is null || !activeNow.Contains(kv.Key)) { onRemove?.Invoke(kv.Value); (dead ??= []).Add(kv.Key); }
+        if (dead is not null) foreach (var k in dead) map.Remove(k);
     }
 
     private nint LoadSoundFileDetour(nint resourceHandlePtr, uint arg2)
     {
         var result = loadSoundFileHook!.Original(resourceHandlePtr, arg2);
-        if (disposed || resourceHandlePtr == nint.Zero)
-            return result;
-
+        if (disposed || resourceHandlePtr == nint.Zero) return result;
         try
         {
             var handle = (ResourceHandle*)resourceHandlePtr;
             var fileName = handle->FileName.ToString();
-            if (fileName.EndsWith(".scd", StringComparison.OrdinalIgnoreCase))
+            if (fileName.EndsWith(".scd", StringComparison.OrdinalIgnoreCase) && Marshal.ReadIntPtr(resourceHandlePtr + ResourceDataOffset) is var dataPtr && dataPtr != nint.Zero)
             {
-                var resourceDataPtr = Marshal.ReadIntPtr(resourceHandlePtr + ResourceDataOffset);
-                if (resourceDataPtr != nint.Zero)
-                {
-                    var normalized = VoiceLinePath.Normalize(fileName);
-                    if (normalized is not null
-                        && VoiceLinePath.IsVoiceLine(normalized, out var kind)
-                        && VoiceLinePath.IsValidVoiceSize(handle->FileSize))
-                    {
-                        knownVoiceLines[resourceDataPtr] = (normalized, kind);
-                        PrewarmLanguageCheck(normalized);
-                    }
-                    else
-                    {
-                        // Memory address may be reused by a non-voice sound (BGM/SFX/emote).
-                        knownVoiceLines.TryRemove(resourceDataPtr, out _);
-                    }
-                }
+                if (VoiceLinePath.Normalize(fileName) is { } norm && VoiceLinePath.IsVoiceLine(norm, out var kind) && VoiceLinePath.IsValidVoiceSize(handle->FileSize)) { knownVoiceLines[dataPtr] = (norm, kind); PrewarmLanguageCheck(norm); }
+                else knownVoiceLines.TryRemove(dataPtr, out _);
             }
         }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Write("voice", $"LoadSoundFile detour error: {ex.Message}");
-        }
-
+        catch (Exception ex) { DiagnosticLog.Write("voice", $"LoadSoundFile detour error: {ex.Message}"); }
         return result;
     }
 
     private nint PlaySpecificSoundDetour(nint soundPtr, int arg2)
     {
         var result = playSpecificSoundHook!.Original(soundPtr, arg2);
-        if (disposed || soundPtr == nint.Zero)
-            return result;
-
+        if (disposed || soundPtr == nint.Zero) return result;
         try
         {
-            var soundDataPtr = Marshal.ReadIntPtr(soundPtr + SoundDataOffset);
-            if (soundDataPtr != nint.Zero && knownVoiceLines.TryGetValue(soundDataPtr, out var info))
+            var dataPtr = Marshal.ReadIntPtr(soundPtr + SoundDataOffset);
+            if (dataPtr != nint.Zero && knownVoiceLines.TryGetValue(dataPtr, out var info))
             {
-                var now = Stopwatch.GetTimestamp();
-                var duplicate = false;
-                lock (fireGate)
-                {
-                    if (soundDataPtr == lastPlayedPtr
-                        && (now - lastPlayedTicks) < (long)(DuplicateFireWindowSeconds * Stopwatch.Frequency))
-                    {
-                        duplicate = true;
-                    }
-                    else
-                    {
-                        lastPlayedPtr = soundDataPtr;
-                        lastPlayedTicks = now;
-                    }
-                }
-
-                if (!duplicate)
-                    EmitVoice(info.FilePath, info.Kind, now, "hook");
+                var (now, duplicate) = (Stopwatch.GetTimestamp(), false);
+                lock (fireGate) { if (dataPtr == lastPlayedPtr && (now - lastPlayedTicks) < (long)(DuplicateFireWindowSeconds * Stopwatch.Frequency)) duplicate = true; else (lastPlayedPtr, lastPlayedTicks) = (dataPtr, now); }
+                if (!duplicate) EmitVoice(info.FilePath, info.Kind, now, "hook");
             }
         }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Write("voice", $"PlaySpecificSound detour error: {ex.Message}");
-        }
-
+        catch (Exception ex) { DiagnosticLog.Write("voice", $"PlaySpecificSound detour error: {ex.Message}"); }
         return result;
     }
 
@@ -376,40 +176,21 @@ public sealed unsafe class VoiceLineTracker : IDisposable
     {
         lastVoicePath = filePath;
         var ev = new VoicePlaybackEvent(filePath, kind, startTicks);
-        if (languageIndependentCache.TryGetValue(filePath, out var cachedLangIndep))
-        {
-            ev.IsLanguageIndependent = cachedLangIndep;
-            lastVoiceLanguageIndependentState = cachedLangIndep ? 2 : 1;
-        }
-        else
-        {
-            lastVoiceLanguageIndependentState = 0;
-        }
+        if (languageIndependentCache.TryGetValue(filePath, out var cachedLangIndep)) { ev.IsLanguageIndependent = cachedLangIndep; lastVoiceLanguageIndependentState = cachedLangIndep ? 2 : 1; }
+        else lastVoiceLanguageIndependentState = 0;
+
         if (source == "hook")
-        {
             lock (fireGate)
             {
                 recentHookVoices[filePath] = ev;
                 if (recentHookVoices.Count > 32)
                 {
                     var cutoff = startTicks - Stopwatch.Frequency * 60;
-                    List<string>? stale = null;
-                    foreach (var kv in recentHookVoices)
-                    {
-                        if (kv.Value.StartTicks < cutoff)
-                            (stale ??= new()).Add(kv.Key);
-                    }
-                    if (stale is not null)
-                    {
-                        foreach (var key in stale)
-                            recentHookVoices.Remove(key);
-                    }
+                    foreach (var k in recentHookVoices.Where(kv => kv.Value.StartTicks < cutoff).Select(kv => kv.Key).ToList()) recentHookVoices.Remove(k);
                 }
             }
-        }
-        DiagnosticLog.Write("voice", $"Detected voiced line ({source}, {kind}{(ev.IsLanguageIndependent == true ? ", non-language" : "")}): {filePath}");
 
-        // Resolve exact duration (and cross-language identity if not yet prewarmed) off-thread from Lumina.
+        DiagnosticLog.Write("voice", $"Detected voiced line ({source}, {kind}{(ev.IsLanguageIndependent == true ? ", non-language" : "")}): {filePath}");
         _ = Task.Run(() =>
         {
             try
@@ -418,153 +199,66 @@ public sealed unsafe class VoiceLineTracker : IDisposable
                 {
                     var langIndep = ResolveLanguageIndependent(filePath);
                     ev.IsLanguageIndependent = langIndep;
-                    if (string.Equals(lastVoicePath, filePath, StringComparison.OrdinalIgnoreCase))
-                        lastVoiceLanguageIndependentState = langIndep ? 2 : 1;
-                    if (langIndep)
-                        DiagnosticLog.Write("voice", $"Classified non-language voice (dragonspeak/creature): {filePath}");
+                    if (string.Equals(lastVoicePath, filePath, StringComparison.OrdinalIgnoreCase)) lastVoiceLanguageIndependentState = langIndep ? 2 : 1;
+                    if (langIndep) DiagnosticLog.Write("voice", $"Classified non-language voice (dragonspeak/creature): {filePath}");
                 }
-                var scd = DalamudServices.DataManager?.GetFile<ScdFile>(filePath);
-                if (scd is not null)
-                    ev.DurationSeconds = VoiceLinePath.EstimateScdDurationSeconds(scd);
+                if (DalamudServices.DataManager?.GetFile<ScdFile>(filePath) is { } scd) ev.DurationSeconds = VoiceLinePath.EstimateScdDurationSeconds(scd);
             }
-            catch
-            {
-                // Non-fatal: VoiceClipAsync still records using span/audio boundaries.
-            }
+            catch { }
         });
-
-        try
-        {
-            VoicePlayed?.Invoke(ev);
-        }
-        catch (Exception ex)
-        {
-            DiagnosticLog.Write("voice", $"VoicePlayed handler error: {ex.Message}");
-        }
-
+        try { VoicePlayed?.Invoke(ev); } catch (Exception ex) { DiagnosticLog.Write("voice", $"VoicePlayed handler error: {ex.Message}"); }
         return ev;
     }
 
-    private void PrewarmLanguageCheck(string normalizedPath)
+    private void PrewarmLanguageCheck(string path)
     {
-        if (disposed || languageIndependentCache.ContainsKey(normalizedPath))
-            return;
-        if (!languageCheckInFlight.TryAdd(normalizedPath, 0))
-            return;
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                if (!disposed)
-                    _ = ResolveLanguageIndependent(normalizedPath);
-            }
-            catch
-            {
-                // Non-fatal: EmitVoice retries if needed.
-            }
-            finally
-            {
-                languageCheckInFlight.TryRemove(normalizedPath, out _);
-            }
-        });
+        if (disposed || languageIndependentCache.ContainsKey(path) || !languageCheckInFlight.TryAdd(path, 0)) return;
+        _ = Task.Run(() => { try { if (!disposed) _ = ResolveLanguageIndependent(path); } catch { } finally { languageCheckInFlight.TryRemove(path, out _); } });
     }
 
-    private bool ResolveLanguageIndependent(string normalizedPath)
+    private bool ResolveLanguageIndependent(string path)
     {
-        if (languageIndependentCache.TryGetValue(normalizedPath, out var cached))
-            return cached;
-
-        var result = VoiceLinePath.IsLanguageIndependentVoice(normalizedPath, ReadRawGameFileBytes);
-        if (languageIndependentCache.Count > 2048)
-            languageIndependentCache.Clear();
-        languageIndependentCache[normalizedPath] = result;
-        return result;
+        if (languageIndependentCache.TryGetValue(path, out var cached)) return cached;
+        var result = VoiceLinePath.IsLanguageIndependentVoice(path, p => { try { return DalamudServices.DataManager?.GetFile(p)?.Data; } catch { return null; } });
+        if (languageIndependentCache.Count > 2048) languageIndependentCache.Clear();
+        return languageIndependentCache[path] = result;
     }
 
-    private static byte[]? ReadRawGameFileBytes(string path)
+    private void SeedKnownVoicesFromPool()
     {
         try
         {
-            return DalamudServices.DataManager?.GetFile(path)?.Data;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private void SeedKnownVoicesFromPool(bool logCount)
-    {
-        try
-        {
-            var soundManager = SoundManager.Instance();
-            if (soundManager == null || soundManager->SoundDataPool == null)
-                return;
-
-            var entries = soundManager->SoundDataPool->Entries;
+            var sm = SoundManager.Instance();
+            if (sm == null || sm->SoundDataPool == null) return;
+            var entries = sm->SoundDataPool->Entries;
             var seeded = 0;
             for (var i = 0; i < entries.Length; i++)
             {
                 ref var data = ref entries[i];
-                if (!data.IsActive || data.IsLoadingSoundResource || data.SoundResourceHandle == null)
-                    continue;
-
-                var path = ReadSoundPath(ref data);
-                if (!VoiceLinePath.IsVoiceLine(path, out var kind))
-                    continue;
-
-                var normalized = VoiceLinePath.Normalize(path)!;
-                if (!VoiceLinePath.IsValidVoiceSize(data.SoundResourceHandle->FileSize))
-                    continue;
-
-                if (RegisterResourceHandle((nint)data.SoundResourceHandle, normalized, kind))
-                    seeded++;
+                if (data.IsActive && !data.IsLoadingSoundResource && data.SoundResourceHandle != null
+                    && ReadSoundPath(ref data) is { } path && VoiceLinePath.IsVoiceLine(path, out var kind) && VoiceLinePath.IsValidVoiceSize(data.SoundResourceHandle->FileSize)
+                    && RegisterResourceHandle((nint)data.SoundResourceHandle, path, kind)) seeded++;
             }
-
-            if (logCount && seeded > 0)
-                DiagnosticLog.Write("voice", $"Seeded {seeded} already-loaded voice line(s) from SoundManager pool.");
+            if (seeded > 0) DiagnosticLog.Write("voice", $"Seeded {seeded} already-loaded voice line(s) from SoundManager pool.");
         }
-        catch
-        {
-            // Non-fatal: hooks still capture newly loaded voice files.
-        }
+        catch { }
     }
 
     private bool RegisterResourceHandle(nint resourceHandlePtr, string normalizedPath, VoiceLineKind kind)
     {
-        if (resourceHandlePtr == nint.Zero)
-            return false;
-        var resourceDataPtr = Marshal.ReadIntPtr(resourceHandlePtr + ResourceDataOffset);
-        if (resourceDataPtr == nint.Zero)
-            return false;
-        var added = !knownVoiceLines.ContainsKey(resourceDataPtr);
-        knownVoiceLines[resourceDataPtr] = (normalizedPath, kind);
-        if (added)
-            PrewarmLanguageCheck(normalizedPath);
+        if (resourceHandlePtr == nint.Zero || Marshal.ReadIntPtr(resourceHandlePtr + ResourceDataOffset) is var dataPtr && dataPtr == nint.Zero) return false;
+        var added = !knownVoiceLines.ContainsKey(dataPtr);
+        knownVoiceLines[dataPtr] = (normalizedPath, kind);
+        if (added) PrewarmLanguageCheck(normalizedPath);
         return added;
-    }
-
-    private static string? ReadSoundPath(ref SoundData data)
-    {
-        var name = data.GetFileName().ToString();
-        if (!string.IsNullOrWhiteSpace(name))
-            return name;
-        if (data.SoundResourceHandle != null)
-            return data.SoundResourceHandle->FileName.ToString();
-        return null;
     }
 
     public void Dispose()
     {
         disposed = true;
-        loadSoundFileHook?.Dispose();
-        playSpecificSoundHook?.Dispose();
-        knownVoiceLines.Clear();
-        languageIndependentCache.Clear();
-        languageCheckInFlight.Clear();
-        lock (fireGate)
-            recentHookVoices.Clear();
-        poolTrackedVoices.Clear();
-        poolPreloadedVoices.Clear();
+        loadSoundFileHook?.Dispose(); playSpecificSoundHook?.Dispose();
+        knownVoiceLines.Clear(); languageIndependentCache.Clear(); languageCheckInFlight.Clear();
+        lock (fireGate) recentHookVoices.Clear();
+        poolTrackedVoices.Clear(); poolPreloadedVoices.Clear();
     }
 }

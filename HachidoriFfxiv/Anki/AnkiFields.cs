@@ -1,23 +1,11 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Offline;
 
 namespace HachidoriFfxiv.Anki;
 
-/// <summary>A note field's template: its text with {markers}, and how it updates an existing note.</summary>
 public sealed record FieldTemplate(string Value, string OverwriteMode = "coalesce");
 
-/// <summary>
-/// Hachidori's Anki Template markers (anki-templates.js) and their values
-/// (anki-values.js buildAnkiFields), in Hachidori 0.5.2, for a note mined
-/// without a profile language.
-/// </summary>
+/// <summary>Hachidori's Anki Template markers and field value renderer (anki-templates.js / anki-values.js parity).</summary>
 public static partial class AnkiFields
 {
     public static readonly string[] CoreMarkers =
@@ -34,44 +22,70 @@ public static partial class AnkiFields
         "audio", "screenshot", "sentence-audio", "gif",
     ];
 
-    /// <summary>Markers whose values offline mining cannot produce yet; a template using one stays live-only.</summary>
     public static readonly HashSet<string> UnsupportedOffline = [];
 
+    private const string GlossaryMarkerPrefix = "single-glossary-";
     private static readonly Dictionary<string, string> MarkerAliases = new() { ["pitch-accent"] = "pitch", ["pitch-accents"] = "pitch" };
     private static readonly HashSet<string> Markers = CoreMarkers.Select(m => m.ToLowerInvariant()).Concat(MarkerAliases.Keys).ToHashSet();
-    private static readonly string[] DynamicPrefixes = ["single-glossary-", "single-frequency-"];
+    private static readonly string[] DynamicPrefixes = [GlossaryMarkerPrefix, "single-frequency-"];
     private static readonly string[] AnkiFieldSlots = ["expression", "reading", "definition", "sentence", "frequency", "pitch", "audio", "screenshot"];
 
-    [GeneratedRegex(@"\{([^{}]+)\}")]
-    private static partial Regex MarkerPattern();
-
-    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase)]
-    private static partial Regex BreakPattern();
-
-    [GeneratedRegex(@"(<style\b[^>]*>[\s\S]*?</style\s*>)", RegexOptions.IgnoreCase)]
-    private static partial Regex StyleElement();
-
-    // ---------------------------------------------------------------- templates
-
-    public static List<string> MarkerNames(string template) => MarkerPattern().Matches(template).Select(match =>
+    private static readonly Dictionary<string, DefinitionOptions> StaticGlossaryOptions = new()
     {
-        var name = match.Groups[1].Value.ToLowerInvariant();
-        return MarkerAliases.GetValueOrDefault(name, name);
-    }).ToList();
+        ["glossary"] = new(), ["glossary-brief"] = new(Brief: true), ["glossary-no-dictionary"] = new(NoDictionary: true),
+        ["glossary-plain"] = new(Plain: true), ["glossary-plain-no-dictionary"] = new(Plain: true, NoDictionary: true),
+        ["glossary-first"] = new(FirstOnly: true), ["glossary-first-brief"] = new(FirstOnly: true, Brief: true),
+        ["glossary-first-no-dictionary"] = new(FirstOnly: true, NoDictionary: true),
+    };
+    private static readonly Dictionary<string, string> ValueAliases = new()
+    {
+        ["definition"] = "glossary", ["main-definition"] = "glossary-first", ["jpmn-primary-definition"] = "glossary-first",
+        ["frequency"] = "frequencies", ["pitch-accent-positions"] = "pitch-position", ["pitch-categories"] = "pitch-accent-categories",
+    };
+    private static readonly Dictionary<string, string> PartsOfSpeech = new()
+    {
+        ["v1"] = "Ichidan verb", ["v5"] = "Godan verb", ["vk"] = "Kuru verb", ["vs"] = "Suru verb", ["vz"] = "Zuru verb", ["adj-i"] = "I-adjective", ["n"] = "Noun",
+    };
+    private static readonly (string Ending, DefinitionOptions Options)[] GlossaryVariants =
+    [
+        ("-brief", new(Brief: true)), ("-no-dictionary", new(NoDictionary: true)),
+        ("-plain", new(Plain: true)), ("-plain-no-dictionary", new(Plain: true, NoDictionary: true)),
+    ];
+
+    [GeneratedRegex(@"\{([^{}]+)\}")] private static partial Regex MarkerPattern();
+    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase)] private static partial Regex BreakPattern();
+    [GeneratedRegex(@"(<style\b[^>]*>[\s\S]*?</style\s*>)", RegexOptions.IgnoreCase)] private static partial Regex StyleElement();
+    [GeneratedRegex("[ ,]+")] private static partial Regex TokenSplitRegex();
+    [GeneratedRegex(@"^\d+")] private static partial Regex LeadingDigitsRegex();
+    [GeneratedRegex("[うくぐすずつづぬふぶむゆるウクグスズツヅヌフブムユル]$")] private static partial Regex VerbEndingRegex();
+    [GeneratedRegex(@"(?:する|為る|ずる|(?:[㐀-䶿一-鿿豈-﫿]|[\uD840-\uD87E][\uDC00-\uDFFF])[すず])$")] private static partial Regex SuruEndingRegex();
+    [GeneratedRegex("[いイ]$")] private static partial Regex AdjIEndingRegex();
+    [GeneratedRegex(@"[_\s]")] private static partial Regex SpaceOrUnderscoreRegex();
+    [GeneratedRegex(@"[^\p{L}\p{N}-]")] private static partial Regex NonMarkerCharRegex();
+    [GeneratedRegex("-+")] private static partial Regex MultiDashRegex();
+    [GeneratedRegex("^id--[0-9a-f]{32}$")] private static partial Regex IdMarkerRegex();
+    [GeneratedRegex("^[0-9a-f]{32}$")] private static partial Regex Hex32Regex();
+
+    internal static bool IsGlossaryMarker(string marker) =>
+        StaticGlossaryOptions.ContainsKey(marker)
+        || (ValueAliases.TryGetValue(marker, out var target) && StaticGlossaryOptions.ContainsKey(target))
+        || marker.StartsWith(GlossaryMarkerPrefix, StringComparison.OrdinalIgnoreCase);
+
+    public static List<string> MarkerNames(string template) => MarkerPattern().Matches(template)
+        .Select(m => { var n = m.Groups[1].Value.ToLowerInvariant(); return MarkerAliases.GetValueOrDefault(n, n); }).ToList();
 
     private static bool KnownMarker(string value) =>
-        Markers.Contains(value) || DynamicPrefixes.Any(prefix => value.StartsWith(prefix, StringComparison.Ordinal) && value.Length > prefix.Length);
+        Markers.Contains(value) || DynamicPrefixes.Any(p => value.StartsWith(p, StringComparison.Ordinal) && value.Length > p.Length);
 
     public static List<string> TemplateErrors(string template) => MarkerPattern().Matches(template)
-        .Where(match => !KnownMarker(match.Groups[1].Value.ToLowerInvariant()))
-        .Select(match => $"Unknown marker: {match.Value}").Distinct().ToList();
+        .Where(m => !KnownMarker(m.Groups[1].Value.ToLowerInvariant()))
+        .Select(m => $"Unknown marker: {m.Value}").Distinct().ToList();
 
-    public static string EscapeHtml(string value) => value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;")
-        .Replace("\"", "&quot;").Replace("'", "&#x27;");
+    public static string EscapeHtml(string value) =>
+        value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;").Replace("'", "&#x27;");
 
-    // Anki's cloze tokenizer reads {{c1::…}} in raw field HTML: braces a value carries are encoded, except inside <style>.
     public static string EncodeClozeBraces(string value) => string.Concat(StyleElement().Split(value)
-        .Select((part, index) => index % 2 == 1 ? part : part.Replace("{", "&#123;").Replace("}", "&#125;")));
+        .Select((part, i) => i % 2 == 1 ? part : part.Replace("{", "&#123;").Replace("}", "&#125;")));
 
     public static string Render(string template, IReadOnlyDictionary<string, string> values)
     {
@@ -80,163 +94,101 @@ public static partial class AnkiFields
         return string.Join("<br>", BreakPattern().Split(template).SelectMany(segment =>
         {
             var hasMarkers = MarkerPattern().IsMatch(segment);
-            var rendered = MarkerPattern().Replace(segment, match =>
+            var rendered = MarkerPattern().Replace(segment, m =>
             {
-                var key = match.Groups[1].Value.ToLowerInvariant();
-                return EncodeClozeBraces(values.GetValueOrDefault(key) ?? values.GetValueOrDefault(MarkerAliases.GetValueOrDefault(key, key)) ?? string.Empty);
+                var k = m.Groups[1].Value.ToLowerInvariant();
+                return EncodeClozeBraces(values.GetValueOrDefault(k) ?? values.GetValueOrDefault(MarkerAliases.GetValueOrDefault(k, k)) ?? "");
             });
-            return hasMarkers && rendered.Trim().Length == 0 ? [] : new[] { rendered };
+            return hasMarkers && rendered.Trim().Length == 0 ? Array.Empty<string>() : [rendered];
         }));
     }
 
-    /// <summary>resolveAnkiTemplates: one template per note-type field, matched case-insensitively.</summary>
     public static (Dictionary<string, FieldTemplate> Templates, List<string> Errors) Resolve(JsonObject config, IReadOnlyList<string> fields)
     {
         var model = Str(config["model"]);
         var errors = new List<string>();
-        string Available() => fields.Count == 0 ? string.Empty : $" Its fields are {string.Join(", ", fields.Select(f => $"“{f}”"))}.";
+        string Available() => fields.Count == 0 ? "" : $" Its fields are {string.Join(", ", fields.Select(f => $"“{f}”"))}.";
         if (config["fieldTemplates"] is not JsonObject saved)
         {
-            // basicTemplates: the semantic field mapping of an older Template.
             var rows = fields.ToDictionary(f => f, _ => new StringBuilder(), StringComparer.Ordinal);
             var canonical = fields.GroupBy(f => f.ToLowerInvariant()).ToDictionary(g => g.Key, g => g.First());
-            foreach (var semantic in AnkiFieldSlots)
+            foreach (var sem in AnkiFieldSlots)
             {
-                var name = Str(config["fields"]?[semantic]);
+                var name = Str(config["fields"]?[sem]);
                 if (name.Length == 0) continue;
                 if (!canonical.TryGetValue(name.ToLowerInvariant(), out var field))
                 {
-                    errors.Add($"The {semantic} mapping points at field “{name}”, which is unavailable in note type “{model}”.{Available()}");
+                    errors.Add($"The {sem} mapping points at field “{name}”, which is unavailable in note type “{model}”.{Available()}");
                     continue;
                 }
-                var marker = semantic == "pitch" && field.Equals("pitchposition", StringComparison.OrdinalIgnoreCase) ? "pitch-position" : semantic;
+                var marker = sem == "pitch" && field.Equals("pitchposition", StringComparison.OrdinalIgnoreCase) ? "pitch-position" : sem;
                 if (rows[field].Length > 0) rows[field].Append("<br>");
                 rows[field].Append('{').Append(marker).Append('}');
             }
             return (rows.ToDictionary(r => r.Key, r => new FieldTemplate(r.Value.ToString())), errors);
         }
         var folded = new Dictionary<string, string>();
-        foreach (var name in saved.Select(p => p.Key)) folded.TryAdd(name.ToLowerInvariant(), name);
+        foreach (var (k, _) in saved) folded.TryAdd(k.ToLowerInvariant(), k);
         var used = new HashSet<string>();
         var templates = new Dictionary<string, FieldTemplate>();
         foreach (var field in fields)
         {
             var name = saved.ContainsKey(field) ? field : folded.GetValueOrDefault(field.ToLowerInvariant());
-            if (name is null)
-            {
-                templates[field] = new FieldTemplate(string.Empty);
-                continue;
-            }
+            if (name is null) { templates[field] = new FieldTemplate(""); continue; }
             used.Add(name);
-            templates[field] = new FieldTemplate(Str(saved[name]?["value"]), Str(saved[name]?["overwriteMode"]) is { Length: > 0 } mode ? mode : "coalesce");
+            templates[field] = new FieldTemplate(Str(saved[name]?["value"]), Str(saved[name]?["overwriteMode"]) is { Length: > 0 } m ? m : "coalesce");
         }
-        errors.AddRange(saved.Select(p => p.Key).Where(f => !used.Contains(f))
-            .Select(f => $"Template field “{f}” is unavailable in note type “{model}”.{Available()}"));
-        foreach (var (field, template) in templates)
-            errors.AddRange(TemplateErrors(template.Value).Select(e => $"Field “{field}”: {e}"));
+        errors.AddRange(saved.Select(p => p.Key).Where(f => !used.Contains(f)).Select(f => $"Template field “{f}” is unavailable in note type “{model}”.{Available()}"));
+        foreach (var (field, tpl) in templates) errors.AddRange(TemplateErrors(tpl.Value).Select(e => $"Field “{field}”: {e}"));
         return (templates, errors);
     }
 
-    // ------------------------------------------------------------------ values
-
-    private const string GlossaryMarkerPrefix = "single-glossary-";
-    private static readonly Dictionary<string, string> ValueAliases = new()
-    {
-        ["definition"] = "glossary", ["main-definition"] = "glossary-first", ["jpmn-primary-definition"] = "glossary-first",
-        ["frequency"] = "frequencies", ["pitch-accent-positions"] = "pitch-position", ["pitch-categories"] = "pitch-accent-categories",
-    };
-    private static readonly Dictionary<string, string> PartsOfSpeech = new()
-    {
-        ["v1"] = "Ichidan verb", ["v5"] = "Godan verb", ["vk"] = "Kuru verb", ["vs"] = "Suru verb",
-        ["vz"] = "Zuru verb", ["adj-i"] = "I-adjective", ["n"] = "Noun",
-    };
-
-    /// <summary>
-    /// buildAnkiFields: every field's text from its template and the mining request.
-    /// <paramref name="definition"/> renders the glossary markers; <paramref name="audio"/> is {audio}'s sound tag.
-    /// </summary>
     public static Dictionary<string, string> Build(JsonObject request, IReadOnlyDictionary<string, FieldTemplate> templates,
         Func<DefinitionOptions, string> definition, string audio = "", IReadOnlyList<IReadOnlyList<JsonObject>>? sentenceSegments = null)
     {
         var term = request["term"] as JsonObject ?? new JsonObject();
-        var expression = Str(term["expression"]);
-        var reading = Str(term["reading"]);
+        string expression = Str(term["expression"]), reading = Str(term["reading"]), sentence = Str(request["sentence"]), matched = Str(request["matched"]);
+        var matchOffset = (int)Math.Clamp(JsonUtil.Number(request["matchOffset"], 0), 0, sentence.Length);
         var glossaries = (term["glossaries"] as JsonArray ?? []).OfType<JsonObject>().ToList();
-        var sentence = Str(request["sentence"]);
-        var matched = Str(request["matched"]);
-        var matchOffset = (int)Math.Clamp(JsonNumber.Or(request["matchOffset"], 0), 0, sentence.Length);
+        var frequencies = (term["frequencies"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+        var pitches = (term["pitches"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+
         string[]? sentenceParts = null;
-        string[] Parts() => sentenceParts ??= new[]
-        {
-            Slice(sentence, 0, matchOffset), Slice(sentence, matchOffset, matchOffset + matched.Length), Slice(sentence, matchOffset + matched.Length, null),
-        }.Select(EscapeHtml).ToArray();
+        string[] Parts() => sentenceParts ??= [EscapeHtml(Slice(sentence, 0, matchOffset)), EscapeHtml(Slice(sentence, matchOffset, matchOffset + matched.Length)), EscapeHtml(Slice(sentence, matchOffset + matched.Length, null))];
         string Sentence() { var p = Parts(); return $"{p[0]}<b>{p[1]}</b>{p[2]}"; }
         string SentenceFurigana(bool plain)
         {
             if (sentenceSegments is null) return Sentence();
             var end = matchOffset + matched.Length;
-            var prefix = FuriganaHtml(SpanFurigana(Slice(sentence, 0, matchOffset), sentenceSegments[0]), plain);
-            var body = FuriganaHtml(MatchedFurigana(expression, reading, term["furigana"], Slice(sentence, matchOffset, end)), plain);
-            var suffix = FuriganaHtml(SpanFurigana(Slice(sentence, end, null), sentenceSegments[1]), plain);
-            return $"{prefix}<b>{body}</b>{suffix}";
+            return $"{FuriganaHtml(SpanFurigana(Slice(sentence, 0, matchOffset), sentenceSegments[0]), plain)}<b>{FuriganaHtml(MatchedFurigana(expression, reading, term["furigana"], Slice(sentence, matchOffset, end)), plain)}</b>{FuriganaHtml(SpanFurigana(Slice(sentence, end, null), sentenceSegments[1]), plain)}";
         }
-        string FirstDictionary() => glossaries.Count > 0 ? Str(glossaries[0]["dictionary"]) : string.Empty;
-        string Alias(string dictionary) => request["dictionaryAliases"] is JsonObject aliases && aliases.ContainsKey(dictionary)
-            ? Str(aliases[dictionary]) : dictionary;
-        string RawPageUrl() => request["pageUrl"] is JsonValue u && u.GetValueKind() == JsonValueKind.String ? u.GetValue<string>().Trim() : string.Empty;
-        string PageUrlPlain() => EscapeHtml(RawPageUrl());
+        string FirstDict() => glossaries.Count > 0 ? Str(glossaries[0]["dictionary"]) : "";
+        string Alias(string d) => request["dictionaryAliases"] is JsonObject a && a.ContainsKey(d) ? Str(a[d]) : d;
+        string RawPageUrl() => request["pageUrl"] is JsonValue u && u.GetValueKind() == JsonValueKind.String ? u.GetValue<string>().Trim() : "";
         string PageUrlLink()
         {
             var raw = RawPageUrl();
-            if (raw.Length == 0 || raw.Any(c => c < 0x20 || c == 0x7f))
-                return string.Empty;
-            if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0)
-                return string.Empty;
-            var escaped = EscapeHtml(raw);
-            return $"<a href=\"{escaped}\">{escaped}</a>";
+            if (raw.Length == 0 || raw.Any(c => c < 0x20 || c == 0x7f) || !Uri.TryCreate(raw, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.UserInfo.Length > 0) return "";
+            var esc = EscapeHtml(raw);
+            return $"<a href=\"{esc}\">{esc}</a>";
         }
-        var frequencies = (term["frequencies"] as JsonArray ?? []).OfType<JsonObject>().ToList();
-        var pitches = (term["pitches"] as JsonArray ?? []).OfType<JsonObject>().ToList();
 
         var table = new Dictionary<string, Func<string>>
         {
-            ["expression"] = () => EscapeHtml(expression),
-            ["reading"] = () => EscapeHtml(reading),
-            // The plugin's requests carry no native kanji entries, so the kanji markers are empty, as live.
-            ["character"] = () => string.Empty, ["onyomi"] = () => string.Empty, ["kunyomi"] = () => string.Empty,
-            ["stroke-count"] = () => string.Empty,
+            ["expression"] = () => EscapeHtml(expression), ["reading"] = () => EscapeHtml(reading),
+            ["character"] = () => "", ["onyomi"] = () => "", ["kunyomi"] = () => "", ["stroke-count"] = () => "",
             ["furigana"] = () => FuriganaHtml(TermFurigana(expression, reading, term["furigana"]), false),
             ["furigana-plain"] = () => FuriganaHtml(TermFurigana(expression, reading, term["furigana"]), true),
-            ["dictionary"] = () => EscapeHtml(FirstDictionary()),
-            ["dictionary-alias"] = () => EscapeHtml(Alias(FirstDictionary())),
-            ["glossary"] = () => definition(new DefinitionOptions()),
-            ["glossary-brief"] = () => definition(new DefinitionOptions(Brief: true)),
-            ["glossary-no-dictionary"] = () => definition(new DefinitionOptions(NoDictionary: true)),
-            ["glossary-plain"] = () => definition(new DefinitionOptions(Plain: true)),
-            ["glossary-plain-no-dictionary"] = () => definition(new DefinitionOptions(Plain: true, NoDictionary: true)),
-            ["glossary-first"] = () => definition(new DefinitionOptions(FirstOnly: true)),
-            ["glossary-first-brief"] = () => definition(new DefinitionOptions(FirstOnly: true, Brief: true)),
-            ["glossary-first-no-dictionary"] = () => definition(new DefinitionOptions(FirstOnly: true, NoDictionary: true)),
-            ["conjugation"] = () => (request["trace"] as JsonArray ?? []).Select(step => EscapeHtml(Str(step?["name"]))).ToList() is { Count: > 0 } steps
-                ? string.Join(" « ", steps) : EscapeHtml(Str(term["rules"])),
-            ["part-of-speech"] = () => UniqueTokens(new[] { Str(term["rules"]) }.Concat(glossaries.Select(g => Str(g["termTags"]))))
-                .Select(tag => EscapeHtml(PartsOfSpeech.GetValueOrDefault(tag, tag))).ToList() is { Count: > 0 } labels
-                ? string.Join(", ", labels) : "Unknown",
-            ["tags"] = () => string.Join(", ", UniqueTokens(glossaries.SelectMany(g =>
-                    DefinitionTagNames(g).Append(Str(g["termTags"]))))
-                .Select(tag => $"<span class=\"tag\" data-details=\"{EscapeHtml(tag)}\">{EscapeHtml(tag)}</span>")),
-            ["phonetic-transcriptions"] = () => pitches.SelectMany(g => (g["transcriptions"] as JsonArray ?? []).Select(Str)).Where(t => t.Length > 0)
-                .Select(t => $"<li class=\"pronunciation\" data-pronunciation-type=\"phonetic-transcription\">{EscapeHtml(t)}</li>").ToList() is { Count: > 0 } items
-                ? $"<ul>{string.Concat(items)}</ul>" : string.Empty,
+            ["dictionary"] = () => EscapeHtml(FirstDict()), ["dictionary-alias"] = () => EscapeHtml(Alias(FirstDict())),
+            ["conjugation"] = () => (request["trace"] as JsonArray ?? []).Select(s => EscapeHtml(Str(s?["name"]))).ToList() is { Count: > 0 } st ? string.Join(" « ", st) : EscapeHtml(Str(term["rules"])),
+            ["part-of-speech"] = () => UniqueTokens(glossaries.Select(g => Str(g["termTags"])).Prepend(Str(term["rules"]))).Select(t => EscapeHtml(PartsOfSpeech.GetValueOrDefault(t, t))).ToList() is { Count: > 0 } lb ? string.Join(", ", lb) : "Unknown",
+            ["tags"] = () => string.Join(", ", UniqueTokens(glossaries.SelectMany(g => DefinitionTagNames(g).Append(Str(g["termTags"])))).Select(t => $"<span class=\"tag\" data-details=\"{EscapeHtml(t)}\">{EscapeHtml(t)}</span>")),
+            ["phonetic-transcriptions"] = () => pitches.SelectMany(g => (g["transcriptions"] as JsonArray ?? []).Select(Str)).Where(t => t.Length > 0).Select(t => $"<li class=\"pronunciation\" data-pronunciation-type=\"phonetic-transcription\">{EscapeHtml(t)}</li>").ToList() is { Count: > 0 } items ? $"<ul>{string.Concat(items)}</ul>" : "",
             ["popup-selection-text"] = () => EscapeHtml(Str(request["popupSelectionText"])).Replace("\n", "<br>\n"),
-            ["search-query"] = () => EscapeHtml(Str(request["searchQuery"])),
-            ["document-title"] = () => EscapeHtml(Str(request["documentTitle"])),
+            ["search-query"] = () => EscapeHtml(Str(request["searchQuery"])), ["document-title"] = () => EscapeHtml(Str(request["documentTitle"])),
             ["miscinfo"] = () => EscapeHtml(Str(request["miscInfo"]) is { Length: > 0 } misc ? misc : Str(request["documentTitle"])),
-            ["url"] = PageUrlLink,
-            ["url-plain"] = PageUrlPlain,
-            ["sentence"] = Sentence,
-            ["sentence-furigana"] = () => SentenceFurigana(false),
-            ["sentence-furigana-plain"] = () => SentenceFurigana(true),
+            ["url"] = PageUrlLink, ["url-plain"] = () => EscapeHtml(RawPageUrl()),
+            ["sentence"] = Sentence, ["sentence-furigana"] = () => SentenceFurigana(false), ["sentence-furigana-plain"] = () => SentenceFurigana(true),
             ["cloze-prefix"] = () => Parts()[0], ["cloze-body"] = () => Parts()[1], ["cloze-suffix"] = () => Parts()[2],
             ["frequencies"] = () => FrequencyHtml(frequencies, Alias),
             ["frequency-harmonic-rank"] = () => FrequencyAggregate(frequencies, "rank-based", true),
@@ -244,231 +196,164 @@ public static partial class AnkiFields
             ["frequency-average-rank"] = () => FrequencyAggregate(frequencies, "rank-based", false),
             ["frequency-average-occurrence"] = () => FrequencyAggregate(frequencies, "occurrence-based", false),
             ["pitch"] = () => PitchHtml(pitches),
-            ["pitch-position"] = () => string.Join(", ", pitches.SelectMany(g => (g["pitches"] as JsonArray ?? []).OfType<JsonObject>())
-                .Select(PitchDownstep).Distinct()),
+            ["pitch-position"] = () => string.Join(", ", pitches.SelectMany(g => (g["pitches"] as JsonArray ?? []).OfType<JsonObject>()).Select(PitchDownstep).Distinct()),
             ["pitch-accent-categories"] = () => PitchCategories(expression, reading, Str(term["rules"]), pitches),
-            ["pitch-accent-graphs"] = () => PitchAccentGraph.Render(reading.Length > 0 ? reading : expression, pitches, showMoraText: false),
-            ["pitch-accent-graphs-jj"] = () => PitchAccentGraph.Render(reading.Length > 0 ? reading : expression, pitches, showMoraText: true),
-            ["audio"] = () => audio,
-            ["screenshot"] = () => Screenshot(request),
-            ["sentence-audio"] = () => request["sentenceAudio"]?["filename"] is JsonValue f && Str(f).Length > 0 && !Unavailable(request, "sentence-audio")
-                ? $"[sound:{EscapeHtml(Str(f))}]" : string.Empty,
-            ["gif"] = () => request["gif"]?["filename"] is JsonValue g && Str(g).Length > 0
-                ? Unavailable(request, "gif") ? string.Empty : $"<img src=\"{EscapeHtml(Str(g))}\">"
-                : Screenshot(request),
+            ["pitch-accent-graphs"] = () => PitchAccentGraph.Render(reading.Length > 0 ? reading : expression, pitches, false),
+            ["pitch-accent-graphs-jj"] = () => PitchAccentGraph.Render(reading.Length > 0 ? reading : expression, pitches, true),
+            ["audio"] = () => audio, ["screenshot"] = () => Screenshot(request),
+            ["sentence-audio"] = () => request["sentenceAudio"]?["filename"] is JsonValue f && Str(f).Length > 0 && !Unavailable(request, "sentence-audio") ? $"[sound:{EscapeHtml(Str(f))}]" : "",
+            ["gif"] = () => request["gif"]?["filename"] is JsonValue g && Str(g).Length > 0 ? Unavailable(request, "gif") ? "" : $"<img src=\"{EscapeHtml(Str(g))}\">" : Screenshot(request),
         };
 
         var values = new Dictionary<string, string>();
         var glossaryMarkers = templates.Values.SelectMany(t => MarkerNames(t.Value)).Where(n => n.StartsWith(GlossaryMarkerPrefix, StringComparison.Ordinal)).ToHashSet();
-        Dictionary<string, DefinitionOptions>? dynamicGlossaries = null;
-        Dictionary<string, (string Dictionary, bool Numeric)>? dynamicFrequencies = null;
+        Dictionary<string, DefinitionOptions>? dynGloss = null;
+        Dictionary<string, (string Dictionary, bool Numeric)>? dynFreq = null;
+
         string ValueFor(string name)
         {
             if (ValueAliases.TryGetValue(name, out var alias)) return ValueFor(alias);
             if (values.TryGetValue(name, out var cached)) return cached;
-            var value = string.Empty;
-            if (table.TryGetValue(name, out var compute)) value = compute();
+            var val = "";
+            if (StaticGlossaryOptions.TryGetValue(name, out var glossOpt)) val = definition(glossOpt);
+            else if (table.TryGetValue(name, out var fn)) val = fn();
             else if (name.StartsWith(GlossaryMarkerPrefix, StringComparison.Ordinal))
             {
-                dynamicGlossaries ??= DynamicGlossaries(request, glossaries, glossaryMarkers);
-                if (dynamicGlossaries.TryGetValue(name, out var options)) value = definition(options);
+                dynGloss ??= DynamicGlossaries(request, glossaries, glossaryMarkers);
+                if (dynGloss.TryGetValue(name, out var opt)) val = definition(opt);
             }
             else if (name.StartsWith("single-frequency-", StringComparison.Ordinal))
             {
-                dynamicFrequencies ??= DynamicFrequencies(request);
-                if (dynamicFrequencies.TryGetValue(name, out var variant)) value = SingleFrequency(frequencies, variant.Dictionary, variant.Numeric, Alias);
+                dynFreq ??= DynamicFrequencies(request);
+                if (dynFreq.TryGetValue(name, out var v)) val = SingleFrequency(frequencies, v.Dictionary, v.Numeric, Alias);
             }
-            values[name] = value;
-            return value;
+            return values[name] = val;
         }
 
         var fields = new Dictionary<string, string>();
-        foreach (var (field, template) in templates)
-        {
-            var markers = new Dictionary<string, string>();
-            foreach (var name in MarkerNames(template.Value)) markers[name] = ValueFor(name);
-            fields[field] = Render(template.Value, markers);
-        }
+        foreach (var (field, tpl) in templates)
+            fields[field] = Render(tpl.Value, MarkerNames(tpl.Value).Distinct().ToDictionary(n => n, ValueFor));
         return fields;
     }
 
-    private static bool Unavailable(JsonObject request, string kind) =>
-        (request["captureUnavailable"] as JsonArray ?? []).Any(n => Str(n) == kind);
-
-    private static string Screenshot(JsonObject request) =>
-        request["screenshot"]?["filename"] is JsonValue f && Str(f).Length > 0 && !Unavailable(request, "screenshot")
-            ? $"<img src=\"{EscapeHtml(Str(f))}\">" : string.Empty;
-
-    private static IEnumerable<string> DefinitionTagNames(JsonObject glossary) => glossary["tags"] is JsonArray tags
-        ? tags.Select(t => Str(t?["name"])) : AnkiGlossary.ParseTagList(Str(glossary["definitionTags"]));
-
-    // Tags split on spaces and commas, each once.
-    private static List<string> UniqueTokens(IEnumerable<string> values) =>
-        values.SelectMany(v => Regex.Split(v, "[ ,]+").Where(t => t.Length > 0)).Distinct().ToList();
-
-    // ------------------------------------------------------------- frequency
+    private static bool Unavailable(JsonObject req, string kind) => (req["captureUnavailable"] as JsonArray ?? []).Any(n => Str(n) == kind);
+    private static string Screenshot(JsonObject req) => req["screenshot"]?["filename"] is JsonValue f && Str(f).Length > 0 && !Unavailable(req, "screenshot") ? $"<img src=\"{EscapeHtml(Str(f))}\">" : "";
+    private static IEnumerable<string> DefinitionTagNames(JsonObject g) => g["tags"] is JsonArray t ? t.Select(x => Str(x?["name"])) : AnkiGlossary.ParseTagList(Str(g["definitionTags"]));
+    private static List<string> UniqueTokens(IEnumerable<string> vals) => vals.SelectMany(v => TokenSplitRegex().Split(v).Where(t => t.Length > 0)).Distinct().ToList();
 
     private static string FrequencyHtml(List<JsonObject> groups, Func<string, string> alias)
     {
-        var items = groups.SelectMany(group =>
+        var items = groups.SelectMany(g =>
         {
-            var name = alias(Str(group["dictionary"]));
-            return (group["frequencies"] as JsonArray ?? []).OfType<JsonObject>().Select(value =>
-            {
-                var display = value["displayValue"] is JsonValue d && d.GetValueKind() == JsonValueKind.String ? d.GetValue<string>() : JsNumber.Format(JsonNumber.Or(value["value"], 0));
-                return $"<li>{EscapeHtml(name)}: {EscapeHtml(display)}</li>";
-            });
+            var name = alias(Str(g["dictionary"]));
+            return (g["frequencies"] as JsonArray ?? []).OfType<JsonObject>().Select(v =>
+                $"<li>{EscapeHtml(name)}: {EscapeHtml(v["displayValue"] is JsonValue d && d.GetValueKind() == JsonValueKind.String ? d.GetValue<string>() : JsNumber.Format(JsonUtil.Number(v["value"], 0)))}</li>");
         }).ToList();
-        return items.Count == 0 ? string.Empty : $"<ul style=\"text-align: left;\">{string.Concat(items)}</ul>";
+        return items.Count == 0 ? "" : $"<ul style=\"text-align: left;\">{string.Concat(items)}</ul>";
     }
 
-    /// <summary>HDGlossary.frequencyNumber: the display value's leading digits, else the value.</summary>
     public static double FrequencyNumber(JsonObject frequency)
     {
-        var display = frequency["displayValue"] is JsonValue d && d.GetValueKind() == JsonValueKind.String ? Regex.Match(d.GetValue<string>(), @"^\d+") : null;
-        var number = display is { Success: true } && double.TryParse(display.Value, out var parsed) ? parsed : 0;
-        return number > 0 ? number : JsonNumber.Or(frequency["value"], double.NaN);
+        var m = frequency["displayValue"] is JsonValue d && d.GetValueKind() == JsonValueKind.String ? LeadingDigitsRegex().Match(d.GetValue<string>()) : null;
+        return m is { Success: true } && double.TryParse(m.Value, out var n) && n > 0 ? n : JsonUtil.Number(frequency["value"], double.NaN);
     }
-
-    private static bool ModeMatches(string? mode, string requested) => mode is not ("rank-based" or "occurrence-based") || mode == requested;
 
     private static string FrequencyAggregate(List<JsonObject> groups, string mode, bool harmonic)
     {
-        var numbers = new List<double>();
+        var nums = new List<double>();
         var seen = new HashSet<string>();
-        foreach (var group in groups.Where(g => ModeMatches(g["frequencyMode"] is JsonValue m && m.GetValueKind() == JsonValueKind.String ? m.GetValue<string>() : null, mode)))
+        foreach (var g in groups)
         {
-            if (!seen.Add(Str(group["dictionary"]))) continue;
-            var first = (group["frequencies"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault();
-            var value = first is null ? double.NaN : FrequencyNumber(first);
-            if (double.IsFinite(value) && value > 0) numbers.Add(value);
+            var gm = g["frequencyMode"] is JsonValue m && m.GetValueKind() == JsonValueKind.String ? m.GetValue<string>() : null;
+            if (gm is "rank-based" or "occurrence-based" && gm != mode) continue;
+            if (!seen.Add(Str(g["dictionary"]))) continue;
+            var first = (g["frequencies"] as JsonArray ?? []).OfType<JsonObject>().FirstOrDefault();
+            var val = first is null ? double.NaN : FrequencyNumber(first);
+            if (double.IsFinite(val) && val > 0) nums.Add(val);
         }
-        if (numbers.Count == 0) return mode == "rank-based" ? "9999999" : "0";
-        var total = numbers.Sum(v => harmonic ? 1 / v : v);
-        return JsNumber.Format(Math.Floor(harmonic ? numbers.Count / total : total / numbers.Count));
+        if (nums.Count == 0) return mode == "rank-based" ? "9999999" : "0";
+        var total = nums.Sum(v => harmonic ? 1 / v : v);
+        return JsNumber.Format(Math.Floor(harmonic ? nums.Count / total : total / nums.Count));
     }
 
     private static Dictionary<string, (string, bool)> DynamicFrequencies(JsonObject request)
     {
-        var variants = new Dictionary<string, (string, bool)>();
-        foreach (var dictionary in (request["frequencyDictionaries"] as JsonArray ?? []).Select(Str))
-        {
-            var key = DictionaryMarker(dictionary);
-            if (key.Length == 0) continue;
-            variants[$"single-frequency-number-{key}"] = (dictionary, true);
-            variants[$"single-frequency-{key}"] = (dictionary, false);
-        }
-        return variants;
+        var v = new Dictionary<string, (string, bool)>();
+        foreach (var d in (request["frequencyDictionaries"] as JsonArray ?? []).Select(Str))
+            if (DictionaryMarker(d) is { Length: > 0 } k) { v[$"single-frequency-number-{k}"] = (d, true); v[$"single-frequency-{k}"] = (d, false); }
+        return v;
     }
 
-    private static string SingleFrequency(List<JsonObject> frequencies, string dictionary, bool numeric, Func<string, string> alias)
+    private static string SingleFrequency(List<JsonObject> freqs, string dict, bool numeric, Func<string, string> alias)
     {
-        var groups = frequencies.Where(g => Str(g["dictionary"]) == dictionary && (g["frequencies"] as JsonArray)?.Count > 0).ToList();
-        if (!numeric) return FrequencyHtml(groups, alias);
-        var value = groups.Count > 0 ? FrequencyNumber((JsonObject)groups[0]["frequencies"]![0]!) : 0;
-        return value > 0 ? JsNumber.Format(value) : string.Empty;
+        var g = freqs.Where(x => Str(x["dictionary"]) == dict && (x["frequencies"] as JsonArray)?.Count > 0).ToList();
+        if (!numeric) return FrequencyHtml(g, alias);
+        var val = g.Count > 0 ? FrequencyNumber((JsonObject)g[0]["frequencies"]![0]!) : 0;
+        return val > 0 ? JsNumber.Format(val) : "";
     }
 
-    // ------------------------------------------------------------------- pitch
-
-    private static string PitchHtml(List<JsonObject> groups) => string.Join("<br>", groups.Select(group =>
+    private static string PitchHtml(List<JsonObject> groups) => string.Join("<br>", groups.Select(g =>
     {
-        var descriptions = (group["pitches"] as JsonArray ?? []).OfType<JsonObject>().Select(pitch =>
+        var desc = (g["pitches"] as JsonArray ?? []).OfType<JsonObject>().Select(p =>
         {
-            var details = new List<string>();
-            var nasal = (pitch["nasal"] as JsonArray ?? []).Select(n => JsNumber.Format(JsonNumber.Or(n, 0))).ToList();
-            var devoice = (pitch["devoice"] as JsonArray ?? []).Select(n => JsNumber.Format(JsonNumber.Or(n, 0))).ToList();
+            var details = new List<string>(2);
+            var nasal = (p["nasal"] as JsonArray ?? []).Select(n => JsNumber.Format(JsonUtil.Number(n, 0))).ToList();
+            var devoice = (p["devoice"] as JsonArray ?? []).Select(n => JsNumber.Format(JsonUtil.Number(n, 0))).ToList();
             if (nasal.Count > 0) details.Add($"nasal {string.Join(",", nasal)}");
             if (devoice.Count > 0) details.Add($"devoice {string.Join(",", devoice)}");
-            var pattern = Str(pitch["pattern"]);
-            return (pattern.Length > 0 ? pattern : $"position {JsNumber.Format(JsonNumber.Or(pitch["position"], 0))}")
-                   + (details.Count > 0 ? $" ({string.Join("; ", details)})" : string.Empty);
-        }).ToList();
-        descriptions.AddRange((group["transcriptions"] as JsonArray ?? []).Select(Str));
-        return descriptions.Count > 0 ? $"<b>{EscapeHtml(Str(group["dictionary"]))}</b>: {string.Join(", ", descriptions.Select(EscapeHtml))}" : string.Empty;
+            var pat = Str(p["pattern"]);
+            return (pat.Length > 0 ? pat : $"position {JsNumber.Format(JsonUtil.Number(p["position"], 0))}") + (details.Count > 0 ? $" ({string.Join("; ", details)})" : "");
+        }).Concat((g["transcriptions"] as JsonArray ?? []).Select(Str)).ToList();
+        return desc.Count > 0 ? $"<b>{EscapeHtml(Str(g["dictionary"]))}</b>: {string.Join(", ", desc.Select(EscapeHtml))}" : "";
     }).Where(s => s.Length > 0));
 
-    private static object PitchPositions(JsonObject pitch) =>
-        Str(pitch["pattern"]) is { Length: > 0 } pattern ? pattern : JsonNumber.Or(pitch["position"], double.NaN);
+    private static object PitchPositions(JsonObject pitch) => Str(pitch["pattern"]) is { Length: > 0 } pat ? pat : JsonUtil.Number(pitch["position"], double.NaN);
 
-    /// <summary>HDGlossary.pitchAccentDownstep: the downstep mora, or each one of a pattern.</summary>
     public static string PitchDownstep(JsonObject pitch)
     {
-        var positions = PitchPositions(pitch);
-        if (positions is string pattern)
+        if (PitchPositions(pitch) is string pat)
         {
-            var downsteps = new List<int>();
-            for (var i = 1; i < pattern.Length; i++)
-                if (pattern[i - 1] == 'H' && pattern[i] == 'L') downsteps.Add(i);
-            if (downsteps.Count == 0) downsteps.Add(pattern.StartsWith('L') ? 0 : -1);
-            return string.Join(",", downsteps);
+            var ds = new List<int>();
+            for (var i = 1; i < pat.Length; i++) if (pat[i - 1] == 'H' && pat[i] == 'L') ds.Add(i);
+            if (ds.Count == 0) ds.Add(pat.StartsWith('L') ? 0 : -1);
+            return string.Join(",", ds);
         }
-        return JsNumber.Format((double)positions);
+        return JsNumber.Format((double)PitchPositions(pitch));
     }
 
-    private static readonly Regex VerbEnding = new("[うくぐすずつづぬふぶむゆるウクグスズツヅヌフブムユル]$");
-    private static readonly Regex SuruEnding = new(@"(?:する|為る|ずる|(?:[㐀-䶿一-鿿豈-﫿]|[\uD840-\uD87E][\uDC00-\uDFFF])[すず])$");
-    private static readonly (string Rule, Regex Ending)[] DictionaryFormEndings =
-    [
-        ("v1", VerbEnding), ("v5", VerbEnding), ("vk", VerbEnding), ("vs", SuruEnding), ("vz", SuruEnding), ("adj-i", new Regex("[いイ]$")),
-    ];
-    private static readonly HashSet<string> SmallKana = "ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ".Select(c => c.ToString()).ToHashSet();
-
-    private static int MoraCount(string reading)
-    {
-        var count = 0;
-        foreach (var rune in reading.Normalize(NormalizationForm.FormC).EnumerateRunes())
-        {
-            var text = rune.ToString();
-            var mark = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(rune.Value) is
-                System.Globalization.UnicodeCategory.NonSpacingMark or System.Globalization.UnicodeCategory.SpacingCombiningMark or System.Globalization.UnicodeCategory.EnclosingMark;
-            if (count > 0 && (SmallKana.Contains(text) || mark)) continue;
-            count++;
-        }
-        return count;
-    }
-
-    /// <summary>HDGlossary.pitchAccentCategory.</summary>
     public static string? PitchCategory(string reading, JsonObject pitch, IReadOnlyCollection<string> wordClasses, string expression)
     {
         var first = PitchDownstep(pitch).Split(',')[0];
-        var position = double.TryParse(first, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var p) ? p : double.NaN;
-        if (position == 0) return "heiban";
-        if (double.IsNaN(position) || position < 0) return null;
-        if (PitchPositions(pitch) is string pattern && pattern.IndexOf('H', (int)position) >= 0) return null;
-        var classes = wordClasses.ToHashSet();
-        if (!(classes.Contains("vs") && classes.Contains("n")) && DictionaryFormEndings.Any(e => classes.Contains(e.Rule) && e.Ending.IsMatch(expression)))
-            return "kifuku";
-        if (position == 1) return "atamadaka";
-        return position >= MoraCount(reading) ? "odaka" : "nakadaka";
+        var pos = double.TryParse(first, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) ? p : double.NaN;
+        if (pos == 0) return "heiban";
+        if (double.IsNaN(pos) || pos < 0) return null;
+        if (PitchPositions(pitch) is string pat && pat.IndexOf('H', (int)pos) >= 0) return null;
+        var cls = wordClasses.ToHashSet();
+        bool isKifuku = !(cls.Contains("vs") && cls.Contains("n"))
+            && (((cls.Contains("v1") || cls.Contains("v5") || cls.Contains("vk")) && VerbEndingRegex().IsMatch(expression))
+             || ((cls.Contains("vs") || cls.Contains("vz")) && SuruEndingRegex().IsMatch(expression))
+             || (cls.Contains("adj-i") && AdjIEndingRegex().IsMatch(expression)));
+        return isKifuku ? "kifuku" : pos == 1 ? "atamadaka" : pos >= PitchAccentGraph.SplitMorae(reading).Count ? "odaka" : "nakadaka";
     }
 
-    private static string PitchCategories(string expression, string reading, string rules, List<JsonObject> groups)
+    private static string PitchCategories(string expr, string reading, string rules, List<JsonObject> groups)
     {
-        var word = reading.Length > 0 ? reading : expression;
+        var word = reading.Length > 0 ? reading : expr;
         var classes = UniqueTokens([rules]);
         return string.Join(",", groups.SelectMany(g => (g["pitches"] as JsonArray ?? []).OfType<JsonObject>())
-            .Select(pitch => PitchCategory(word, pitch, classes, expression)).Where(c => c is not null).Distinct());
+            .Select(p => PitchCategory(word, p, classes, expr)).Where(c => c is not null).Distinct());
     }
 
-    // ---------------------------------------------------------------- furigana
+    private static string FuriganaHtml(IEnumerable<FuriganaSegment> segs, bool plain) => string.Concat(segs.Select((s, i) =>
+        s.Reading.Length == 0 ? EscapeHtml(s.Text)
+        : plain ? $"{(i > 0 ? " " : "")}{EscapeHtml(s.Text)}[{EscapeHtml(s.Reading)}]" : $"<ruby>{EscapeHtml(s.Text)}<rt>{EscapeHtml(s.Reading)}</rt></ruby>"));
 
-    private static string FuriganaHtml(IEnumerable<FuriganaSegment> segments, bool plain) =>
-        string.Concat(segments.Select((segment, index) =>
-        {
-            if (segment.Reading.Length == 0) return EscapeHtml(segment.Text);
-            return plain ? $"{(index > 0 ? " " : string.Empty)}{EscapeHtml(segment.Text)}[{EscapeHtml(segment.Reading)}]"
-                : $"<ruby>{EscapeHtml(segment.Text)}<rt>{EscapeHtml(segment.Reading)}</rt></ruby>";
-        }));
-
-    /// <summary>HDGlossary.termFurigana: the engine's split when it spells the expression, else the local one.</summary>
     public static IReadOnlyList<FuriganaSegment> TermFurigana(string expression, string reading, JsonNode? furigana)
     {
-        if (furigana is JsonArray { Count: > 0 } array && array.All(s => s?["text"] is JsonValue t && t.GetValueKind() == JsonValueKind.String
-                && s["reading"] is JsonValue r && r.GetValueKind() == JsonValueKind.String))
+        if (furigana is JsonArray { Count: > 0 } arr && arr.All(s => s?["text"] is JsonValue t && t.GetValueKind() == JsonValueKind.String && s["reading"] is JsonValue r && r.GetValueKind() == JsonValueKind.String))
         {
-            var segments = array.Select(s => new FuriganaSegment(Str(s!["text"]), Str(s["reading"]))).ToList();
-            if (string.Concat(segments.Select(s => s.Text)) == expression) return segments;
+            var segs = arr.Select(s => new FuriganaSegment(Str(s!["text"]), Str(s["reading"]))).ToList();
+            if (string.Concat(segs.Select(s => s.Text)) == expression) return segs;
         }
         return SegmentFurigana(expression, reading);
     }
@@ -476,59 +361,40 @@ public static partial class AnkiFields
     public static IReadOnlyList<FuriganaSegment> SegmentFurigana(string expression, string reading) =>
         KanjiFurigana.Distribute(expression, reading) ?? [new FuriganaSegment(expression, reading)];
 
-    /// <summary>HDGlossary.matchedFurigana: the furigana of the text a lookup matched for the term.</summary>
     public static IReadOnlyList<FuriganaSegment> MatchedFurigana(string expression, string reading, JsonNode? furigana, string matched)
     {
         if (matched == expression) return TermFurigana(expression, reading, furigana);
-        int StemLength(string text)
+        int Stem(string text)
         {
-            var length = 0;
-            while (length < text.Length && length < matched.Length
-                   && KanjiFurigana.ToHiragana(text[length].ToString()) == KanjiFurigana.ToHiragana(matched[length].ToString())) length++;
-            return length;
+            var len = 0;
+            while (len < text.Length && len < matched.Length && KanjiFurigana.ToHiragana(text[len].ToString()) == KanjiFurigana.ToHiragana(matched[len].ToString())) len++;
+            return len;
         }
-        var stem = StemLength(expression);
-        var readingStem = StemLength(reading);
-        if (readingStem > 0 && readingStem >= stem) return [new FuriganaSegment(matched, string.Empty)];
+        int stem = Stem(expression), rStem = Stem(reading);
+        if (rStem > 0 && rStem >= stem) return [new FuriganaSegment(matched, "")];
         var ending = expression[stem..];
         if (stem == 0 || !reading.EndsWith(ending, StringComparison.Ordinal)) return [new FuriganaSegment(matched, reading)];
-        return [.. SegmentFurigana(expression[..stem], reading[..(reading.Length - ending.Length)]), new FuriganaSegment(matched[stem..], string.Empty)];
+        return [.. SegmentFurigana(expression[..stem], reading[..(reading.Length - ending.Length)]), new FuriganaSegment(matched[stem..], "")];
     }
 
-    // The furigana of text from its hd_segment spans: each word read as its first headword.
     private static List<FuriganaSegment> SpanFurigana(string text, IReadOnlyList<JsonObject> spans)
     {
-        var segments = new List<FuriganaSegment>();
-        var position = 0;
+        var segs = new List<FuriganaSegment>();
+        var pos = 0;
         foreach (var span in spans)
         {
-            var start = (int)JsonNumber.Or(span["start"], 0);
-            var length = (int)JsonNumber.Or(span["length"], 0);
-            if (start > position) segments.Add(new FuriganaSegment(Slice(text, position, start), string.Empty));
-            var candidate = (span["candidates"] as JsonArray)?.FirstOrDefault();
-            segments.AddRange(MatchedFurigana(Str(candidate?["expression"]), Str(candidate?["reading"]), null, Slice(text, start, start + length)));
-            position = start + length;
+            int start = (int)JsonUtil.Number(span["start"], 0), len = (int)JsonUtil.Number(span["length"], 0);
+            if (start > pos) segs.Add(new FuriganaSegment(Slice(text, pos, start), ""));
+            var cand = (span["candidates"] as JsonArray)?.FirstOrDefault();
+            segs.AddRange(MatchedFurigana(Str(cand?["expression"]), Str(cand?["reading"]), null, Slice(text, start, start + len)));
+            pos = start + len;
         }
-        if (position < text.Length) segments.Add(new FuriganaSegment(Slice(text, position, null), string.Empty));
-        return segments;
+        if (pos < text.Length) segs.Add(new FuriganaSegment(Slice(text, pos, null), ""));
+        return segs;
     }
 
-    // ------------------------------------------------- single-glossary markers
-
-    /// <summary>anki-values.js dictionaryMarker: a title as a marker name.</summary>
-    public static string DictionaryMarker(string name)
-    {
-        var value = Regex.Replace(name, @"[_\s]", "-");
-        value = Regex.Replace(value, @"[^\p{L}\p{N}-]", string.Empty);
-        value = Regex.Replace(value, "-+", "-");
-        return value.Trim('-').ToLowerInvariant();
-    }
-
-    private static readonly (string Ending, DefinitionOptions Options)[] GlossaryVariants =
-    [
-        ("-brief", new DefinitionOptions(Brief: true)), ("-no-dictionary", new DefinitionOptions(NoDictionary: true)),
-        ("-plain", new DefinitionOptions(Plain: true)), ("-plain-no-dictionary", new DefinitionOptions(Plain: true, NoDictionary: true)),
-    ];
+    public static string DictionaryMarker(string name) =>
+        MultiDashRegex().Replace(NonMarkerCharRegex().Replace(SpaceOrUnderscoreRegex().Replace(name, "-"), ""), "-").Trim('-').ToLowerInvariant();
 
     private static Dictionary<string, DefinitionOptions> DynamicGlossaries(JsonObject request, List<JsonObject> glossaries, HashSet<string> requested)
     {
@@ -538,70 +404,48 @@ public static partial class AnkiFields
         foreach (var name in requested)
         {
             var key = name[GlossaryMarkerPrefix.Length..];
-            exact[key] = name;
-            bases.Add(key);
-            foreach (var (ending, options) in GlossaryVariants)
-            {
-                if (!key.EndsWith(ending, StringComparison.Ordinal)) continue;
-                var baseKey = key[..^ending.Length];
-                bases.Add(baseKey);
-                if (!variants.TryGetValue(baseKey, out var list)) variants[baseKey] = list = [];
-                list.Add((name, options));
-            }
+            exact[key] = name; bases.Add(key);
+            foreach (var (ending, opt) in GlossaryVariants)
+                if (key.EndsWith(ending, StringComparison.Ordinal))
+                {
+                    var bk = key[..^ending.Length]; bases.Add(bk);
+                    (variants.TryGetValue(bk, out var l) ? l : variants[bk] = []).Add((name, opt));
+                }
         }
         var aliases = request["dictionaryAliases"] as JsonObject;
         var ids = request["dictionaryIds"] as JsonObject;
-        var wantsId = bases.Any(k => Regex.IsMatch(k, "^id--[0-9a-f]{32}$"));
-        var descriptors = glossaries.Select(g => Str(g["dictionary"])).Distinct().Select(dictionary => (
-            Dictionary: dictionary,
-            Legacy: DictionaryMarker(dictionary),
-            Alias: aliases is not null && aliases.ContainsKey(dictionary) ? DictionaryMarker(Str(aliases[dictionary]).Normalize(NormalizationForm.FormKC)) : string.Empty,
-            Id: wantsId && Regex.IsMatch(Str(ids?[dictionary]), "^[0-9a-f]{32}$") ? $"id--{Str(ids![dictionary])}" : string.Empty)).ToList();
+        var wantsId = bases.Any(k => IdMarkerRegex().IsMatch(k));
+        var descriptors = glossaries.Select(g => Str(g["dictionary"])).Distinct().Select(d => (
+            Dictionary: d, Legacy: DictionaryMarker(d),
+            Alias: aliases is not null && aliases.ContainsKey(d) ? DictionaryMarker(Str(aliases[d]).Normalize(NormalizationForm.FormKC)) : "",
+            Id: wantsId && Hex32Regex().IsMatch(Str(ids?[d])) ? $"id--{Str(ids![d])}" : "")).ToList();
+
         var owners = new Dictionary<string, string?>();
-        void Claim(string key, string dictionary)
-        {
-            if (key.Length == 0 || !bases.Contains(key)) return;
-            if (!owners.ContainsKey(key)) owners[key] = dictionary;
-            else if (owners[key] != dictionary) owners[key] = null;
-        }
-        foreach (var d in descriptors)
-        {
-            Claim(d.Legacy, d.Dictionary);
-            if (d.Alias != d.Legacy) Claim(d.Alias, d.Dictionary);
-        }
+        void Claim(string k, string d) { if (k.Length > 0 && bases.Contains(k)) owners[k] = owners.TryGetValue(k, out var cur) ? (cur == d ? d : null) : d; }
+        foreach (var d in descriptors) { Claim(d.Legacy, d.Dictionary); if (d.Alias != d.Legacy) Claim(d.Alias, d.Dictionary); }
+
         var resolved = new Dictionary<string, DefinitionOptions>();
-        foreach (var phase in new[] { "legacy", "alias", "id" })
+        for (var phase = 0; phase < 3; phase++)
         {
-            string Identity((string Dictionary, string Legacy, string Alias, string Id) d)
+            string Key((string Dictionary, string Legacy, string Alias, string Id) d)
             {
-                var key = phase switch { "legacy" => d.Legacy, "alias" => d.Alias, _ => d.Id };
-                return phase != "alias" || (owners.TryGetValue(key, out var owner) && owner == d.Dictionary) ? key : string.Empty;
+                var k = phase == 0 ? d.Legacy : phase == 1 ? d.Alias : d.Id;
+                return phase != 1 || (owners.TryGetValue(k, out var owner) && owner == d.Dictionary) ? k : "";
             }
             foreach (var d in descriptors)
-            {
-                var key = Identity(d);
-                if (key.Length > 0 && exact.TryGetValue(key, out var name) && !resolved.ContainsKey(name))
-                    resolved[name] = new DefinitionOptions(Dictionary: d.Dictionary);
-            }
+                if (Key(d) is { Length: > 0 } k && exact.TryGetValue(k, out var n)) resolved.TryAdd(n, new DefinitionOptions(Dictionary: d.Dictionary));
             foreach (var d in descriptors)
-            {
-                var key = Identity(d);
-                if (key.Length == 0 || !variants.TryGetValue(key, out var matches)) continue;
-                foreach (var (name, options) in matches)
-                    if (!resolved.ContainsKey(name)) resolved[name] = options with { Dictionary = d.Dictionary };
-            }
+                if (Key(d) is { Length: > 0 } k && variants.TryGetValue(k, out var ms))
+                    foreach (var (n, opt) in ms) resolved.TryAdd(n, opt with { Dictionary = d.Dictionary });
         }
         return resolved;
     }
 
-    // ------------------------------------------------------------------ helpers
-
     private static string Slice(string text, int start, int? end)
     {
-        var a = Math.Clamp(start, 0, text.Length);
-        var b = Math.Clamp(end ?? text.Length, 0, text.Length);
-        return a >= b ? string.Empty : text[a..b];
+        int a = Math.Clamp(start, 0, text.Length), b = Math.Clamp(end ?? text.Length, 0, text.Length);
+        return a >= b ? "" : text[a..b];
     }
 
-    internal static string Str(JsonNode? node) => node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : string.Empty;
+    internal static string Str(JsonNode? node) => JsonUtil.Str(node);
 }

@@ -14,9 +14,22 @@
     <Description>Hover native Japanese dialogue, subtitles, battle talk, speech bubbles, chat, and frozen tooltips for Hachidori popups, audio, immersion stats, and one-click Anki mining with game media. Works standalone with built-in Yomitan dictionaries or linked with the Hachidori browser extension.</Description>
     <Tags>japanese;dictionary;yomitan;anki;language learning</Tags>
     <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ThemePackDirectory>$(BaseIntermediateOutputPath)themes\</ThemePackDirectory>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.Collections.Concurrent" />
+    <Using Include="System.Diagnostics" />
+    <Using Include="System.Globalization" />
+    <Using Include="System.Numerics" />
+    <Using Include="System.Runtime.InteropServices" />
+    <Using Include="System.Text" />
+    <Using Include="System.Text.Json" />
+    <Using Include="System.Text.Json.Nodes" />
+    <Using Include="System.Text.RegularExpressions" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- Hachidori's popup theme stylesheets, synced by scripts/sync_hachidori_themes.py.

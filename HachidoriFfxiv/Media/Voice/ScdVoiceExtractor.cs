@@ -1,229 +1,124 @@
-using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
-using System.IO;
 using Lumina.Data.Files;
 using Lumina.Data.Parsing.Scd;
 using NVorbis;
 
 namespace HachidoriFfxiv.Media;
 
-/// <summary>
-/// Decodes FFXIV voice <see cref="ScdFile"/> entries directly to mono float PCM (MS-ADPCM, Ogg Vorbis,
-/// or MP3), used when the live WASAPI loopback buffer was overlapped by the plugin's own pronunciation audio.
-/// </summary>
+/// <summary>Shared Ogg/Vorbis header, multi-channel downmix, and linear resampling helpers for SCD audio.</summary>
+internal static class ScdAudio
+{
+    internal static bool IsOgg(ReadOnlySpan<byte> data) => data.Length >= 28 && data[..4].SequenceEqual("OggS"u8);
+
+    internal static bool TryReadVorbisHeader(byte[]? oggData, out int sampleRate, out int channels, out long totalSamples)
+    {
+        (sampleRate, channels, totalSamples) = (0, 0, 0);
+        if (oggData is null || !IsOgg(oggData)) return false;
+        using var ms = new MemoryStream(oggData, writable: false);
+        using var reader = new VorbisReader(ms, closeOnDispose: false);
+        (sampleRate, channels, totalSamples) = (reader.SampleRate, reader.Channels, reader.TotalSamples);
+        return sampleRate > 0 && channels > 0 && totalSamples > 0;
+    }
+
+    internal static void DownmixInterleaved(ReadOnlySpan<float> interleaved, int frames, int channels, Span<float> dst)
+    {
+        var inv = 1f / channels;
+        for (var f = 0; f < frames; f++) { float sum = 0; var b = f * channels; for (var c = 0; c < channels; c++) sum += interleaved[b + c]; dst[f] = sum * inv; }
+    }
+
+    internal static void ResampleLinear(ReadOnlySpan<float> src, int srcRate, Span<float> dst, int dstRate)
+    {
+        if (src.Length == 0 || dst.Length == 0) return;
+        double step = (double)srcRate / dstRate; int last = src.Length - 1;
+        for (var i = 0; i < dst.Length; i++) { var pos = i * step; var idx = (int)pos; dst[i] = idx >= last ? src[last] : src[idx] + (src[idx + 1] - src[idx]) * (float)(pos - idx); }
+    }
+
+    internal static float[] ResampleExact(ReadOnlySpan<float> src, int srcRate, int dstLength, int dstRate) { var dst = new float[dstLength]; ResampleLinear(src, srcRate, dst, dstRate); return dst; }
+}
+
+/// <summary>Decodes FFXIV voice ScdFile entries directly to mono float PCM (MS-ADPCM, Ogg Vorbis, or MP3).</summary>
 public static class ScdVoiceExtractor
 {
-    private static readonly int[] AdaptationTable =
-    [
-        230, 230, 230, 230, 307, 409, 512, 614,
-        768, 614, 512, 409, 307, 230, 230, 230,
-    ];
+    private static readonly int[] AdaptationTable = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230];
+    private static readonly short[] DefaultCoefs = [256, 0, 512, -256, 0, 0, 192, 64, 240, 0, 460, -208, 392, -232];
 
-    private static readonly short[] DefaultCoefs =
-    [
-        256, 0,
-        512, -256,
-        0, 0,
-        192, 64,
-        240, 0,
-        460, -208,
-        392, -232,
-    ];
-
-    /// <summary>Decodes the first playable audio track of a voice <see cref="ScdFile"/> into mono float samples.</summary>
     public static unsafe (float[] Samples, int SampleRate)? TryDecode(ScdFile scd)
     {
-        if (scd.AudioDataCount <= 0)
-            return null;
-
+        if (scd.AudioDataCount <= 0) return null;
         try
         {
             var audio = scd.GetAudio(0);
-            var desc = audio.AudioBasicDesc;
-            var data = audio.AudioData;
-            if (data is null || data.Length == 0)
-                return null;
-
+            var (desc, data) = (audio.AudioBasicDesc, audio.AudioData);
+            if (data is not { Length: > 0 }) return null;
             switch (desc.Format)
             {
-                case AudioFormat.OggVorbis:
-                    return DecodeOggVorbis(data);
-
-                case AudioFormat.MsAdpcm:
-                    if (audio.AudioDataHeader is AdpcmWaveFormat adpcm)
-                    {
-                        var channels = adpcm.Channels > 0 ? adpcm.Channels : (int)desc.Channel;
-                        var rate = adpcm.SamplesPerSec > 0 ? (int)adpcm.SamplesPerSec : (int)desc.Rate;
-                        var coefCount = Math.Clamp((int)adpcm.NumCoef, 0, 7);
-                        Span<short> coefs = stackalloc short[14];
-                        if (coefCount > 0)
-                        {
-                            for (var i = 0; i < coefCount * 2; i++)
-                                coefs[i] = adpcm.Coef[i];
-                        }
-                        else
-                        {
-                            DefaultCoefs.CopyTo(coefs);
-                            coefCount = 7;
-                        }
-                        var samples = DecodeMsAdpcm(data, channels, adpcm.BlockAlign, adpcm.SamplesPerBlock, coefs[..(coefCount * 2)]);
-                        return samples is { Length: > 0 } && rate > 0 ? (samples, rate) : null;
-                    }
-                    return null;
-
-                case AudioFormat.Mp3:
-                    return AudioClips.DecodeAudio(data);
-
-                default:
-                    return null;
+                case AudioFormat.OggVorbis: return DecodeOggVorbis(data);
+                case AudioFormat.MsAdpcm when audio.AudioDataHeader is AdpcmWaveFormat adpcm:
+                    int channels = adpcm.Channels > 0 ? adpcm.Channels : (int)desc.Channel, rate = adpcm.SamplesPerSec > 0 ? (int)adpcm.SamplesPerSec : (int)desc.Rate, coefCount = Math.Clamp((int)adpcm.NumCoef, 0, 7);
+                    Span<short> coefs = stackalloc short[14];
+                    if (coefCount > 0) for (var i = 0; i < coefCount * 2; i++) coefs[i] = adpcm.Coef[i]; else { DefaultCoefs.CopyTo(coefs); coefCount = 7; }
+                    return DecodeMsAdpcm(data, channels, adpcm.BlockAlign, adpcm.SamplesPerBlock, coefs[..(coefCount * 2)]) is { Length: > 0 } samples && rate > 0 ? (samples, rate) : null;
+                case AudioFormat.Mp3: return AudioClips.DecodeAudio(data);
+                default: return null;
             }
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
-    /// <summary>Decodes an Ogg Vorbis stream into mono float samples.</summary>
     public static (float[] Samples, int SampleRate)? DecodeOggVorbis(byte[] oggData)
     {
-        if (oggData.Length < 28 || !oggData.AsSpan(0, 4).SequenceEqual("OggS"u8))
-            return null;
-
+        if (!ScdAudio.IsOgg(oggData)) return null;
         using var ms = new MemoryStream(oggData, writable: false);
         using var reader = new VorbisReader(ms, closeOnDispose: false);
-        var sampleRate = reader.SampleRate;
-        var channels = reader.Channels;
-        if (sampleRate <= 0 || channels <= 0)
-            return null;
-
-        var invChannels = 1f / channels;
-        var chunk = new float[4096 * channels];
-        var mono = new List<float>(reader.TotalSamples > 0 && reader.TotalSamples < 48000 * 120 ? (int)reader.TotalSamples : 48000);
-        int read;
-        while ((read = reader.ReadSamples(chunk, 0, chunk.Length)) > 0)
+        int sr = reader.SampleRate, ch = reader.Channels;
+        if (sr <= 0 || ch <= 0) return null;
+        var (chunk, mono) = (new float[4096 * ch], new List<float>(reader.TotalSamples is > 0 and < 48000 * 120 ? (int)reader.TotalSamples : 48000));
+        for (int read; (read = reader.ReadSamples(chunk, 0, chunk.Length)) > 0;)
         {
-            var frames = read / channels;
-            for (var f = 0; f < frames; f++)
-            {
-                float sum = 0;
-                var baseIdx = f * channels;
-                for (var c = 0; c < channels; c++)
-                    sum += chunk[baseIdx + c];
-                mono.Add(sum * invChannels);
-            }
+            int frames = read / ch, start = mono.Count;
+            CollectionsMarshal.SetCount(mono, start + frames);
+            ScdAudio.DownmixInterleaved(chunk, frames, ch, CollectionsMarshal.AsSpan(mono).Slice(start, frames));
         }
-        return mono.Count > 0 ? (mono.ToArray(), sampleRate) : null;
+        return mono.Count > 0 ? (mono.ToArray(), sr) : null;
     }
 
-    /// <summary>
-    /// Decodes Microsoft ADPCM (4-bit) blocks into mono float PCM in [-1, 1].
-    /// </summary>
-    public static float[]? DecodeMsAdpcm(
-        ReadOnlySpan<byte> data,
-        int channels,
-        int blockAlign,
-        int samplesPerBlock,
-        ReadOnlySpan<short> coefs)
+    public static float[]? DecodeMsAdpcm(ReadOnlySpan<byte> data, int channels, int blockAlign, int samplesPerBlock, ReadOnlySpan<short> coefs)
     {
-        if (data.Length == 0 || channels is < 1 or > 2 || blockAlign <= 0)
-            return null;
-
-        var headerBytes = 7 * channels;
-        if (blockAlign < headerBytes)
-            return null;
-
+        if (data.Length == 0 || channels is < 1 or > 2 || blockAlign < 7 * channels) return null;
         var coefTable = coefs.Length >= 2 ? coefs : DefaultCoefs;
         var numCoefs = coefTable.Length / 2;
-        if (numCoefs <= 0)
-            return null;
-
-        var maxSamplesInBlock = 2 + ((blockAlign - headerBytes) * 2) / channels;
-        var targetPerBlock = samplesPerBlock > 0 ? Math.Min(samplesPerBlock, maxSamplesInBlock) : maxSamplesInBlock;
-        var blockCount = (data.Length + blockAlign - 1) / blockAlign;
-        var output = new List<float>(blockCount * Math.Max(2, targetPerBlock));
-
-        Span<int> coef1 = stackalloc int[2];
-        Span<int> coef2 = stackalloc int[2];
-        Span<int> delta = stackalloc int[2];
-        Span<int> samp1 = stackalloc int[2];
-        Span<int> samp2 = stackalloc int[2];
-        var invChannels = 1f / (channels * 32768f);
+        if (numCoefs <= 0) return null;
+        int headerBytes = 7 * channels, maxInBlock = 2 + ((blockAlign - headerBytes) * 2) / channels, targetPerBlock = samplesPerBlock > 0 ? Math.Min(samplesPerBlock, maxInBlock) : maxInBlock;
+        var output = new List<float>(((data.Length + blockAlign - 1) / blockAlign) * Math.Max(2, targetPerBlock));
+        Span<int> c1 = stackalloc int[2], c2 = stackalloc int[2], delta = stackalloc int[2], s1 = stackalloc int[2], s2 = stackalloc int[2];
+        var invCh = 1f / (channels * 32768f);
 
         for (var offset = 0; offset + headerBytes <= data.Length; offset += blockAlign)
         {
-            var blockLen = Math.Min(blockAlign, data.Length - offset);
-            var block = data.Slice(offset, blockLen);
+            var block = data.Slice(offset, Math.Min(blockAlign, data.Length - offset));
             var pos = 0;
+            for (var c = 0; c < channels; c++) { var p = Math.Clamp((int)block[pos++], 0, numCoefs - 1); c1[c] = coefTable[p * 2]; c2[c] = coefTable[p * 2 + 1]; }
+            for (var c = 0; c < channels; c++) { delta[c] = BinaryPrimitives.ReadInt16LittleEndian(block.Slice(pos, 2)); pos += 2; }
+            for (var c = 0; c < channels; c++) { s1[c] = BinaryPrimitives.ReadInt16LittleEndian(block.Slice(pos, 2)); pos += 2; }
+            for (var c = 0; c < channels; c++) { s2[c] = BinaryPrimitives.ReadInt16LittleEndian(block.Slice(pos, 2)); pos += 2; }
 
-            for (var c = 0; c < channels; c++)
-            {
-                var pred = Math.Clamp((int)block[pos++], 0, numCoefs - 1);
-                coef1[c] = coefTable[pred * 2];
-                coef2[c] = coefTable[pred * 2 + 1];
-            }
-            for (var c = 0; c < channels; c++)
-            {
-                delta[c] = BinaryPrimitives.ReadInt16LittleEndian(block.Slice(pos, 2));
-                pos += 2;
-            }
-            for (var c = 0; c < channels; c++)
-            {
-                samp1[c] = BinaryPrimitives.ReadInt16LittleEndian(block.Slice(pos, 2));
-                pos += 2;
-            }
-            for (var c = 0; c < channels; c++)
-            {
-                samp2[c] = BinaryPrimitives.ReadInt16LittleEndian(block.Slice(pos, 2));
-                pos += 2;
-            }
+            float sum2 = 0, sum1 = 0; for (var c = 0; c < channels; c++) { sum2 += s2[c]; sum1 += s1[c]; }
+            output.Add(sum2 * invCh); output.Add(sum1 * invCh);
 
-            // Emit the two initial samples per channel (samp2 is older, samp1 is newer).
-            float sum2 = 0, sum1 = 0;
-            for (var c = 0; c < channels; c++)
-            {
-                sum2 += samp2[c];
-                sum1 += samp1[c];
-            }
-            output.Add(sum2 * invChannels);
-            output.Add(sum1 * invChannels);
-
-            var emittedFrames = 2;
-            var ch = 0;
-            float frameAcc = 0;
-
-            while (pos < block.Length && emittedFrames < targetPerBlock)
+            int emitted = 2, ch = 0; float acc = 0;
+            while (pos < block.Length && emitted < targetPerBlock)
             {
                 var b = block[pos++];
-                for (var shift = 4; shift >= 0 && emittedFrames < targetPerBlock; shift -= 4)
+                for (var shift = 4; shift >= 0 && emitted < targetPerBlock; shift -= 4)
                 {
-                    var rawNibble = (b >> shift) & 0x0F;
-                    var signedNibble = rawNibble >= 8 ? rawNibble - 16 : rawNibble;
-
-                    var predictor = ((samp1[ch] * coef1[ch]) + (samp2[ch] * coef2[ch])) / 256;
-                    predictor += signedNibble * delta[ch];
-                    predictor = Math.Clamp(predictor, short.MinValue, short.MaxValue);
-
-                    samp2[ch] = samp1[ch];
-                    samp1[ch] = predictor;
-
-                    var nextDelta = (AdaptationTable[rawNibble] * delta[ch]) / 256;
-                    delta[ch] = Math.Max(16, nextDelta);
-
-                    frameAcc += predictor;
-                    ch++;
-                    if (ch == channels)
-                    {
-                        output.Add(frameAcc * invChannels);
-                        frameAcc = 0;
-                        ch = 0;
-                        emittedFrames++;
-                    }
+                    var nib = (b >> shift) & 0x0F;
+                    var pred = Math.Clamp(((s1[ch] * c1[ch]) + (s2[ch] * c2[ch])) / 256 + (nib >= 8 ? nib - 16 : nib) * delta[ch], short.MinValue, short.MaxValue);
+                    (s2[ch], s1[ch], delta[ch]) = (s1[ch], pred, Math.Max(16, (AdaptationTable[nib] * delta[ch]) / 256));
+                    acc += pred;
+                    if (++ch == channels) { output.Add(acc * invCh); acc = 0; ch = 0; emitted++; }
                 }
             }
         }
-
         return output.Count > 0 ? output.ToArray() : null;
     }
 }

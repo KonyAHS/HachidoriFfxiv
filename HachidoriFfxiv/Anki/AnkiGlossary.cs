@@ -1,58 +1,31 @@
-using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.Linq;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
-
 namespace HachidoriFfxiv.Anki;
 
-/// <summary>Which definitions a glossary marker renders, and how (anki-values.js definition options).</summary>
 public sealed record DefinitionOptions(string? Dictionary = null, bool FirstOnly = false, bool Brief = false, bool NoDictionary = false, bool Plain = false);
 
-/// <summary>
-/// Hachidori's Anki definition renderer (anki-glossary.js createAnkiDefinitionRenderer
-/// over render/glossary.js appendTextOnlyGlossary in its "anki" layout), in
-/// Hachidori 0.5.2, for a note mined without a profile language: one list item
-/// per term-bank row with its tags and dictionary name, structured content as
-/// HTML with Yomitan's class styles inlined, the dictionaries' own stylesheets
-/// scoped to their items, and the rules and deinflection footer.
-/// </summary>
+/// <summary>Hachidori's Anki definition renderer matching render/glossary.js in "anki" layout.</summary>
 public sealed partial class AnkiGlossary
 {
-    private const int MaxStructuredDataAttributes = 64;
-    private const int MaxStructuredDataKeyLength = 64;
-    private const int MaxStructuredDataValueLength = 4096;
-    private const int MaxLookupTextBytes = 4 * 1024;
+    private const int MaxStructuredDataAttributes = 64, MaxStructuredDataKeyLength = 64, MaxStructuredDataValueLength = 4096, MaxLookupTextBytes = 4 * 1024;
 
-    private static readonly HashSet<string> AllowedTags =
-    [
-        "a", "br", "code", "details", "div", "em", "img", "li", "ol", "p", "rp", "rt", "ruby", "small", "span", "strong",
-        "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
-    ];
+    private static readonly HashSet<string> AllowedTags = ["a", "br", "code", "details", "div", "em", "img", "li", "ol", "p", "rp", "rt", "ruby", "small", "span", "strong", "sub", "summary", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul"];
     private static readonly HashSet<string> IgnoredTags = ["audio", "button", "canvas", "iframe", "input", "script", "source", "style", "svg", "video"];
     private static readonly HashSet<string> Blocks = ["br", "div", "li", "ol", "p", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul"];
-    private static readonly (string Property, string Css)[] StyleProperties =
-    [
-        ("fontStyle", "font-style"), ("fontWeight", "font-weight"), ("fontSize", "font-size"), ("color", "color"),
-        ("background", "background"), ("backgroundColor", "background-color"), ("verticalAlign", "vertical-align"),
-        ("textAlign", "text-align"), ("textEmphasis", "text-emphasis"), ("textShadow", "text-shadow"),
-        ("textDecorationLine", "text-decoration"), ("textDecorationStyle", "text-decoration-style"),
-        ("textDecorationColor", "text-decoration-color"), ("borderColor", "border-color"), ("borderStyle", "border-style"),
-        ("borderRadius", "border-radius"), ("borderWidth", "border-width"), ("clipPath", "clip-path"), ("margin", "margin"),
-        ("marginTop", "margin-top"), ("marginLeft", "margin-left"), ("marginRight", "margin-right"),
-        ("marginBottom", "margin-bottom"), ("padding", "padding"), ("paddingTop", "padding-top"),
-        ("paddingLeft", "padding-left"), ("paddingRight", "padding-right"), ("paddingBottom", "padding-bottom"),
-        ("wordBreak", "word-break"), ("whiteSpace", "white-space"), ("cursor", "cursor"), ("listStyleType", "list-style-type"),
-    ];
+    private static readonly (string Property, string Css)[] StyleProperties = ((string[])[
+        "fontStyle", "fontWeight", "fontSize", "color", "background", "backgroundColor", "verticalAlign", "textAlign",
+        "textEmphasis", "textShadow", "textDecorationLine", "textDecorationStyle", "textDecorationColor", "borderColor",
+        "borderStyle", "borderRadius", "borderWidth", "clipPath", "margin", "marginTop", "marginLeft", "marginRight",
+        "marginBottom", "padding", "paddingTop", "paddingLeft", "paddingRight", "paddingBottom", "wordBreak",
+        "whiteSpace", "cursor", "listStyleType",
+    ]).Select(p => (p, p == "textDecorationLine" ? "text-decoration" : AnkiInternal.CamelToKebab(p))).ToArray();
 
-    [GeneratedRegex(@"\b(?:url|src|image-set|paint|attr)\s*\(|(?<![A-Za-z0-9_\u0080-￿-])--[A-Za-z0-9_\u0080-￿-]+\(", RegexOptions.IgnoreCase)]
-    private static partial Regex UnsafeStyleFunction();
+    private static readonly (int Low, int High)[] JapaneseRanges = [(0x3000, 0x30ff), (0x3400, 0x4dbf), (0x4e00, 0x9fff), (0xf900, 0xfaff), (0xff01, 0xff1f), (0xff21, 0xff3f), (0xff41, 0xff9f), (0xffe0, 0xffee), (0x20000, 0x2a6df), (0x2a700, 0x2ee5f), (0x2f800, 0x2fa1f), (0x30000, 0x323af)];
+    private static readonly (int Low, int High)[] ChineseRanges = [(0x3100, 0x312f), (0x31a0, 0x31bf), (0xfe10, 0xfe1f), (0xfe50, 0xfe6f), (0x16fe0, 0x16fff)];
 
-    [GeneratedRegex(@"\bvar\s*\(", RegexOptions.IgnoreCase)]
-    private static partial Regex VarFunction();
+    [GeneratedRegex(@"\bvar\s*\(", RegexOptions.IgnoreCase)] private static partial Regex VarFunction();
+    [GeneratedRegex("\r?\n|\r")] private static partial Regex LineBreakRegex();
+    [GeneratedRegex("^[A-Za-z0-9-]{1,35}$")] private static partial Regex LangTagRegex();
+    [GeneratedRegex("^[A-Za-z][A-Za-z0-9+.-]*:")] private static partial Regex UriSchemeRegex();
+    [GeneratedRegex("-[a-z]")] private static partial Regex InvalidDataKeyRegex();
 
     private readonly JsonObject request;
     private readonly Func<string, string, string?>? filenameFor;
@@ -60,20 +33,16 @@ public sealed partial class AnkiGlossary
     private readonly bool compactGlossaries;
     private readonly List<(string Name, List<JsonObject> Glossaries)> groups = [];
 
-    /// <param name="filenameFor">The Anki filename of a dictionary image (dictionary, path); null leaves images out.</param>
     public AnkiGlossary(JsonObject request, Func<string, string, string?>? filenameFor,
         IReadOnlyList<(string Dictionary, string Styles)> dictionaryStyles, bool compactGlossaries = false)
     {
-        this.request = request;
-        this.filenameFor = filenameFor;
-        this.dictionaryStyles = dictionaryStyles;
-        this.compactGlossaries = compactGlossaries;
-        foreach (var glossary in (request["term"]?["glossaries"] as JsonArray ?? []).OfType<JsonObject>())
+        this.request = request; this.filenameFor = filenameFor; this.dictionaryStyles = dictionaryStyles; this.compactGlossaries = compactGlossaries;
+        foreach (var g in (request["term"]?["glossaries"] as JsonArray ?? []).OfType<JsonObject>())
         {
-            var name = Str(glossary["dictionary"]);
-            var group = groups.FirstOrDefault(g => g.Name == name);
-            if (group.Glossaries is null) groups.Add((name, [glossary]));
-            else group.Glossaries.Add(glossary);
+            var name = JsonUtil.Str(g["dictionary"]);
+            var group = groups.FirstOrDefault(x => x.Name == name);
+            if (group.Glossaries is null) groups.Add((name, [g]));
+            else group.Glossaries.Add(g);
         }
     }
 
@@ -81,49 +50,40 @@ public sealed partial class AnkiGlossary
     {
         var selected = groups.Where(g => options.Dictionary is null || g.Name == options.Dictionary).ToList();
         if (options.FirstOnly) selected = selected.Take(1).ToList();
-        if (selected.Count == 0) return string.Empty;
+        if (selected.Count == 0) return "";
         if (options.Plain) return PlainDefinition(selected, options.NoDictionary);
 
-        var root = new HtmlElement("div");
-        root.ClassName = "yomitan-glossary";
+        var root = new HtmlElement("div") { ClassName = "yomitan-glossary" };
         root.SetStyleText("text-align: left; contain: layout paint style; isolation: isolate;");
         var list = new HtmlElement("ol");
         var images = new List<(HtmlElement Image, string Dictionary, string Path)>();
         foreach (var (name, glossaries) in selected)
-        {
-            foreach (var glossary in glossaries)
+            foreach (var g in glossaries)
             {
                 var page = new HtmlElement("li");
                 page.SetData("dictionary", name);
-                page.Append(Entry(glossary, options.Brief, options.NoDictionary, images));
+                page.Append(Entry(g, options.Brief, options.NoDictionary, images));
                 list.Append(page);
             }
-        }
         root.Append(list);
         var names = selected.Select(s => s.Name).ToHashSet();
-        DictionaryStyles.Apply(root, (long)HachidoriFfxiv.Offline.JsonNumber.Or(request["generation"], 0),
-            dictionaryStyles.Where(s => names.Contains(s.Dictionary)), DictionaryStyles.GlossaryScope);
+        DictionaryStyles.Apply(root, (long)JsonUtil.Number(request["generation"], 0), dictionaryStyles.Where(s => names.Contains(s.Dictionary)), DictionaryStyles.GlossaryScope);
         if (!options.Brief) AppendDetails(root);
-        // The images' sources resolve after the rest of the render, so src is their last attribute.
         foreach (var (image, dictionary, path) in images)
-            if (filenameFor?.Invoke(dictionary, path) is { } filename) image.SetAttribute("src", filename);
+            if (filenameFor?.Invoke(dictionary, path) is { } fn) image.SetAttribute("src", fn);
         StructuredContentStyle.Apply(list);
         return root.OuterHtml;
     }
 
-    // ------------------------------------------------------------------ entry
-
     private HtmlElement Entry(JsonObject glossary, bool brief, bool noDictionary, List<(HtmlElement, string, string)>? images)
     {
         var wrapper = new HtmlElement("div");
-        var tags = brief ? [] : DefinitionTagNames(glossary).Concat(ParseTagList(Str(glossary["termTags"]))).Where(t => t.Length > 0).ToList();
-        var name = brief || noDictionary ? string.Empty : Alias(Str(glossary["dictionary"]));
+        var tags = brief ? [] : DefinitionTagNames(glossary).Concat(ParseTagList(JsonUtil.Str(glossary["termTags"]))).Where(t => t.Length > 0).ToList();
+        var name = brief || noDictionary ? "" : Alias(JsonUtil.Str(glossary["dictionary"]));
         if (tags.Count > 0 || name.Length > 0)
         {
-            var meta = new HtmlElement("i");
-            meta.ClassName = "yomitan-glossary-meta";
-            var parts = name.Length > 0 ? tags.Append(string.Empty) : tags;
-            meta.Append($"({string.Join(", ", parts)}{name})");
+            var meta = new HtmlElement("i") { ClassName = "yomitan-glossary-meta" };
+            meta.Append($"({string.Join(", ", name.Length > 0 ? tags.Append("") : tags)}{name})");
             wrapper.Append(meta);
             wrapper.Append(" ");
         }
@@ -133,11 +93,10 @@ public sealed partial class AnkiGlossary
 
     private HtmlElement Content(JsonObject glossary, List<(HtmlElement, string, string)>? images)
     {
-        var body = new HtmlElement("div");
-        body.ClassName = "gsm-hoshidicts-glossary-content";
-        var dictionary = Str(glossary["dictionary"]);
-        body.SetData("hoshidictsDictionary", dictionary);
-        AppendTextOnlyGlossary(body, Str(glossary["glossary"]), dictionary, images);
+        var body = new HtmlElement("div") { ClassName = "gsm-hoshidicts-glossary-content" };
+        var dict = JsonUtil.Str(glossary["dictionary"]);
+        body.SetData("hoshidictsDictionary", dict);
+        AppendTextOnlyGlossary(body, JsonUtil.Str(glossary["glossary"]), dict, images);
         return body;
     }
 
@@ -145,31 +104,24 @@ public sealed partial class AnkiGlossary
     {
         foreach (var text in root.DescendantTexts().ToList())
         {
-            var lines = Regex.Split(text.Value, "\r?\n|\r");
+            var lines = LineBreakRegex().Split(text.Value);
             if (lines.Length < 2) continue;
-            var replacement = new List<HtmlNode>();
-            for (var i = 0; i < lines.Length; i++)
-            {
-                if (i > 0) replacement.Add(new HtmlElement("br"));
-                replacement.Add(new HtmlText(lines[i]));
-            }
-            text.Parent!.ReplaceChild(text, replacement);
+            var rep = new List<HtmlNode>(lines.Length * 2 - 1);
+            for (var i = 0; i < lines.Length; i++) { if (i > 0) rep.Add(new HtmlElement("br")); rep.Add(new HtmlText(lines[i])); }
+            text.Parent!.ReplaceChild(text, rep);
         }
         return root;
     }
 
     private void AppendDetails(HtmlElement root)
     {
-        var details = new List<string>();
-        var term = request["term"] as JsonObject;
-        var rules = Str(term?["rules"]);
+        var details = new List<string>(2);
+        var rules = JsonUtil.Str(request["term"]?["rules"]);
         if (rules.Length > 0) details.Add($"Rules: {HtmlElement.EscapeText(rules)}");
-        var trace = (request["trace"] as JsonArray ?? []).Select(step => HtmlElement.EscapeText(Str(step?["name"]))).ToList();
+        var trace = (request["trace"] as JsonArray ?? []).Select(s => HtmlElement.EscapeText(JsonUtil.Str(s?["name"]))).ToList();
         if (trace.Count > 0) details.Add($"Deinflection: {string.Join(" &gt; ", trace)}");
         if (details.Count == 0) return;
-        var small = new HtmlElement("small");
-        small.ClassName = "yomitan-glossary-details";
-        // innerHTML of already escaped text and <br>: it serializes back unchanged.
+        var small = new HtmlElement("small") { ClassName = "yomitan-glossary-details" };
         small.Append(new HtmlRaw(string.Join("<br>", details)));
         root.Append(small);
     }
@@ -177,14 +129,11 @@ public sealed partial class AnkiGlossary
     private string PlainDefinition(List<(string Name, List<JsonObject> Glossaries)> selected, bool noDictionary)
     {
         var lines = new List<string>();
-        foreach (var (dictionary, glossaries) in selected)
+        foreach (var (dict, glossaries) in selected)
         {
-            if (!noDictionary) lines.Add($"({HtmlElement.EscapeText(Alias(dictionary))})");
-            foreach (var glossary in glossaries)
-            {
-                lines.AddRange(Regex.Split(PlainText(Content(glossary, null)), "\r?\n|\r")
-                    .Select(line => line.Trim()).Where(line => line.Length > 0).Select(HtmlElement.EscapeText));
-            }
+            if (!noDictionary) lines.Add($"({HtmlElement.EscapeText(Alias(dict))})");
+            foreach (var g in glossaries)
+                lines.AddRange(LineBreakRegex().Split(PlainText(Content(g, null))).Select(l => l.Trim()).Where(l => l.Length > 0).Select(HtmlElement.EscapeText));
         }
         return string.Join("<br>", lines);
     }
@@ -196,259 +145,173 @@ public sealed partial class AnkiGlossary
         stack.Push(node);
         while (stack.Count > 0)
         {
-            var current = stack.Pop();
-            if (current is string newline) output.Append(newline);
-            else if (current is HtmlText text) output.Append(text.Value);
-            else if (current is HtmlElement element && element.GetAttribute("aria-hidden") != "true")
+            var cur = stack.Pop();
+            if (cur is string nl) output.Append(nl);
+            else if (cur is HtmlText t) output.Append(t.Value);
+            else if (cur is HtmlElement el && el.GetAttribute("aria-hidden") != "true")
             {
-                if (Blocks.Contains(element.Tag)) stack.Push("\n");
-                for (var i = element.Children.Count - 1; i >= 0; i--) stack.Push(element.Children[i]);
+                if (Blocks.Contains(el.Tag)) stack.Push("\n");
+                for (var i = el.Children.Count - 1; i >= 0; i--) stack.Push(el.Children[i]);
             }
         }
         return output.ToString();
     }
 
-    // -------------------------------------------------- structured content
-
     private void AppendTextOnlyGlossary(HtmlElement parent, string value, string dictionary, List<(HtmlElement, string, string)>? images)
     {
         if (value.Length == 0) return;
         JsonNode? parsed;
-        try { parsed = JsonNode.Parse(value); }
-        catch (JsonException) { parsed = JsonValue.Create(value); }
-        var items = parsed is JsonArray array ? array.ToList() : [parsed];
+        try { parsed = JsonNode.Parse(value); } catch (JsonException) { parsed = JsonValue.Create(value); }
+        var items = parsed is JsonArray arr ? arr.ToList() : [parsed];
         if (items.Count == 0) return;
-        if (items.Any(item => item is JsonObject o && Str(o["type"]) == "structured-content")) parent.AddClass("structured-content");
+        if (items.Any(item => item is JsonObject o && JsonUtil.Str(o["type"]) == "structured-content")) parent.AddClass("structured-content");
         if (items.Count == 1 || compactGlossaries)
         {
-            for (var i = 0; i < items.Count; i++)
-            {
-                if (i > 0) parent.Append(" | ");
-                AppendStructuredValue(parent, items[i], null, dictionary, images);
-            }
+            for (var i = 0; i < items.Count; i++) { if (i > 0) parent.Append(" | "); AppendStructuredValue(parent, items[i], null, dictionary, images); }
             return;
         }
-        var list = new HtmlElement("ul");
-        list.ClassName = "gloss-list";
-        foreach (var item in items)
-        {
-            var listItem = new HtmlElement("li");
-            listItem.ClassName = "gloss-item";
-            AppendStructuredValue(listItem, item, null, dictionary, images);
-            list.Append(listItem);
-        }
+        var list = new HtmlElement("ul") { ClassName = "gloss-list" };
+        foreach (var item in items) { var li = new HtmlElement("li") { ClassName = "gloss-item" }; AppendStructuredValue(li, item, null, dictionary, images); list.Append(li); }
         parent.Append(list);
     }
 
-    // appendStructuredValue: `language` is the nearest dictionary-set lang, below which text is not detected again.
-    private void AppendStructuredValue(HtmlElement parent, JsonNode? value, string? language, string dictionary,
-        List<(HtmlElement, string, string)>? images)
+    private void AppendStructuredValue(HtmlElement parent, JsonNode? value, string? language, string dictionary, List<(HtmlElement, string, string)>? images)
     {
         switch (value)
         {
             case JsonValue v when v.GetValueKind() == JsonValueKind.String:
-            {
                 var text = v.GetValue<string>();
                 parent.Append(text);
                 if (language is null && LanguageFromText(text) is { } detected) parent.SetAttribute("lang", detected);
                 return;
-            }
-            case JsonValue v when v.GetValueKind() == JsonValueKind.Number:
-                parent.Append(JsNumber.Format(HachidoriFfxiv.Offline.JsonNumber.Or(v, 0)));
-                return;
-            case JsonValue v when v.GetValueKind() is JsonValueKind.True or JsonValueKind.False:
-                parent.Append(v.GetValueKind() == JsonValueKind.True ? "true" : "false");
-                return;
-            case JsonArray items:
-                foreach (var item in items) AppendStructuredValue(parent, item, language, dictionary, images);
-                return;
-            case not JsonObject:
-                return;
+            case JsonValue v when v.GetValueKind() == JsonValueKind.Number: parent.Append(JsNumber.Format(JsonUtil.Number(v, 0))); return;
+            case JsonValue v when v.GetValueKind() is JsonValueKind.True or JsonValueKind.False: parent.Append(v.GetValueKind() == JsonValueKind.True ? "true" : "false"); return;
+            case JsonArray items: foreach (var item in items) AppendStructuredValue(parent, item, language, dictionary, images); return;
+            case not JsonObject: return;
         }
 
         var record = (JsonObject)value;
-        var type = Str(record["type"]);
-        if (type == "structured-content")
-        {
-            AppendStructuredValue(parent, record["content"], language, dictionary, images);
-            return;
-        }
-        if (type == "text")
-        {
-            AppendStructuredValue(parent, record.ContainsKey("text") ? record["text"] : record["content"], language, dictionary, images);
-            return;
-        }
-        var tag = type == "image" ? "img" : Str(record["tag"]).ToLowerInvariant();
-        if (IgnoredTags.Contains(tag)) return;
-        if (!AllowedTags.Contains(tag))
-        {
-            if (record.ContainsKey("content")) AppendStructuredValue(parent, record["content"], language, dictionary, images);
-            return;
-        }
-        if (tag == "img")
-        {
-            if (NormalizeMediaPath(record["path"]) is { } path && images is not null) AppendImage(parent, record, dictionary, path, images);
-            return;
-        }
+        var type = JsonUtil.Str(record["type"]);
+        if (type == "structured-content") { AppendStructuredValue(parent, record["content"], language, dictionary, images); return; }
+        if (type == "text") { AppendStructuredValue(parent, record.ContainsKey("text") ? record["text"] : record["content"], language, dictionary, images); return; }
 
-        var element = new HtmlElement(tag);
-        element.AddClass($"gloss-sc-{tag}");
-        ApplyStructuredStyle(element, record["style"] as JsonObject);
-        ApplyStructuredData(element, record["data"] as JsonObject);
-        var childLanguage = language;
-        if (record["lang"] is JsonValue langValue && langValue.GetValueKind() == JsonValueKind.String
-            && Regex.IsMatch(langValue.GetValue<string>(), "^[A-Za-z0-9-]{1,35}$"))
-        {
-            element.SetAttribute("lang", langValue.GetValue<string>());
-            childLanguage = langValue.GetValue<string>();
-        }
+        var tag = type == "image" ? "img" : JsonUtil.Str(record["tag"]).ToLowerInvariant();
+        if (IgnoredTags.Contains(tag)) return;
+        if (!AllowedTags.Contains(tag)) { if (record.ContainsKey("content")) AppendStructuredValue(parent, record["content"], language, dictionary, images); return; }
+        if (tag == "img") { if (NormalizeMediaPath(record["path"]) is { } path && images is not null) AppendImage(parent, record, dictionary, path, images); return; }
+
+        var el = new HtmlElement(tag);
+        el.AddClass($"gloss-sc-{tag}");
+        ApplyStructuredStyle(el, record["style"] as JsonObject);
+        ApplyStructuredData(el, record["data"] as JsonObject);
+        var childLang = language;
+        if (record["lang"] is JsonValue lv && lv.GetValueKind() == JsonValueKind.String && LangTagRegex().IsMatch(lv.GetValue<string>()))
+            el.SetAttribute("lang", childLang = lv.GetValue<string>());
         if (tag is "td" or "th")
-        {
-            foreach (var (property, attribute) in new[] { ("colSpan", "colspan"), ("rowSpan", "rowspan") })
-            {
-                var span = JsNumberOf(record[property]);
-                if (span is >= 1 and <= 32 && Math.Floor(span) == span) element.SetAttribute(attribute, JsNumber.Format(span));
-            }
-        }
-        if (record["title"] is JsonValue titleValue && titleValue.GetValueKind() == JsonValueKind.String && titleValue.GetValue<string>().Length <= 4096)
-            element.SetAttribute("title", titleValue.GetValue<string>());
-        if (tag == "details" && record["open"] is JsonValue open && open.GetValueKind() == JsonValueKind.True)
-            element.SetAttribute("open", string.Empty);
+            foreach (var (prop, attr) in new[] { ("colSpan", "colspan"), ("rowSpan", "rowspan") })
+                if (JsNumberOf(record[prop]) is >= 1 and <= 32 and var span && Math.Floor(span) == span) el.SetAttribute(attr, JsNumber.Format(span));
+        if (record["title"] is JsonValue tv && tv.GetValueKind() == JsonValueKind.String && tv.GetValue<string>().Length <= 4096)
+            el.SetAttribute("title", tv.GetValue<string>());
+        if (tag == "details" && record["open"] is JsonValue open && open.GetValueKind() == JsonValueKind.True) el.SetAttribute("open", "");
+
         var external = false;
         if (tag == "a")
         {
-            element.AddClass("gloss-link", "gsm-hoshidicts-structured-link");
+            el.AddClass("gloss-link", "gsm-hoshidicts-structured-link");
             var link = ParseStructuredLink(record["href"]);
             if (link is { Internal: true })
             {
-                element.SetAttribute("href", "#");
-                element.SetData("external", "false");
-                element.SetData("hoshidictsQuery", link.Query);
-                if (link.PrimaryReading.Length > 0) element.SetData("hoshidictsReading", link.PrimaryReading);
+                el.SetAttribute("href", "#"); el.SetData("external", "false"); el.SetData("hoshidictsQuery", link.Query);
+                if (link.PrimaryReading.Length > 0) el.SetData("hoshidictsReading", link.PrimaryReading);
             }
             else if (link is not null)
             {
-                element.SetAttribute("href", link.Href);
-                element.SetAttribute("target", "_blank");
-                element.SetAttribute("rel", "noopener noreferrer");
-                element.SetData("external", "true");
+                el.SetAttribute("href", link.Href); el.SetAttribute("target", "_blank"); el.SetAttribute("rel", "noopener noreferrer"); el.SetData("external", "true");
                 external = true;
             }
         }
-        var contentParent = element;
-        if (tag == "a")
-        {
-            contentParent = new HtmlElement("span");
-            contentParent.ClassName = "gloss-link-text";
-            element.Append(contentParent);
-        }
-        if (tag == "table")
-        {
-            var container = new HtmlElement("div");
-            container.ClassName = "gloss-sc-table-container";
-            container.Append(element);
-            parent.Append(container);
-        }
-        else
-        {
-            parent.Append(element);
-        }
-        if (tag != "br" && record.ContainsKey("content"))
-            AppendStructuredValue(contentParent, record["content"], childLanguage, dictionary, images);
+        var contentParent = tag == "a" ? el.Append(new HtmlElement("span") { ClassName = "gloss-link-text" }) : el;
+        if (tag == "table") { var c = new HtmlElement("div") { ClassName = "gloss-sc-table-container" }; c.Append(el); parent.Append(c); }
+        else parent.Append(el);
+
+        if (tag != "br" && record.ContainsKey("content")) AppendStructuredValue(contentParent, record["content"], childLang, dictionary, images);
         if (external)
         {
-            var icon = new HtmlElement("span");
-            icon.ClassName = "gloss-link-external-icon icon";
-            icon.SetData("icon", "external-link");
-            icon.SetAttribute("aria-hidden", "true");
-            element.Append(icon);
+            var icon = new HtmlElement("span") { ClassName = "gloss-link-external-icon icon" };
+            icon.SetData("icon", "external-link"); icon.SetAttribute("aria-hidden", "true");
+            el.Append(icon);
         }
     }
 
     private static void AppendImage(HtmlElement parent, JsonObject value, string dictionary, string path, List<(HtmlElement, string, string)> images)
     {
-        var image = new HtmlElement("img");
-        image.ClassName = "gloss-sc-img";
-        images.Add((image, dictionary, path));
-        image.SetAttribute("alt", value["title"] is JsonValue t && t.GetValueKind() == JsonValueKind.String ? t.GetValue<string>() : "Dictionary image");
-        image.SetStyle("max-width", "100%");
-        image.SetStyle("object-fit", "contain");
-        ImageSize(image, value);
-        parent.Append(image);
-    }
-
-    private static void ImageSize(HtmlElement image, JsonObject value)
-    {
-        var units = Str(value["sizeUnits"]) == "em" ? "em" : "px";
-        static bool Positive(double? size) => size is { } s && double.IsFinite(s) && s > 0;
-        double? Read(string key) => HachidoriFfxiv.Offline.JsonNumber.TryGet(value[key], out var d) ? d : null;
-        var preferred = (Width: Read("preferredWidth"), Height: Read("preferredHeight"));
-        var styled = Positive(preferred.Width) || Positive(preferred.Height) ? preferred
-            : units == "em" ? (Read("width"), Read("height")) : ((double?)null, (double?)null);
-        foreach (var (dimension, own, style) in new[] { ("width", Read("width"), styled.Item1), ("height", Read("height"), styled.Item2) })
+        var img = new HtmlElement("img") { ClassName = "gloss-sc-img" };
+        images.Add((img, dictionary, path));
+        img.SetAttribute("alt", value["title"] is JsonValue t && t.GetValueKind() == JsonValueKind.String ? t.GetValue<string>() : "Dictionary image");
+        img.SetStyle("max-width", "100%"); img.SetStyle("object-fit", "contain");
+        var units = JsonUtil.Str(value["sizeUnits"]) == "em" ? "em" : "px";
+        static bool Pos(double? s) => s is { } v && double.IsFinite(v) && v > 0;
+        double? Read(string k) => JsonUtil.TryNumber(value[k], out var d) ? d : null;
+        var pref = (Read("preferredWidth"), Read("preferredHeight"));
+        var styled = Pos(pref.Item1) || Pos(pref.Item2) ? pref : units == "em" ? (Read("width"), Read("height")) : ((double?)null, (double?)null);
+        foreach (var (dim, own, style) in new[] { ("width", Read("width"), styled.Item1), ("height", Read("height"), styled.Item2) })
         {
-            if (units == "px" && Positive(own)) image.SetAttribute(dimension, JsNumber.Format(own!.Value));
-            if (Positive(style)) image.SetStyle(dimension, JsNumber.Format(style!.Value) + units);
+            if (units == "px" && Pos(own)) img.SetAttribute(dim, JsNumber.Format(own!.Value));
+            if (Pos(style)) img.SetStyle(dim, JsNumber.Format(style!.Value) + units);
         }
-        var width = image.Style.Get("width");
-        var height = image.Style.Get("height");
-        if (width is not null && height is null) image.SetStyle("height", "auto");
-        else if (height is not null && width is null) image.SetStyle("width", "auto");
+        if (img.Style.Get("width") is not null && img.Style.Get("height") is null) img.SetStyle("height", "auto");
+        else if (img.Style.Get("height") is not null && img.Style.Get("width") is null) img.SetStyle("width", "auto");
+        parent.Append(img);
     }
 
     private static string? NormalizeMediaPath(JsonNode? node)
     {
         if (node is not JsonValue v || v.GetValueKind() != JsonValueKind.String) return null;
-        var value = v.GetValue<string>();
-        if (value.Length is < 1 or > 4096 || value.Any(c => c == '\\' || c < 0x20 || c == 0x7f) || value.StartsWith('/')
-            || Regex.IsMatch(value, "^[A-Za-z][A-Za-z0-9+.-]*:")) return null;
-        return value.Split('/').Any(c => c.Length == 0 || c is "." or "..") ? null : value;
+        var val = v.GetValue<string>();
+        if (val.Length is < 1 or > 4096 || val.Any(c => c == '\\' || c < 0x20 || c == 0x7f) || val.StartsWith('/') || UriSchemeRegex().IsMatch(val)) return null;
+        return val.Split('/').Any(c => c.Length == 0 || c is "." or "..") ? null : val;
     }
 
-    private static void ApplyStructuredStyle(HtmlElement element, JsonObject? style)
+    private static void ApplyStructuredStyle(HtmlElement el, JsonObject? style)
     {
         if (style is null) return;
-        foreach (var (property, css) in StyleProperties)
+        foreach (var (prop, css) in StyleProperties)
         {
-            var raw = style[property];
-            string? value = null;
-            if (raw is JsonValue n && n.GetValueKind() == JsonValueKind.Number && property.StartsWith("margin", StringComparison.Ordinal) && property.Length > 6)
-                value = JsNumber.Format(HachidoriFfxiv.Offline.JsonNumber.Or(n, 0)) + "em";
-            else if (raw is JsonArray array && property == "textDecorationLine")
-                value = string.Join(' ', array.Select(Str));
-            else if (raw is JsonValue s && s.GetValueKind() == JsonValueKind.String)
-                value = s.GetValue<string>();
-            if (value is null || value.Contains('\\') || UnsafeStyleFunction().IsMatch(value) || VarFunction().IsMatch(value)) continue;
-            element.SetStyle(css, value);
+            var raw = style[prop];
+            string? val = raw switch
+            {
+                JsonValue n when n.GetValueKind() == JsonValueKind.Number && prop.StartsWith("margin", StringComparison.Ordinal) && prop.Length > 6 => JsNumber.Format(JsonUtil.Number(n, 0)) + "em",
+                JsonArray arr when prop == "textDecorationLine" => string.Join(' ', arr.Select(JsonUtil.Str)),
+                JsonValue s when s.GetValueKind() == JsonValueKind.String => s.GetValue<string>(),
+                _ => null,
+            };
+            if (val is null || val.Contains('\\') || AnkiInternal.UnsafeStyleFunction().IsMatch(val) || VarFunction().IsMatch(val)) continue;
+            el.SetStyle(css, val);
         }
     }
 
-    private static void ApplyStructuredData(HtmlElement element, JsonObject? data)
+    private static void ApplyStructuredData(HtmlElement el, JsonObject? data)
     {
         if (data is null) return;
         var count = 0;
         foreach (var (key, raw) in data)
         {
             if (count >= MaxStructuredDataAttributes) break;
-            string value;
-            if (raw is JsonValue v && v.GetValueKind() == JsonValueKind.String) value = v.GetValue<string>();
-            else if (raw is JsonValue n && n.GetValueKind() == JsonValueKind.Number) value = JsNumber.Format(HachidoriFfxiv.Offline.JsonNumber.Or(n, 0));
-            else if (raw is JsonValue b && b.GetValueKind() is JsonValueKind.True or JsonValueKind.False) value = b.GetValueKind() == JsonValueKind.True ? "true" : "false";
-            else continue;
-            var attribute = DataAttributeName(key);
-            if (attribute is null || value.Length > MaxStructuredDataValueLength || value.Any(c => c < 0x20 || c == 0x7f)) continue;
-            if (attribute.Any(c => char.IsWhiteSpace(c) || c is '"' or '\'' or '>' or '/' or '=' or '<')) continue;
-            element.SetAttribute(attribute, value);
+            var val = raw switch
+            {
+                JsonValue v when v.GetValueKind() == JsonValueKind.String => v.GetValue<string>(),
+                JsonValue n when n.GetValueKind() == JsonValueKind.Number => JsNumber.Format(JsonUtil.Number(n, 0)),
+                JsonValue b when b.GetValueKind() is JsonValueKind.True or JsonValueKind.False => b.GetValueKind() == JsonValueKind.True ? "true" : "false",
+                _ => null,
+            };
+            if (val is null || key.Length is 0 or > MaxStructuredDataKeyLength || val.Length > MaxStructuredDataValueLength || val.Any(c => c < 0x20 || c == 0x7f)) continue;
+            var prop = "sc" + key[..1].ToUpperInvariant() + key[1..];
+            if (InvalidDataKeyRegex().IsMatch(prop)) continue;
+            var attr = "data-" + AnkiInternal.CamelToKebab(prop);
+            if (attr.Any(c => char.IsWhiteSpace(c) || c is '"' or '\'' or '>' or '/' or '=' or '<')) continue;
+            el.SetAttribute(attr, val);
             count++;
         }
-    }
-
-    private static string? DataAttributeName(string key)
-    {
-        if (key.Length is 0 or > MaxStructuredDataKeyLength) return null;
-        var property = "sc" + key[..1].ToUpperInvariant() + key[1..];
-        if (Regex.IsMatch(property, "-[a-z]")) return null;
-        return "data-" + Regex.Replace(property, "[A-Z]", m => "-" + m.Value.ToLowerInvariant());
     }
 
     private sealed record StructuredLink(bool Internal, string Href, string Query, string PrimaryReading);
@@ -460,69 +323,47 @@ public sealed partial class AnkiGlossary
         if (href.Length is 0 or > 4096) return null;
         if (href.StartsWith('?'))
         {
-            var parameters = new Dictionary<string, string>();
+            var parms = new Dictionary<string, string>();
             try
             {
                 foreach (var part in href[1..].Split('&'))
                 {
-                    var separator = part.IndexOf('=');
-                    var key = Uri.UnescapeDataString((separator < 0 ? part : part[..separator]).Replace('+', ' '));
-                    var value = Uri.UnescapeDataString((separator < 0 ? string.Empty : part[(separator + 1)..]).Replace('+', ' '));
-                    parameters.TryAdd(key, value);
+                    var eq = part.IndexOf('=');
+                    parms.TryAdd(Uri.UnescapeDataString((eq < 0 ? part : part[..eq]).Replace('+', ' ')),
+                        Uri.UnescapeDataString((eq < 0 ? "" : part[(eq + 1)..]).Replace('+', ' ')));
                 }
             }
-            catch (UriFormatException)
-            {
-                return null;
-            }
-            static string Bounded(string? s) => s is null ? string.Empty : s.Length > MaxLookupTextBytes ? s[..MaxLookupTextBytes] : s;
-            var query = Bounded(parameters.GetValueOrDefault("query")).Trim();
-            return query.Length == 0 ? null : new StructuredLink(true, "#", query, Bounded(parameters.GetValueOrDefault("primary_reading")).Trim());
+            catch (UriFormatException) { return null; }
+            static string Bounded(string? s) => s is null ? "" : s.Length > MaxLookupTextBytes ? s[..MaxLookupTextBytes] : s;
+            var query = Bounded(parms.GetValueOrDefault("query")).Trim();
+            return query.Length == 0 ? null : new StructuredLink(true, "#", query, Bounded(parms.GetValueOrDefault("primary_reading")).Trim());
         }
-        // HDExternalLinks.normaliseExternalUrl: an absolute http(s) URL without credentials.
         if (href.Any(c => c < 0x20 || c == 0x7f)) return null;
-        var source = href.Trim();
-        if (!Regex.IsMatch(source, "^https?://", RegexOptions.IgnoreCase)) return null;
-        if (!Uri.TryCreate(source, UriKind.Absolute, out var uri) || uri.UserInfo.Length > 0) return null;
-        return new StructuredLink(false, uri.AbsoluteUri, string.Empty, string.Empty);
+        var src = href.Trim();
+        return (src.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || src.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            && Uri.TryCreate(src, UriKind.Absolute, out var uri) && uri.UserInfo.Length == 0
+            ? new StructuredLink(false, uri.AbsoluteUri, "", "") : null;
     }
 
-    // ------------------------------------------------------------- helpers
-
-    private static readonly (int Low, int High)[] JapaneseRanges =
-    [
-        (0x3000, 0x30ff), (0x3400, 0x4dbf), (0x4e00, 0x9fff), (0xf900, 0xfaff), (0xff01, 0xff1f), (0xff21, 0xff3f),
-        (0xff41, 0xff9f), (0xffe0, 0xffee), (0x20000, 0x2a6df), (0x2a700, 0x2ee5f), (0x2f800, 0x2fa1f), (0x30000, 0x323af),
-    ];
-    private static readonly (int Low, int High)[] ChineseRanges = [(0x3100, 0x312f), (0x31a0, 0x31bf), (0xfe10, 0xfe1f), (0xfe50, 0xfe6f), (0x16fe0, 0x16fff)];
-
-    /// <summary>render/glossary.js languageFromText: "ja" for Japanese text, "zh" for Chinese-only scripts.</summary>
     public static string? LanguageFromText(string text)
     {
-        static bool Any(string t, (int Low, int High)[] ranges) => t.EnumerateRunes().Any(r => ranges.Any(range => r.Value >= range.Low && r.Value <= range.High));
+        static bool Any(string t, (int Low, int High)[] r) => t.EnumerateRunes().Any(x => r.Any(rng => x.Value >= rng.Low && x.Value <= rng.High));
         return Any(text, JapaneseRanges) ? "ja" : Any(text, ChineseRanges) ? "zh" : null;
     }
 
-    private IEnumerable<string> DefinitionTagNames(JsonObject glossary) => glossary["tags"] is JsonArray tags
-        ? tags.Select(t => Str(t?["name"]))
-        : ParseTagList(Str(glossary["definitionTags"]));
+    private static IEnumerable<string> DefinitionTagNames(JsonObject glossary) =>
+        glossary["tags"] is JsonArray tags ? tags.Select(t => JsonUtil.Str(t?["name"])) : ParseTagList(JsonUtil.Str(glossary["definitionTags"]));
 
     public static IEnumerable<string> ParseTagList(string value) => value.Split(' ').Where(s => s.Length > 0);
+    private string Alias(string dictionary) => request["dictionaryAliases"] is JsonObject a && a.ContainsKey(dictionary) ? JsonUtil.Str(a[dictionary]) : dictionary;
 
-    private string Alias(string dictionary) => request["dictionaryAliases"] is JsonObject aliases && aliases.ContainsKey(dictionary)
-        ? Str(aliases[dictionary]) : dictionary;
-
-    private static string Str(JsonNode? node) => node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : string.Empty;
-
-    // JavaScript's Number(value) for the values a span attribute can hold.
     private static double JsNumberOf(JsonNode? node) => node switch
     {
-        JsonValue v when v.GetValueKind() == JsonValueKind.Number => HachidoriFfxiv.Offline.JsonNumber.Or(v, double.NaN),
+        JsonValue v when v.GetValueKind() == JsonValueKind.Number => JsonUtil.Number(v, double.NaN),
         JsonValue v when v.GetValueKind() == JsonValueKind.True => 1,
         JsonValue v when v.GetValueKind() == JsonValueKind.False => 0,
         JsonValue v when v.GetValueKind() == JsonValueKind.String => v.GetValue<string>().Trim() is var s && s.Length == 0 ? 0
             : double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : double.NaN,
-        null => double.NaN,
         _ => double.NaN,
     };
 }

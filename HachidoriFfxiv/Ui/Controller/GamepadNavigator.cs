@@ -1,32 +1,27 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Numerics;
-using System.Runtime.InteropServices;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.GamePad;
 using Dalamud.Game.ClientState.Keys;
-using FFXIVClientStructs.FFXIV.Client.UI;
+using Dalamud.Interface.Utility;
 using HachidoriFfxiv.Capture;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Rendering;
+using HachidoriFfxiv.Rendering.Css;
 
 namespace HachidoriFfxiv.Ui;
 
-/// <summary>
-/// Controller reading, after GSM's overlay: a mode in which the controller moves a cursor
-/// over the dialogue word by word, opens the dictionary at it, and mines.
-/// <para>
-/// FFXIV binds every button, so the mode takes the controller from the game (Dalamud stops
-/// passing its input through) and gives it back on exit. Entering is the only press the game
-/// also sees: a /hachidori pad macro on a cross hotbar avoids even that, or hold a chosen button.
-/// </para>
-/// </summary>
+/// <summary>Controller reading mode: takes gamepad input from FFXIV to move a word/character cursor across dialogue, backlog, and nested popups.</summary>
 public sealed class GamepadNavigator : IDisposable
 {
-    private const double RepeatDelay = 0.40;
-    private const double RepeatRate = 0.15;
+    private const double RepeatDelay = 0.40, RepeatRate = 0.15;
+    private static readonly GamepadButtons[] AllButtons = Enum.GetValues<GamepadButtons>().Where(static b => b != GamepadButtons.None).ToArray();
+    private static readonly HashSet<string> HudAddons = new(StringComparer.Ordinal)
+    {
+        "ScenarioTree", "_ToDoList", "_NaviMap", "_Exp", "_ParameterWidget", "_MainCommand", "_Money", "_BagWidget",
+        "_Status", "_StatusCustom0", "_StatusCustom1", "_StatusCustom2", "_StatusCustom3", "ServerInfo", "MiniMap",
+        "_LocationTitle", "_ActionBar", "_ActionCross", "_ActionDoubleCrossL", "_ActionDoubleCrossR",
+        "ChatLog", "ChatLogPanel_0", "ChatLogPanel_1", "ChatLogPanel_2", "ChatLogPanel_3", "NowLoading", "FadeBack", "FadeMiddle", "EventFade",
+    };
 
     private readonly Configuration config;
     private readonly PopupManager popups;
@@ -36,1503 +31,624 @@ public sealed class GamepadNavigator : IDisposable
     private readonly DialogueBacklog backlog;
     private readonly Action? toggleBlur;
 
-    private const int VkShift = 0x10;
-    private const int VkControl = 0x11;
-    private const int VkMenu = 0x12;
-
-    private GamepadButtons previous;
-    private readonly ControllerTriggerState triggerState = new();
-    private readonly ControllerTriggerState quickReplayTriggerState = new();
-    private readonly ControllerTriggerState blurToggleTriggerState = new();
-    private bool toggleKeyWasDown;
-    private bool replayKeyWasDown;
-    private bool blurToggleKeyWasDown;
-    private readonly Dictionary<string, DateTime> repeats = new();
-    private DateTime? noTextSince;
-    private bool seenText;
-    private DateTime lastScroll = DateTime.MinValue;
+    private readonly ControllerTriggerState triggerState = new(), quickReplayTriggerState = new(), blurToggleTriggerState = new();
     private readonly ControllerScanState scanState = new();
-    private Vector2 lastPointer = new(-10000);
-    private Vector2 virtualPointer = new(-10000);
-    private DateTime lastPointerMoved = DateTime.MinValue;
     private readonly TouchpadReader touchpad = new();
-
-    private bool pendingAutoBacklogCheck;
-    private long trackedLiveLineId;
-    private int trackedLiveCharIndex;
-    private ControllerHintsPosition? lastAutoHintsSlot;
-    private float lastBottomHintsReserve;
+    private readonly Dictionary<string, DateTime> repeats = new();
     private readonly List<HintsObstacle> hintObstacles = new(16);
     private readonly List<ControllerHintItem> hintItems = new(16);
     private readonly List<float> hintItemWidths = new(16);
-
-    // Cursor per level: 0 is the game's text (or backlog), n is the definitions of popup n-1.
     private readonly List<(RichBlock? Block, int Index)> cursor = new() { (null, -1) };
-    private int level;
-    private bool wordMode = true;
+    private readonly List<RichBlock> stopBlocks = new();
+    private readonly List<string> stopAddons = new();
+    private readonly List<bool> stopBodies = new();
+    private readonly List<IReadOnlyList<(int Index, Vector2 Min, Vector2 Max)>> stopCells = new();
 
-    public GamepadNavigator(
-        Configuration config,
-        PopupManager popups,
-        NativeTextHover nativeHover,
-        HachidoriService service,
-        TextCapture capture,
-        DialogueBacklog backlog,
-        Action? toggleBlur = null)
+    private GamepadButtons previous;
+    private bool toggleKeyWasDown, replayKeyWasDown, blurToggleKeyWasDown, seenText, pendingAutoBacklogCheck, unfocus, wordMode;
+    private DateTime? noTextSince;
+    private DateTime lastScroll = DateTime.MinValue, lastPointerMoved = DateTime.MinValue;
+    private Vector2 lastPointer = new(-10000), virtualPointer = new(-10000);
+    private long trackedLiveLineId;
+    private int trackedLiveCharIndex, level;
+    private ControllerHintsPosition? lastAutoHintsSlot;
+    private float lastBottomHintsReserve;
+
+    public GamepadNavigator(Configuration config, PopupManager popups, NativeTextHover nativeHover, HachidoriService service, TextCapture capture, DialogueBacklog backlog, Action? toggleBlur = null)
     {
-        this.config = config;
-        this.popups = popups;
-        this.nativeHover = nativeHover;
-        this.service = service;
-        this.capture = capture;
-        this.backlog = backlog;
-        this.toggleBlur = toggleBlur;
+        (this.config, this.popups, this.nativeHover, this.service, this.capture, this.backlog, this.toggleBlur) = (config, popups, nativeHover, service, capture, backlog, toggleBlur);
         wordMode = config.ControllerStartInWordMode;
     }
 
     public bool Active { get; private set; }
-
-    /// <summary>Set by ConfigWindow while recording a keybind so the bound press does not also trigger it.</summary>
     public bool SuppressToggleKey { get; set; }
-
-    /// <summary>Prevents the just-recorded toggle key press from triggering controller mode while still held.</summary>
-    public void NotifyToggleKeyBound() => toggleKeyWasDown = true;
-
-    /// <summary>Prevents the just-recorded replay key press from triggering replay while still held.</summary>
-    public void NotifyReplayKeyBound() => replayKeyWasDown = true;
-
-    /// <summary>Prevents the just-recorded blur toggle key press from triggering immediately while still held.</summary>
-    public void NotifyBlurToggleKeyBound() => blurToggleKeyWasDown = true;
-
-    /// <summary>Repeats the cached voice line for the selected backlog entry, active live dialogue, or latest dialogue line.</summary>
-    public void ReplayCurrentOrLatestLine()
-    {
-        var targetId = ControllerBacklogState.ResolveReplayTargetLineId(
-            backlog.Open,
-            backlog.SelectedLine?.Id,
-            Active ? trackedLiveLineId : 0,
-            backlog.LatestDialogueLineId);
-        backlog.ReplayVoice(targetId);
-    }
-
-    /// <summary>Dalamud ignores input blocking when "plugin gamepad input" is off in its settings.</summary>
     public bool BlockingRefused { get; private set; }
-
     public string? Notice { get; private set; }
+    public void NotifyToggleKeyBound() => toggleKeyWasDown = true;
+    public void NotifyReplayKeyBound() => replayKeyWasDown = true;
+    public void NotifyBlurToggleKeyBound() => blurToggleKeyWasDown = true;
+    public void Toggle() { if (Active) Exit(); else Enter(); }
 
-    public void Toggle()
-    {
-        if (Active) Exit();
-        else Enter();
-    }
+    public void ReplayCurrentOrLatestLine() =>
+        backlog.ReplayVoice(ControllerBacklogState.ResolveReplayTargetLineId(backlog.Open, backlog.SelectedLine?.Id, Active ? trackedLiveLineId : 0, backlog.LatestDialogueLineId));
 
-    /// <summary>Opens (or toggles) the dialogue backlog, entering controller mode when enabled.</summary>
     public void ToggleBacklog()
     {
         if (Active)
         {
-            if (backlog.Open)
-            {
-                CloseBacklogToLive();
-            }
-            else if (backlog.OpenAtOffset(IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0))
-            {
-                ResetForBacklogSwitch();
-            }
+            if (backlog.Open) CloseBacklogToLive();
+            else if (backlog.OpenAtOffset(IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0)) ResetForBacklogSwitch();
             return;
         }
-
-        if (config.ControllerEnabled)
-        {
-            Enter(openBacklog: true);
-            return;
-        }
-
-        if (backlog.Open)
-            backlog.Close();
-        else
-            backlog.OpenAtOffset(0, standalone: true);
+        if (config.ControllerEnabled) { Enter(openBacklog: true); return; }
+        if (backlog.Open) backlog.Close(); else backlog.OpenAtOffset(0, standalone: true);
     }
 
     public void Enter(bool openBacklog = false)
     {
-        if (!config.ControllerEnabled || Active)
-            return;
-        Active = true;
-        level = 0;
-        cursor.Clear();
-        cursor.Add((null, -1));
-        noTextSince = null;
-        seenText = false;
-        trackedLiveLineId = 0;
-        trackedLiveCharIndex = 0;
-        lastAutoHintsSlot = null;
-        lastBottomHintsReserve = 0f;
+        if (!config.ControllerEnabled || Active) return;
+        Active = unfocus = true;
+        level = trackedLiveCharIndex = 0; trackedLiveLineId = 0;
+        cursor.Clear(); cursor.Add((null, -1));
+        (noTextSince, seenText, lastAutoHintsSlot, lastBottomHintsReserve, Notice) = (null, false, null, 0f, null);
         pendingAutoBacklogCheck = !openBacklog && config.ControllerAutoOpenBacklog;
         scanState.Reset();
-        nativeHover.ControllerScan = true;
-        popups.ControllerActive = true;
-        if (!config.ControllerAutoScan)
-            popups.CloseAll();
-        lastPointer = ImGui.IsMousePosValid() ? ImGui.GetMousePos() : new Vector2(-10000);
-        virtualPointer = new Vector2(-10000);
-        lastPointerMoved = DateTime.MinValue;
-        if (config.ControllerUseTouchpad)
-            touchpad.Start();
+        nativeHover.ControllerScan = popups.ControllerActive = true;
+        if (!config.ControllerAutoScan) popups.CloseAll();
+        (lastPointer, virtualPointer, lastPointerMoved) = (ImGui.IsMousePosValid() ? ImGui.GetMousePos() : new Vector2(-10000), new Vector2(-10000), DateTime.MinValue);
+        if (config.ControllerUseTouchpad) touchpad.Start();
         wordMode = config.ControllerStartInWordMode;
-        if (openBacklog)
-        {
-            var offset = IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0;
-            backlog.OpenAtOffset(offset);
-        }
-        // Buttons held while entering must not act until released.
-        previous = ReadButtons();
-        triggerState.RequireReleaseIfDown(IsTriggerDown(previous));
-        quickReplayTriggerState.RequireReleaseIfDown(IsQuickReplayDown(previous));
-        blurToggleTriggerState.RequireReleaseIfDown(IsBlurToggleDown(previous));
-        Notice = null;
-        // Dalamud also hands the controller to ImGui navigation: no plugin window may hold
-        // focus, or A would press its buttons.
-        unfocus = true;
+        if (openBacklog) backlog.OpenAtOffset(IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0);
+        SyncButtonReleaseGuards(ReadButtons());
     }
-
-    private bool unfocus;
 
     public void Exit()
     {
-        if (!Active)
-            return;
-        Active = false;
+        if (!Active) return;
+        Active = pendingAutoBacklogCheck = false;
         backlog.Close();
-        pendingAutoBacklogCheck = false;
-        trackedLiveLineId = 0;
-        trackedLiveCharIndex = 0;
-        lastAutoHintsSlot = null;
-        lastBottomHintsReserve = 0f;
+        (trackedLiveLineId, trackedLiveCharIndex, lastAutoHintsSlot, lastBottomHintsReserve) = (0, 0, null, 0f);
         touchpad.Stop();
         DalamudServices.Gamepad.EnableGamepadNav = false;
-        nativeHover.ControllerScan = false;
+        nativeHover.ControllerScan = popups.ControllerActive = false;
         popups.SetWebControllerCursor(null);
-        popups.ControllerActive = false;
         popups.CloseAll();
         scanState.Reset();
         repeats.Clear();
-        var currentButtons = ReadButtons();
-        previous = currentButtons;
-        triggerState.RequireReleaseIfDown(IsTriggerDown(currentButtons));
-        quickReplayTriggerState.RequireReleaseIfDown(IsQuickReplayDown(currentButtons));
-        blurToggleTriggerState.RequireReleaseIfDown(IsBlurToggleDown(currentButtons));
+        SyncButtonReleaseGuards(ReadButtons());
     }
 
-    private bool IsTriggerDown(GamepadButtons raw)
+    private void SyncButtonReleaseGuards(GamepadButtons cur)
     {
-        var trigger = config.ControllerHoldButton;
-        return trigger != GamepadButtons.None && (raw & trigger) == trigger;
+        previous = cur;
+        triggerState.RequireReleaseIfDown(HasBound(cur, config.ControllerHoldButton));
+        quickReplayTriggerState.RequireReleaseIfDown(HasBound(cur, config.ControllerQuickReplayButton));
+        blurToggleTriggerState.RequireReleaseIfDown(HasBound(cur, config.ControllerBlurToggleButton));
     }
-
-    private bool IsQuickReplayDown(GamepadButtons raw)
-    {
-        var button = config.ControllerQuickReplayButton;
-        return button != GamepadButtons.None && (raw & button) == button;
-    }
-
-    private bool IsBlurToggleDown(GamepadButtons raw)
-    {
-        var button = config.ControllerBlurToggleButton;
-        return button != GamepadButtons.None && (raw & button) == button;
-    }
-
-    private static readonly GamepadButtons[] AllButtons = Enum.GetValues<GamepadButtons>().Where(b => b != GamepadButtons.None).ToArray();
 
     private static GamepadButtons ReadButtons()
     {
         var mask = GamepadButtons.None;
-        foreach (var button in AllButtons)
-        {
-            if (DalamudServices.Gamepad.Raw(button) > 0)
-                mask |= button;
-        }
-
+        foreach (var b in AllButtons) if (DalamudServices.Gamepad.Raw(b) > 0) mask |= b;
         return mask;
     }
 
-    /// <summary>Call every frame after native hover and before the popups draw.</summary>
     public void Draw()
     {
-        if (PollReplayKey())
-            ReplayCurrentOrLatestLine();
-        if (PollBlurToggleKey())
-            toggleBlur?.Invoke();
+        if (PollKeybind(config.ReplayVoiceKey, config.ReplayVoiceKeyCtrl, config.ReplayVoiceKeyShift, config.ReplayVoiceKeyAlt, ref replayKeyWasDown)) ReplayCurrentOrLatestLine();
+        if (PollKeybind(config.ToggleBlurKey, config.ToggleBlurKeyCtrl, config.ToggleBlurKeyShift, config.ToggleBlurKeyAlt, ref blurToggleKeyWasDown)) toggleBlur?.Invoke();
 
-        // Fast path when controller features are disabled and no outside-mode button is bound:
-        // avoid polling all 15+ gamepad inputs every frame.
-        if (!Active
-            && !config.ControllerEnabled
-            && config.ControllerQuickReplayButton == GamepadButtons.None
-            && config.ControllerBlurToggleButton == GamepadButtons.None)
-        {
-            previous = GamepadButtons.None;
-            if (backlog.Open)
-                backlog.Draw(controllerActive: false);
-            else
-                backlog.DrawReplayNoticeOverlay();
-            return;
-        }
+        void DrawBacklogIdle() { if (backlog.Open) backlog.Draw(controllerActive: false); else backlog.DrawReplayNoticeOverlay(); }
 
-        var now = DateTime.UtcNow;
-        var raw = ReadButtons();
+        if (!Active && !config.ControllerEnabled && config.ControllerQuickReplayButton == GamepadButtons.None && config.ControllerBlurToggleButton == GamepadButtons.None)
+            { previous = GamepadButtons.None; DrawBacklogIdle(); return; }
+
+        var (now, raw) = (DateTime.UtcNow, ReadButtons());
         var pressed = raw & ~previous;
         previous = raw;
 
-        if (!config.ControllerEnabled)
-        {
-            Exit();
-            PollOutsideQuickReplay(raw, now);
-            PollOutsideBlurToggle(raw, now);
-            if (backlog.Open)
-                backlog.Draw(controllerActive: false);
-            else
-                backlog.DrawReplayNoticeOverlay();
-            return;
-        }
+        if (!config.ControllerEnabled) { Exit(); PollOutsideBinds(raw, now); DrawBacklogIdle(); return; }
 
         var trigger = config.ControllerHoldButton;
-        var triggerDown = trigger != GamepadButtons.None && (raw & trigger) == trigger;
-
-        if (PollToggleKey())
-        {
-            Toggle();
-            return;
-        }
-
+        var triggerDown = HasBound(raw, trigger);
+        if (PollKeybind(config.ControllerToggleKey, config.ControllerToggleKeyCtrl, config.ControllerToggleKeyShift, config.ControllerToggleKeyAlt, ref toggleKeyWasDown)) { Toggle(); return; }
         var triggerFired = triggerState.Update(triggerDown, config.ControllerTriggerMode, config.ControllerHoldSeconds, now);
 
-        if (!Active)
-        {
-            if (triggerFired)
-            {
-                Enter();
-                return;
-            }
-            PollOutsideQuickReplay(raw, now);
-            PollOutsideBlurToggle(raw, now);
-            if (backlog.Open)
-                backlog.Draw(controllerActive: false);
-            else
-                backlog.DrawReplayNoticeOverlay();
-            return;
-        }
+        if (!Active) { if (triggerFired) { Enter(); return; } PollOutsideBinds(raw, now); DrawBacklogIdle(); return; }
 
-        quickReplayTriggerState.RequireReleaseIfDown(IsQuickReplayDown(raw));
-        blurToggleTriggerState.RequireReleaseIfDown(IsBlurToggleDown(raw));
+        quickReplayTriggerState.RequireReleaseIfDown(HasBound(raw, config.ControllerQuickReplayButton));
+        blurToggleTriggerState.RequireReleaseIfDown(HasBound(raw, config.ControllerBlurToggleButton));
+        if (triggerState.WaitingForRelease && triggerDown) pressed &= ~trigger;
+        if (unfocus) { ImGui.SetWindowFocus((string?)null); unfocus = false; }
 
-        if (triggerState.WaitingForRelease && triggerDown)
-            pressed &= ~trigger;
-
-        if (unfocus)
-        {
-            ImGui.SetWindowFocus((string?)null);
-            unfocus = false;
-        }
-
-        // Take the controller from the game while the mode is on.
         DalamudServices.Gamepad.EnableGamepadNav = true;
         BlockingRefused = !DalamudServices.Gamepad.EnableGamepadNav;
-        if (config.ControllerHideScreenTint)
-            ControllerScreenTint.ClearBackgroundTint();
-        nativeHover.ControllerScan = true;
-        popups.ControllerActive = true;
+        if (config.ControllerHideScreenTint) ControllerScreenTint.ClearBackgroundTint();
+        nativeHover.ControllerScan = popups.ControllerActive = true;
+        if (config.ControllerUseTouchpad != touchpad.Active) { if (config.ControllerUseTouchpad) touchpad.Start(); else touchpad.Stop(); }
 
-        // Keep touchpad reader synced with the setting if toggled live.
-        if (config.ControllerUseTouchpad && !touchpad.Active) touchpad.Start();
-        else if (!config.ControllerUseTouchpad && touchpad.Active) touchpad.Stop();
+        if (triggerFired || Has(pressed, GamepadButtons.Select) || Has(pressed, GamepadButtons.Start)) { Exit(); return; }
 
-        if (triggerFired || Has(pressed, GamepadButtons.Select) || Has(pressed, GamepadButtons.Start))
-        {
-            Exit();
-            return;
-        }
-
-        // Auto-open the backlog when entering controller mode during a cutscene while no dialogue text
-        // or choice menu is showing (e.g. during character animations right after advancing a line).
-        // Check actual scannable dialogue targets (not empty Talk/TalkSubtitle addons) and never trigger in freeroam.
         if (pendingAutoBacklogCheck && !backlog.Open && nativeHover.HasControllerScanSnapshot)
         {
             pendingAutoBacklogCheck = false;
             var targets = nativeHover.Targets();
-            var hasLiveDialogue = targets.Any(t => IsDialogueAddon(t.Addon));
-            var hasNonHudWindow = targets.Any(t => !string.IsNullOrEmpty(t.Addon) && !HudAddons.Contains(t.Addon) && !IsDialogueAddon(t.Addon));
-            if (ControllerBacklogState.ShouldAutoOpenOnEnter(
-                    config.ControllerAutoOpenBacklog,
-                    inCutscene: IsInCutscene(),
-                    hasLiveDialogue: hasLiveDialogue,
-                    hasNonHudWindow: hasNonHudWindow,
-                    backlogCount: backlog.LineCount))
-            {
-                if (backlog.OpenAtOffset(0, autoOpened: true))
-                    ResetForBacklogSwitch();
-            }
+            if (ControllerBacklogState.ShouldAutoOpenOnEnter(config.ControllerAutoOpenBacklog, IsInCutscene(),
+                    targets.Any(static t => IsDialogueAddon(t.Addon)),
+                    targets.Any(static t => !string.IsNullOrEmpty(t.Addon) && !HudAddons.Contains(t.Addon) && !IsDialogueAddon(t.Addon)),
+                    backlog.LineCount) && backlog.OpenAtOffset(0, autoOpened: true))
+                ResetForBacklogSwitch();
         }
 
-        // Auto-advance pinning: if FFXIV advances or closes the dialogue line while the user is actively
-        // scanning it in controller mode, seamlessly pin that exact line in the backlog instead of losing focus.
-        if (!backlog.Open && ControllerBacklogState.ShouldPinOnLiveAdvance(
-                config.ControllerPinOnAdvance,
-                trackedLiveLineId,
-                backlog.LatestDialogueLineId,
-                IsLiveDialogueVisible()))
+        if (!backlog.Open && ControllerBacklogState.ShouldPinOnLiveAdvance(config.ControllerPinOnAdvance, trackedLiveLineId, backlog.LatestDialogueLineId, IsLiveDialogueVisible()))
         {
-            var pinLineId = trackedLiveLineId;
-            var pinIndex = trackedLiveCharIndex;
+            var (pinId, pinIdx) = (trackedLiveLineId, trackedLiveCharIndex);
             trackedLiveLineId = 0;
-            if (backlog.OpenPinned(pinLineId))
-            {
-                level = 0;
-                cursor.Clear();
-                cursor.Add((backlog.SelectedLine?.Block, pinIndex));
-            }
+            if (backlog.OpenPinned(pinId)) { level = 0; cursor.Clear(); cursor.Add((backlog.SelectedLine?.Block, pinIdx)); }
         }
 
-        // Toggle backlog drawer (default L3).
         if (HasBound(pressed, config.ControllerHistoryButton))
         {
             pendingAutoBacklogCheck = false;
-            if (backlog.Open)
-            {
-                CloseBacklogToLive();
-            }
-            else if (backlog.OpenAtOffset(IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0))
-            {
-                ResetForBacklogSwitch();
-            }
-            else
-            {
-                Notice = "No dialogue history yet";
-            }
+            if (backlog.Open) CloseBacklogToLive();
+            else if (backlog.OpenAtOffset(IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0)) ResetForBacklogSwitch();
+            else Notice = "No dialogue history yet";
         }
+        if (HasBound(pressed, config.ControllerReplayVoiceButton)) ReplayCurrentOrLatestLine();
 
-        // Replay voice line for the selected backlog entry, active live dialogue, or latest dialogue line (default R3).
-        if (HasBound(pressed, config.ControllerReplayVoiceButton))
-            ReplayCurrentOrLatestLine();
+        if (backlog.Open) backlog.Draw(controllerActive: true, hintsBottomReserve: config.ControllerShowHints ? lastBottomHintsReserve : 0f);
+        else backlog.DrawReplayNoticeOverlay();
 
-        // Render the backlog drawer before reading stops so glyph rects are fresh on this exact frame.
-        if (backlog.Open)
-            backlog.Draw(controllerActive: true, hintsBottomReserve: config.ControllerShowHints ? lastBottomHintsReserve : 0f);
-        else
-            backlog.DrawReplayNoticeOverlay();
-
-        // A popup closed by the mouse or by time: fall back to a level that still exists.
         var prevLevel = level;
         level = Math.Min(level, popups.VisibleCount);
-        while (cursor.Count <= level)
-            cursor.Add((null, -1));
-        if (level < prevLevel)
-        {
-            var (parentBlock, parentIndex) = cursor[level];
-            scanState.RestoreParent(parentBlock, parentIndex, popups.VisibleCount > level);
-        }
-        if (!config.ControllerAutoScan)
-            scanState.SyncVisibility(popups.VisibleCount > level);
+        while (cursor.Count <= level) cursor.Add((null, -1));
+        if (level < prevLevel) scanState.RestoreParent(cursor[level].Block, cursor[level].Index, popups.VisibleCount > level);
+        if (!config.ControllerAutoScan) scanState.SyncVisibility(popups.VisibleCount > level);
 
         var stops = Stops(level, out var contexts);
         if (stops.Count == 0)
         {
-            if (level > 0)
-            {
-                level--;
-                var (parentBlock, parentIndex) = cursor[level];
-                scanState.RestoreParent(parentBlock, parentIndex, popups.VisibleCount > level);
-                popups.Sustain(level);
-                return;
-            }
-
-            if (!config.ControllerAutoScan && scanState.Active)
-            {
-                scanState.Reset();
-                popups.CloseAll();
-            }
-
-            if (HasBound(pressed, config.ControllerBackExitButton))
-            {
-                Exit();
-                return;
-            }
-
-            // While the backlog drawer is scrolling a newly selected line into view (1 frame),
-            // wait without timing out or showing a "Waiting for text" notice.
-            if (backlog.Open)
-            {
-                seenText = true;
-                noTextSince = null;
-                DrawHints();
-                return;
-            }
-
-            noTextSince ??= now;
-            Notice = "Waiting for text...";
-            popups.SetWebControllerCursor(null);
-            if (seenText && config.ControllerExitWhenDialogueCloses && (now - noTextSince.Value).TotalSeconds > 1.5)
-                Exit();
+            if (level > 0) { PopLevel(false); return; }
+            if (!config.ControllerAutoScan && scanState.Active) { scanState.Reset(); popups.CloseAll(); }
+            if (HasBound(pressed, config.ControllerBackExitButton)) { Exit(); return; }
+            if (backlog.Open) { seenText = true; noTextSince = null; DrawHints(); return; }
+            noTextSince ??= now; Notice = "Waiting for text..."; popups.SetWebControllerCursor(null);
+            if (seenText && config.ControllerExitWhenDialogueCloses && (now - noTextSince.Value).TotalSeconds > 1.5) Exit();
             DrawHints();
             return;
         }
 
-        seenText = true;
-        noTextSince = null;
-        Notice = null;
+        seenText = true; noTextSince = null; Notice = null;
         var current = FindCurrent(stops);
-        if (level == 0 && backlog.Open && backlog.State.ConsumePendingSnap(stops) is { } snapped)
-            current = snapped;
+        if (level == 0 && backlog.Open && backlog.State.ConsumePendingSnap(stops) is { } snapped) current = snapped;
 
-        // ------------------------------------------------------- navigation
         var moved = false;
         if (Repeat("left", Has(raw, GamepadButtons.DpadLeft), now)) { current = CursorMoves.Horizontal(stops, current, -1); moved = true; }
         if (Repeat("right", Has(raw, GamepadButtons.DpadRight), now)) { current = CursorMoves.Horizontal(stops, current, 1); moved = true; }
         if (Repeat("up", Has(raw, GamepadButtons.DpadUp), now))
         {
             var nextUp = CursorMoves.Vertical(stops, current, -1);
-            if (nextUp != current)
-            {
-                current = nextUp;
-                moved = true;
-            }
-            else if (level == 0 && backlog.Open)
-            {
-                if (backlog.StepLine(-1, stops[current].Center.X))
-                {
-                    OnBacklogLineChanged();
-                    DrawHints();
-                    return;
-                }
-            }
-            else if (level == 0 && !backlog.Open && IsDialogueAddon(StopAddon(stops[current])) && backlog.LineCount >= 2)
-            {
-                // Pushing Up past the top row of live dialogue rewinds straight into the previous line (-1).
-                if (backlog.OpenAtOffset(1, snap: BacklogSnapEdge.BottomNearestX, snapX: stops[current].Center.X))
-                {
-                    ResetForBacklogSwitch();
-                    DrawHints();
-                    return;
-                }
-            }
+            if (nextUp != current) { current = nextUp; moved = true; }
+            else if (level == 0 && backlog.Open && backlog.StepLine(-1, stops[current].Center.X)) { OnBacklogLineChanged(); DrawHints(); return; }
+            else if (level == 0 && !backlog.Open && IsDialogueAddon(StopAddon(stops[current])) && backlog.LineCount >= 2
+                     && backlog.OpenAtOffset(1, snap: BacklogSnapEdge.BottomNearestX, snapX: stops[current].Center.X))
+                { ResetForBacklogSwitch(); DrawHints(); return; }
         }
         if (Repeat("down", Has(raw, GamepadButtons.DpadDown), now))
         {
             var nextDown = CursorMoves.Vertical(stops, current, 1);
-            if (nextDown != current)
-            {
-                current = nextDown;
-                moved = true;
-            }
-            else if (level == 0 && backlog.Open)
-            {
-                if (backlog.StepLine(1, stops[current].Center.X))
-                {
-                    OnBacklogLineChanged();
-                    DrawHints();
-                    return;
-                }
-            }
+            if (nextDown != current) { current = nextDown; moved = true; }
+            else if (level == 0 && backlog.Open && backlog.StepLine(1, stops[current].Center.X)) { OnBacklogLineChanged(); DrawHints(); return; }
         }
 
-        // Virtual cursor: Left analog stick (default), optional DualSense/DS4 touchpad, or mouse gliding.
-        if (!moved)
-        {
-            var vp = ImGui.GetMainViewport();
-            var stick = Normalize(DalamudServices.Gamepad.LeftStick);
-            var stickMag = stick.Length();
-            var padDelta = config.ControllerUseTouchpad ? touchpad.ConsumeDelta() : Vector2.Zero;
-            if (stickMag > 0.18f)
-            {
-                if (virtualPointer.X < vp.Pos.X - 100)
-                    virtualPointer = stops[Math.Clamp(current, 0, stops.Count - 1)].Center;
-                var dt = Math.Clamp(ImGui.GetIO().DeltaTime, 0.001f, 0.05f);
-                var norm = (stickMag - 0.18f) / 0.82f;
-                var speed = Math.Clamp(config.ControllerCursorSpeed, 200f, 2500f) * (norm * norm);
-                var dir = stick / stickMag;
-                virtualPointer = new Vector2(
-                    Math.Clamp(virtualPointer.X + dir.X * speed * dt, vp.Pos.X, vp.Pos.X + vp.Size.X),
-                    Math.Clamp(virtualPointer.Y - dir.Y * speed * dt, vp.Pos.Y, vp.Pos.Y + vp.Size.Y));
-                lastPointerMoved = now;
-                if (level == 0 && backlog.Open && backlog.TrySelectLineAt(virtualPointer))
-                {
-                    stops = Stops(0, out contexts);
-                    if (stops.Count == 0) return;
-                    current = FindStopAtPointer(stops, virtualPointer) ?? 0;
-                    moved = true;
-                }
-                else if (FindStopAtPointer(stops, virtualPointer) is { } stickHit)
-                {
-                    current = stickHit;
-                    moved = true;
-                }
-            }
-            else if (padDelta.LengthSquared() > 0.25f)
-            {
-                if (virtualPointer.X < vp.Pos.X - 100)
-                    virtualPointer = stops[Math.Clamp(current, 0, stops.Count - 1)].Center;
-                var scale = vp.Size.X / 1200f;
-                virtualPointer = new Vector2(
-                    Math.Clamp(virtualPointer.X + padDelta.X * scale, vp.Pos.X, vp.Pos.X + vp.Size.X),
-                    Math.Clamp(virtualPointer.Y + padDelta.Y * scale, vp.Pos.Y, vp.Pos.Y + vp.Size.Y));
-                lastPointerMoved = now;
-                if (level == 0 && backlog.Open && backlog.TrySelectLineAt(virtualPointer))
-                {
-                    stops = Stops(0, out contexts);
-                    if (stops.Count == 0) return;
-                    current = FindStopAtPointer(stops, virtualPointer) ?? 0;
-                    moved = true;
-                }
-                else if (FindStopAtPointer(stops, virtualPointer) is { } padHit)
-                {
-                    current = padHit;
-                    moved = true;
-                }
-            }
-            else if (ImGui.IsMousePosValid())
-            {
-                var mouse = ImGui.GetMousePos();
-                if (Vector2.DistanceSquared(mouse, lastPointer) > 2f)
-                {
-                    lastPointer = mouse;
-                    virtualPointer = mouse;
-                    lastPointerMoved = now;
-                    var insidePopup = level == 0 && popups.ContainsMouse(mouse);
-                    if (!insidePopup && level == 0 && backlog.Open && backlog.TrySelectLineAt(mouse))
-                    {
-                        stops = Stops(0, out contexts);
-                        if (stops.Count == 0) return;
-                        current = FindStopAtPointer(stops, mouse) ?? 0;
-                        moved = true;
-                    }
-                    else if (!insidePopup && FindStopAtPointer(stops, mouse) is { } hitStop)
-                    {
-                        current = hitStop;
-                        moved = true;
-                    }
-                }
-            }
-        }
-        else if (virtualPointer.X > -5000)
-        {
-            // Keep the virtual pointer synced to the word after D-pad moves so the next glide starts here.
-            virtualPointer = stops[Math.Clamp(current, 0, stops.Count - 1)].Center;
-        }
+        if (!moved) { if (!UpdateVirtualPointer(now, ref stops, ref contexts, ref current, ref moved)) return; }
+        else if (virtualPointer.X > -5000) virtualPointer = stops[Math.Clamp(current, 0, stops.Count - 1)].Center;
+
         var stop = stops[Math.Clamp(current, 0, stops.Count - 1)];
         var block = StopBlock(stop);
-        if (!config.ControllerAutoScan && scanState.OnStopChanged(block, stop.Index))
-            popups.CloseFrom(level);
+        if (!config.ControllerAutoScan && scanState.OnStopChanged(block, stop.Index)) popups.CloseFrom(level);
 
         if (level == 0 && !backlog.Open)
         {
-            if (IsDialogueAddon(StopAddon(stop)) && backlog.LatestDialogueLineId is { } liveId)
-            {
-                trackedLiveLineId = liveId;
-                trackedLiveCharIndex = stop.Index;
-            }
-            else
-            {
-                trackedLiveLineId = 0;
-            }
+            if (IsDialogueAddon(StopAddon(stop)) && backlog.LatestDialogueLineId is { } liveId) (trackedLiveLineId, trackedLiveCharIndex) = (liveId, stop.Index);
+            else trackedLiveLineId = 0;
         }
 
         if (!config.ControllerAutoScan && HasBound(pressed, config.ControllerScanButton))
         {
-            var action = scanState.HandleScanButton(block, stop.Index, popups.VisibleCount > level, ScanButtonSharedWithPopupAction());
-            if (action == ControllerScanPress.Open)
-            {
-                pressed &= ~config.ControllerScanButton;
-            }
-            else if (action == ControllerScanPress.Close)
-            {
-                popups.CloseFrom(level);
-                pressed &= ~config.ControllerScanButton;
-            }
+            var act = scanState.HandleScanButton(block, stop.Index, popups.VisibleCount > level, ScanButtonSharedWithPopupAction());
+            if (act is ControllerScanPress.Open or ControllerScanPress.Close) { if (act == ControllerScanPress.Close) popups.CloseFrom(level); pressed &= ~config.ControllerScanButton; }
         }
 
         if (HasBound(pressed, config.ControllerWordModeButton))
         {
             wordMode = !wordMode;
             stops = Stops(level, out contexts);
-            if (stops.Count == 0)
-            {
-                if (level > 0) popups.Sustain(level - 1);
-                DrawHints();
-                return;
-            }
+            if (stops.Count == 0) { if (level > 0) popups.Sustain(level - 1); DrawHints(); return; }
             current = FindCurrent(stops);
             stop = stops[Math.Clamp(current, 0, stops.Count - 1)];
             block = StopBlock(stop);
-            if (!config.ControllerAutoScan)
-                scanState.AlignAfterModeToggle(block, stop.Index);
+            if (!config.ControllerAutoScan) scanState.AlignAfterModeToggle(block, stop.Index);
         }
 
         cursor[level] = (block, stop.Index);
 
-        // ------------------------------------------------------ popup actions
         if (HasBound(pressed, config.ControllerDiveButton) && popups.VisibleCount > level && popups.HasScanTargets(level))
         {
             level++;
-            while (cursor.Count <= level)
-                cursor.Add((null, -1));
-            cursor[level] = (null, -1);
-            scanState.Reset();
-            popups.Sustain(level - 1);
-            DrawHints();
-            return;
+            while (cursor.Count <= level) cursor.Add((null, -1));
+            cursor[level] = (null, -1); scanState.Reset(); popups.Sustain(level - 1); DrawHints(); return;
         }
 
         if (HasBound(pressed, config.ControllerBackExitButton))
         {
-            if (!config.ControllerAutoScan && popups.VisibleCount > level)
-            {
-                scanState.Reset();
-                popups.CloseFrom(level);
-            }
-            else if (level > 0)
-            {
-                popups.CloseFrom(level);
-                level--;
-                var (parentBlock, parentIndex) = cursor[level];
-                scanState.RestoreParent(parentBlock, parentIndex, popups.VisibleCount > level);
-                popups.Sustain(level);
-                DrawHints();
-                return;
-            }
-            else if (backlog.Open && !backlog.State.AutoOpened && HasLiveNonHudTarget())
-            {
-                CloseBacklogToLive();
-                DrawHints();
-                return;
-            }
-            else
-            {
-                Exit();
-                return;
-            }
+            if (!config.ControllerAutoScan && popups.VisibleCount > level) { scanState.Reset(); popups.CloseFrom(level); }
+            else if (level > 0) { PopLevel(true); DrawHints(); return; }
+            else if (backlog.Open && !backlog.State.AutoOpened && HasLiveNonHudTarget()) { CloseBacklogToLive(); DrawHints(); return; }
+            else { Exit(); return; }
         }
         else if (HasBound(pressed, config.ControllerWindowButton))
         {
-            if (level > 0)
+            if (level > 0) { PopLevel(true); DrawHints(); return; }
+            if (backlog.Open) { if (nativeHover.Targets().Count > 0) { CloseBacklogToLive(); DrawHints(); return; } }
+            else if (NextAddonStop(stops, current) is var nextWin && nextWin != current)
             {
-                popups.CloseFrom(level);
-                level--;
-                var (parentBlock, parentIndex) = cursor[level];
-                scanState.RestoreParent(parentBlock, parentIndex, popups.VisibleCount > level);
-                popups.Sustain(level);
-                DrawHints();
-                return;
-            }
-            else if (backlog.Open)
-            {
-                if (nativeHover.Targets().Count > 0)
-                {
-                    CloseBacklogToLive();
-                    DrawHints();
-                    return;
-                }
-            }
-            else
-            {
-                var nextWindow = NextAddonStop(stops, current);
-                if (nextWindow != current)
-                {
-                    current = nextWindow;
-                    stop = stops[current];
-                    block = StopBlock(stop);
-                    cursor[level] = (block, stop.Index);
-                    virtualPointer = stop.Center;
-                    if (!config.ControllerAutoScan && scanState.OnStopChanged(block, stop.Index))
-                        popups.CloseFrom(level);
-                }
+                current = nextWin; stop = stops[current]; block = StopBlock(stop);
+                cursor[level] = (block, stop.Index); virtualPointer = stop.Center;
+                if (!config.ControllerAutoScan && scanState.OnStopChanged(block, stop.Index)) popups.CloseFrom(level);
             }
         }
 
-        var deepest = popups.VisibleCount - 1;
-        var right = Normalize(DalamudServices.Gamepad.RightStick);
+        var (deepest, right) = (popups.VisibleCount - 1, Normalize(DalamudServices.Gamepad.RightStick));
         if (deepest >= 0)
         {
             if (HasBound(pressed, config.ControllerMineButton)) popups.MineSelected(deepest);
             if (HasBound(pressed, config.ControllerAudioButton)) popups.PlaySelected(deepest);
             if (HasBound(pressed, config.ControllerNextEntryButton)) popups.SelectEntry(deepest, 1);
             if (HasBound(pressed, config.ControllerPrevEntryButton)) popups.SelectEntry(deepest, -1);
-            if (Math.Abs(right.Y) > 0.45f && (now - lastScroll).TotalSeconds > RepeatRate)
-            {
-                popups.Scroll(deepest, -Math.Sign(right.Y) * 110 * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-                lastScroll = now;
-            }
+            if (Math.Abs(right.Y) > 0.45f && (now - lastScroll).TotalSeconds > RepeatRate) { popups.Scroll(deepest, -Math.Sign(right.Y) * 110 * ImGuiHelpers.GlobalScale); lastScroll = now; }
         }
         else if (backlog.Open && Math.Abs(right.Y) > 0.45f && (now - lastScroll).TotalSeconds > RepeatRate)
-        {
-            backlog.ScrollList(-Math.Sign(right.Y) * 90 * Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale);
-            lastScroll = now;
-        }
+            { backlog.ScrollList(-Math.Sign(right.Y) * 90 * ImGuiHelpers.GlobalScale); lastScroll = now; }
 
-        // ------------------------------------------------- look up at the cursor
-        if (level > 0)
-            popups.Sustain(level - 1);
+        if (level > 0) popups.Sustain(level - 1);
         if (block is not null && (config.ControllerAutoScan || scanState.Active))
-        {
-            popups.Report(new TextHit(block, stop.Index, stop.Min, stop.Max), level, contexts[stop.Target], forced: true, bypassTokenize: !wordMode);
-            popups.Sustain(level);
-        }
+            { popups.Report(new TextHit(block, stop.Index, stop.Min, stop.Max), level, contexts[stop.Target], forced: true, bypassTokenize: !wordMode); popups.Sustain(level); }
 
         if (level > 0 && popups.LayerRect(level - 1) is { } rect)
         {
-            // Keep the cursor visible inside its scrolling popup.
             var margin = ImGui.GetFontSize();
             if (stop.Max.Y > rect.Max.Y - margin) popups.Scroll(level - 1, stop.Max.Y - (rect.Max.Y - margin));
             else if (stop.Min.Y < rect.Min.Y + margin) popups.Scroll(level - 1, stop.Min.Y - (rect.Min.Y + margin));
         }
 
         DrawCursor(stop);
-        if ((now - lastPointerMoved).TotalSeconds < 2.0 && virtualPointer.X > -5000)
-            DrawPointer(virtualPointer);
+        if ((now - lastPointerMoved).TotalSeconds < 2.0 && virtualPointer.X > -5000) DrawPointer(virtualPointer);
         DrawHints();
     }
 
-    // ------------------------------------------------------------------ stops
-
-    private static readonly HashSet<string> HudAddons = new(StringComparer.Ordinal)
+    private bool UpdateVirtualPointer(DateTime now, ref List<CursorStop> stops, ref List<Func<RichBlock, int, ScanContext>?> contexts, ref int current, ref bool moved)
     {
-        "ScenarioTree", "_ToDoList", "_NaviMap", "_Exp", "_ParameterWidget", "_MainCommand",
-        "_Money", "_BagWidget", "_Status", "_StatusCustom0", "_StatusCustom1", "_StatusCustom2",
-        "_StatusCustom3", "ServerInfo", "MiniMap", "_LocationTitle", "_ActionBar", "_ActionCross",
-        "_ActionDoubleCrossL", "_ActionDoubleCrossR", "ChatLog", "ChatLogPanel_0", "ChatLogPanel_1",
-        "ChatLogPanel_2", "ChatLogPanel_3", "NowLoading", "FadeBack", "FadeMiddle", "EventFade",
-    };
+        var (vp, stick, padDelta) = (ImGui.GetMainViewport(), Normalize(DalamudServices.Gamepad.LeftStick), config.ControllerUseTouchpad ? touchpad.ConsumeDelta() : Vector2.Zero);
+        var stickMag = stick.Length();
+        Vector2? nextPtr = null;
+        var checkPopup = false;
 
-    private readonly List<RichBlock> stopBlocks = new();
-    private readonly List<string> stopAddons = new();
-    private readonly List<bool> stopBodies = new();
-    private readonly List<IReadOnlyList<(int Index, Vector2 Min, Vector2 Max)>> stopCells = new();
+        var basePtr = virtualPointer.X < vp.Pos.X - 100 ? stops[Math.Clamp(current, 0, stops.Count - 1)].Center : virtualPointer;
+        Vector2 Clamp(Vector2 p) => new(Math.Clamp(p.X, vp.Pos.X, vp.Pos.X + vp.Size.X), Math.Clamp(p.Y, vp.Pos.Y, vp.Pos.Y + vp.Size.Y));
+
+        if (stickMag > 0.18f)
+        {
+            var norm = (stickMag - 0.18f) / 0.82f;
+            var delta = (stick / stickMag) * (Math.Clamp(config.ControllerCursorSpeed, 200f, 2500f) * norm * norm * Math.Clamp(ImGui.GetIO().DeltaTime, 0.001f, 0.05f));
+            nextPtr = Clamp(basePtr + new Vector2(delta.X, -delta.Y));
+        }
+        else if (padDelta.LengthSquared() > 0.25f) nextPtr = Clamp(basePtr + padDelta * (vp.Size.X / 1200f));
+        else if (ImGui.IsMousePosValid() && ImGui.GetMousePos() is var mouse && Vector2.DistanceSquared(mouse, lastPointer) > 2f) { (lastPointer, nextPtr, checkPopup) = (mouse, mouse, true); }
+
+        if (nextPtr is not { } ptr) return true;
+        (virtualPointer, lastPointerMoved) = (ptr, now);
+        if (checkPopup && level == 0 && popups.ContainsMouse(ptr)) return true;
+        if (level == 0 && backlog.Open && backlog.TrySelectLineAt(ptr))
+        {
+            stops = Stops(0, out contexts);
+            if (stops.Count == 0) return false;
+            (current, moved) = (FindStopAtPointer(stops, ptr) ?? 0, true);
+        }
+        else if (FindStopAtPointer(stops, ptr) is { } hit) (current, moved) = (hit, true);
+        return true;
+    }
+
+    private void PopLevel(bool closeFromLevel)
+    {
+        if (closeFromLevel) popups.CloseFrom(level);
+        level--;
+        scanState.RestoreParent(cursor[level].Block, cursor[level].Index, popups.VisibleCount > level);
+        popups.Sustain(level);
+    }
+
+    // ------------------------------------------------------------------ stops & helpers
 
     private RichBlock? StopBlock(CursorStop stop) => stop.Target < stopBlocks.Count ? stopBlocks[stop.Target] : null;
     private string StopAddon(CursorStop stop) => stop.Target < stopAddons.Count ? stopAddons[stop.Target] : string.Empty;
+    private bool IsLiveDialogueVisible() => capture.TalkVisible || capture.BattleTalkVisible || nativeHover.SubtitleVisible;
+    private bool IsCutsceneOrDialogueActive() => IsLiveDialogueVisible() || IsInCutscene();
+    private static bool IsDialogueAddon(string addon) => addon is "Talk" or "TalkSubtitle" or "_BattleTalk";
+    private bool HasLiveNonHudTarget() => IsLiveDialogueVisible() || nativeHover.Targets().Any(static t => !string.IsNullOrEmpty(t.Addon) && !HudAddons.Contains(t.Addon));
+
+    private static bool IsInCutscene()
+    {
+        try { var c = DalamudServices.Condition; return c is not null && (c[ConditionFlag.OccupiedInCutSceneEvent] || c[ConditionFlag.WatchingCutscene] || c[ConditionFlag.WatchingCutscene78] || c[ConditionFlag.OccupiedInQuestEvent]); }
+        catch { return false; }
+    }
+
+    private void PollOutsideBinds(GamepadButtons raw, DateTime now)
+    {
+        var active = IsCutsceneOrDialogueActive();
+        if (quickReplayTriggerState.Update(ControllerBacklogState.ShouldFireGamepadQuickReplay(config.ControllerQuickReplayButton != GamepadButtons.None, config.ControllerQuickReplayCutsceneOnly, active, backlog.Open) && HasBound(raw, config.ControllerQuickReplayButton), config.ControllerQuickReplayTriggerMode, config.ControllerHoldSeconds, now))
+            ReplayCurrentOrLatestLine();
+        if (blurToggleTriggerState.Update(ControllerBacklogState.ShouldFireGamepadBlurToggle(config.ControllerBlurToggleButton != GamepadButtons.None, config.ControllerBlurToggleCutsceneOnly, active) && HasBound(raw, config.ControllerBlurToggleButton), config.ControllerBlurToggleTriggerMode, config.ControllerHoldSeconds, now))
+            toggleBlur?.Invoke();
+    }
+
+    private void ResetForBacklogSwitch() { level = 0; cursor.Clear(); cursor.Add((null, -1)); trackedLiveLineId = 0; scanState.Reset(); popups.CloseAll(); }
+    private void OnBacklogLineChanged() { level = 0; cursor.Clear(); cursor.Add((null, -1)); if (!config.ControllerAutoScan) { scanState.Reset(); popups.CloseAll(); } }
+    private void CloseBacklogToLive() { backlog.Close(); ResetForBacklogSwitch(); }
 
     private int NextAddonStop(List<CursorStop> stops, int current)
     {
         if (stops.Count == 0) return current;
         var curAddon = StopAddon(stops[Math.Clamp(current, 0, stops.Count - 1)]);
-        var order = new List<(string Addon, int FirstIndex)>();
-        var seenAddons = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < stops.Count; i++)
-        {
-            var addon = StopAddon(stops[i]);
-            if (seenAddons.Add(addon))
-                order.Add((addon, i));
-        }
+        var (order, seen) = (new List<(string Addon, int FirstIndex)>(), new HashSet<string>(StringComparer.Ordinal));
+        for (var i = 0; i < stops.Count; i++) if (seen.Add(StopAddon(stops[i]))) order.Add((StopAddon(stops[i]), i));
         if (order.Count <= 1) return current;
-        var idx = order.FindIndex(o => o.Addon == curAddon);
-        var next = order[(idx + 1) % order.Count];
+        var next = order[(order.FindIndex(o => o.Addon == curAddon) + 1) % order.Count];
         return FirstStopIn(stops, next.Addon) ?? next.FirstIndex;
     }
 
-    private bool IsLiveDialogueVisible() =>
-        capture.TalkVisible || capture.BattleTalkVisible || nativeHover.SubtitleVisible;
-
-    private static bool IsInCutscene()
-    {
-        try
-        {
-            var cond = DalamudServices.Condition;
-            return cond is not null && (
-                cond[ConditionFlag.OccupiedInCutSceneEvent]
-                || cond[ConditionFlag.WatchingCutscene]
-                || cond[ConditionFlag.WatchingCutscene78]
-                || cond[ConditionFlag.OccupiedInQuestEvent]);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private bool IsCutsceneOrDialogueActive() =>
-        IsLiveDialogueVisible() || IsInCutscene();
-
-    private void PollOutsideQuickReplay(GamepadButtons raw, DateTime now)
-    {
-        var allowed = ControllerBacklogState.ShouldFireGamepadQuickReplay(
-            config.ControllerQuickReplayButton != GamepadButtons.None,
-            config.ControllerQuickReplayCutsceneOnly,
-            IsCutsceneOrDialogueActive(),
-            backlog.Open);
-        var fired = quickReplayTriggerState.Update(
-            allowed && IsQuickReplayDown(raw),
-            config.ControllerQuickReplayTriggerMode,
-            config.ControllerHoldSeconds,
-            now);
-        if (fired)
-            ReplayCurrentOrLatestLine();
-    }
-
-    private void PollOutsideBlurToggle(GamepadButtons raw, DateTime now)
-    {
-        var allowed = ControllerBacklogState.ShouldFireGamepadBlurToggle(
-            config.ControllerBlurToggleButton != GamepadButtons.None,
-            config.ControllerBlurToggleCutsceneOnly,
-            IsCutsceneOrDialogueActive());
-        var fired = blurToggleTriggerState.Update(
-            allowed && IsBlurToggleDown(raw),
-            config.ControllerBlurToggleTriggerMode,
-            config.ControllerHoldSeconds,
-            now);
-        if (fired)
-            toggleBlur?.Invoke();
-    }
-
-    private static bool IsDialogueAddon(string addon) =>
-        addon is "Talk" or "TalkSubtitle" or "_BattleTalk";
-
-    private bool HasLiveNonHudTarget() =>
-        IsLiveDialogueVisible()
-        || nativeHover.Targets().Any(t => !string.IsNullOrEmpty(t.Addon) && !HudAddons.Contains(t.Addon));
-
-    private void ResetForBacklogSwitch()
-    {
-        level = 0;
-        cursor.Clear();
-        cursor.Add((null, -1));
-        trackedLiveLineId = 0;
-        scanState.Reset();
-        popups.CloseAll();
-    }
-
-    private void OnBacklogLineChanged()
-    {
-        level = 0;
-        cursor.Clear();
-        cursor.Add((null, -1));
-        if (!config.ControllerAutoScan)
-        {
-            scanState.Reset();
-            popups.CloseAll();
-        }
-    }
-
-    private void CloseBacklogToLive()
-    {
-        backlog.Close();
-        ResetForBacklogSwitch();
-    }
-
-    /// <summary>Where the cursor may stop at a level: word starts (or characters) of its text, in reading order.</summary>
     private List<CursorStop> Stops(int atLevel, out List<Func<RichBlock, int, ScanContext>?> contexts)
     {
-        stopBlocks.Clear();
-        stopAddons.Clear();
-        stopBodies.Clear();
-        stopCells.Clear();
-        contexts = new List<Func<RichBlock, int, ScanContext>?>();
+        stopBlocks.Clear(); stopAddons.Clear(); stopBodies.Clear(); stopCells.Clear();
+        contexts = new();
         var blocks = new List<(string Addon, RichBlock Block, IReadOnlyList<(int Index, Vector2 Min, Vector2 Max)> Cells, Func<RichBlock, int, ScanContext>? Context, bool Body)>();
         if (atLevel == 0)
         {
-            if (backlog.Open)
-            {
-                if (backlog.SelectedTarget() is { } selected)
-                {
-                    var line = selected.Line;
-                    blocks.Add(("Backlog", line.Block, selected.ClippedCells, (_, idx) => backlog.ContextFor(line, idx), true));
-                }
-            }
-            else
-            {
-                foreach (var target in nativeHover.Targets().OrderBy(t => t.Cells.Min(c => c.Min.Y)).ThenBy(t => t.Cells.Min(c => c.Min.X)))
-                    blocks.Add((target.Addon, target.Block, target.Cells, target.Context, target.Body));
-            }
+            if (backlog.Open) { if (backlog.SelectedTarget() is { } sel) blocks.Add(("Backlog", sel.Line.Block, sel.ClippedCells, (_, idx) => backlog.ContextFor(sel.Line, idx), true)); }
+            else foreach (var t in nativeHover.Targets().OrderBy(static t => t.Cells.Min(static c => c.Min.Y)).ThenBy(static t => t.Cells.Min(static c => c.Min.X))) blocks.Add((t.Addon, t.Block, t.Cells, t.Context, t.Body));
         }
-        else
-        {
-            foreach (var (block, cells) in popups.ScanTargets(atLevel - 1))
-            {
-                if (cells.Count > 0)
-                    blocks.Add((string.Empty, block, cells, null, false));
-            }
-        }
+        else foreach (var (b, cells) in popups.ScanTargets(atLevel - 1)) if (cells.Count > 0) blocks.Add((string.Empty, b, cells, null, false));
 
         var stops = new List<CursorStop>();
         foreach (var (addon, block, cells, context, body) in blocks)
         {
-            var orderedCells = cells.OrderBy(c => c.Index).ToList();
+            var orderedCells = cells.OrderBy(static c => c.Index).ToList();
             var target = stopBlocks.Count;
-            stopBlocks.Add(block);
-            stopAddons.Add(addon);
-            stopBodies.Add(body);
-            stopCells.Add(orderedCells);
-            contexts.Add(context);
+            stopBlocks.Add(block); stopAddons.Add(addon); stopBodies.Add(body); stopCells.Add(orderedCells); contexts.Add(context);
             var text = block.ScanText;
-            IReadOnlyList<WordSpan>? spans = null;
-            HashSet<int>? starts = null;
-            if (wordMode && config.TokenizedHover)
-            {
-                var task = service.SegmentAsync(text);
-                if (task.IsCompletedSuccessfully)
-                {
-                    spans = task.Result;
-                    starts = spans.Select(s => s.Start).ToHashSet();
-                }
-            }
+            var spans = wordMode && config.TokenizedHover && service.SegmentAsync(text) is { IsCompletedSuccessfully: true } seg ? seg.Result : null;
+            var starts = spans?.Select(static s => s.Start).ToHashSet();
 
             foreach (var (index, min, max) in orderedCells)
             {
-                if (index >= text.Length || char.IsLowSurrogate(text[index]))
-                    continue;
-                var cp = Japanese.CodePointAt(text, index);
-                if (starts is not null ? !starts.Contains(index) : config.ScanOnlyJapanese && !Japanese.IsJapanese(cp))
-                    continue;
+                if (index >= text.Length || char.IsLowSurrogate(text[index])) continue;
+                if (starts is not null ? !starts.Contains(index) : config.ScanOnlyJapanese && !Japanese.IsJapanese(Japanese.CodePointAt(text, index))) continue;
                 var charEnd = index + (char.IsHighSurrogate(text[index]) && index + 1 < text.Length ? 2 : 1);
                 var endIndex = spans is not null && WordSpan.At(spans, index) is { } span ? span.End : charEnd;
-                var stopMin = min;
-                var stopMax = max;
-                if (endIndex > charEnd)
-                {
-                    var lineRects = CursorMoves.SpanLineRects(orderedCells, index, endIndex);
-                    if (lineRects.Count > 0)
-                        (stopMin, stopMax) = lineRects[0];
-                }
+                var (stopMin, stopMax) = endIndex > charEnd && CursorMoves.SpanLineRects(orderedCells, index, endIndex) is { Count: > 0 } rects ? rects[0] : (min, max);
                 stops.Add(new CursorStop(target, index, stopMin, stopMax, endIndex));
             }
         }
-
         return stops;
     }
 
-    /// <summary>The cursor's stop, or the nearest one in its block, or the first stop.</summary>
     private int FindCurrent(List<CursorStop> stops)
     {
         var (block, index) = cursor[level];
         if (block is not null)
         {
             var best = -1;
-            for (var i = 0; i < stops.Count; i++)
-            {
-                if (stopBlocks[stops[i].Target] != block)
-                    continue;
-                if (stops[i].Index <= index)
-                    best = i;
-                else if (best < 0)
-                    best = i;
-            }
-
-            if (best >= 0)
-                return best;
+            for (var i = 0; i < stops.Count; i++) if (stopBlocks[stops[i].Target] == block && (stops[i].Index <= index || best < 0)) best = i;
+            if (best >= 0) return best;
         }
-
-        // Fresh entry at level 0: prefer the focused non-HUD window (e.g. JournalAccept, SelectString),
-        // else any non-HUD window, rather than jumping straight to top-left HUD (ScenarioTree / _ToDoList).
         if (level == 0)
         {
             var focused = nativeHover.FocusedAddonName;
-            if (!string.IsNullOrEmpty(focused) && !HudAddons.Contains(focused) && FirstStopIn(stops, focused) is { } inFocused)
-                return inFocused;
-            for (var i = 0; i < stops.Count; i++)
-            {
-                var addon = StopAddon(stops[i]);
-                if (!string.IsNullOrEmpty(addon) && !HudAddons.Contains(addon))
-                    return FirstStopIn(stops, addon) ?? i;
-            }
+            if (!string.IsNullOrEmpty(focused) && !HudAddons.Contains(focused) && FirstStopIn(stops, focused) is { } inFocused) return inFocused;
+            for (var i = 0; i < stops.Count; i++) if (StopAddon(stops[i]) is { Length: > 0 } a && !HudAddons.Contains(a)) return FirstStopIn(stops, a) ?? i;
         }
-
         return 0;
     }
 
-    /// <summary>
-    /// The first stop of a window, starting at its main text when it has one: in a Talk
-    /// window that is the dialogue, not the speaker's name drawn above it.
-    /// </summary>
     private int? FirstStopIn(List<CursorStop> stops, string addon)
     {
         int? first = null;
         for (var i = 0; i < stops.Count; i++)
         {
-            if (StopAddon(stops[i]) != addon)
-                continue;
-            if (stops[i].Target < stopBodies.Count && stopBodies[stops[i].Target])
-                return i;
+            if (StopAddon(stops[i]) != addon) continue;
+            if (stops[i].Target < stopBodies.Count && stopBodies[stops[i].Target]) return i;
             first ??= i;
         }
-
         return first;
     }
 
-    /// <summary>The stop under (or snapped to) the touchpad/mouse pointer, or null if far from any text.</summary>
     private static int? FindStopAtPointer(List<CursorStop> stops, Vector2 pointer)
     {
-        // 1. Exact cell hit.
         for (var i = 0; i < stops.Count; i++)
-        {
-            var s = stops[i];
-            if (pointer.X >= s.Min.X && pointer.X <= s.Max.X && pointer.Y >= s.Min.Y && pointer.Y <= s.Max.Y)
-                return i;
-        }
-
-        // 2. Same visual line: pick the word start at or just to the left of the pointer (for multi-char words).
-        var bestLine = -1;
-        var bestDx = float.MaxValue;
+            if (pointer.X >= stops[i].Min.X && pointer.X <= stops[i].Max.X && pointer.Y >= stops[i].Min.Y && pointer.Y <= stops[i].Max.Y) return i;
+        int bestLine = -1, nearest = -1;
+        float bestDx = 240f, nearestDistSq = 40f * 40f;
         for (var i = 0; i < stops.Count; i++)
         {
             var s = stops[i];
             var padY = MathF.Max(6f, s.Height * 0.4f);
-            if (pointer.Y < s.Min.Y - padY || pointer.Y > s.Max.Y + padY)
-                continue;
-            var dx = pointer.X >= s.Min.X ? pointer.X - s.Min.X : (s.Min.X - pointer.X) + 64f;
-            if (dx < 240f && dx < bestDx)
+            if (pointer.Y >= s.Min.Y - padY && pointer.Y <= s.Max.Y + padY)
             {
-                bestDx = dx;
-                bestLine = i;
+                var dx = pointer.X >= s.Min.X ? pointer.X - s.Min.X : (s.Min.X - pointer.X) + 64f;
+                if (dx < bestDx) { bestDx = dx; bestLine = i; }
             }
-        }
-        if (bestLine >= 0)
-            return bestLine;
-
-        // 3. Nearby fallback within 40 px.
-        var nearest = -1;
-        var nearestDistSq = 40f * 40f;
-        for (var i = 0; i < stops.Count; i++)
-        {
-            var s = stops[i];
-            var cx = Math.Clamp(pointer.X, s.Min.X, s.Max.X);
-            var cy = Math.Clamp(pointer.Y, s.Min.Y, s.Max.Y);
+            var (cx, cy) = (Math.Clamp(pointer.X, s.Min.X, s.Max.X), Math.Clamp(pointer.Y, s.Min.Y, s.Max.Y));
             var dSq = (pointer.X - cx) * (pointer.X - cx) + (pointer.Y - cy) * (pointer.Y - cy);
-            if (dSq < nearestDistSq)
-            {
-                nearestDistSq = dSq;
-                nearest = i;
-            }
+            if (dSq < nearestDistSq) { nearestDistSq = dSq; nearest = i; }
         }
-        return nearest >= 0 ? nearest : null;
+        return bestLine >= 0 ? bestLine : nearest >= 0 ? nearest : null;
     }
 
     // ------------------------------------------------------------------ input
 
-    private static bool Has(GamepadButtons mask, GamepadButtons button) => (mask & button) == button;
-    private static bool HasBound(GamepadButtons mask, GamepadButtons button) => button != GamepadButtons.None && (mask & button) == button;
+    private static bool Has(GamepadButtons mask, GamepadButtons b) => (mask & b) == b;
+    private static bool HasBound(GamepadButtons mask, GamepadButtons b) => b != GamepadButtons.None && (mask & b) == b;
+    internal static bool IsOsKeyDown(int vk) => NativeInput.IsOsKeyDown(vk);
 
-    private bool ScanButtonSharedWithPopupAction()
-    {
-        var scan = config.ControllerScanButton;
-        if (scan == GamepadButtons.None)
-            return false;
-        return scan == config.ControllerMineButton
-               || scan == config.ControllerAudioButton
-               || scan == config.ControllerPrevEntryButton
-               || scan == config.ControllerNextEntryButton
-               || scan == config.ControllerDiveButton
-               || scan == config.ControllerWordModeButton
-               || scan == config.ControllerWindowButton
-               || scan == config.ControllerHistoryButton
-               || scan == config.ControllerReplayVoiceButton
-               || scan == config.ControllerBackExitButton;
-    }
+    private bool ScanButtonSharedWithPopupAction() =>
+        config.ControllerScanButton != GamepadButtons.None && config.ControllerScanButton is var scan
+        && (scan == config.ControllerMineButton || scan == config.ControllerAudioButton || scan == config.ControllerPrevEntryButton
+            || scan == config.ControllerNextEntryButton || scan == config.ControllerDiveButton || scan == config.ControllerWordModeButton
+            || scan == config.ControllerWindowButton || scan == config.ControllerHistoryButton || scan == config.ControllerReplayVoiceButton
+            || scan == config.ControllerBackExitButton);
 
     internal static string ButtonLabel(GamepadButtons button, bool ps) => button switch
     {
         GamepadButtons.None => "None",
-        GamepadButtons.South => ps ? "X" : "A",
-        GamepadButtons.East => ps ? "Circle" : "B",
-        GamepadButtons.West => ps ? "Square" : "X",
-        GamepadButtons.North => ps ? "Triangle" : "Y",
-        GamepadButtons.L1 => ps ? "L1" : "LB",
-        GamepadButtons.R1 => ps ? "R1" : "RB",
-        GamepadButtons.L2 => ps ? "L2" : "LT",
-        GamepadButtons.R2 => ps ? "R2" : "RT",
-        GamepadButtons.L3 => ps ? "L3" : "LS",
-        GamepadButtons.R3 => ps ? "R3" : "RS",
-        GamepadButtons.Select => ps ? "Select" : "Back",
-        GamepadButtons.Start => ps ? "Options" : "Start",
-        GamepadButtons.DpadDown => "D-pad down",
-        _ => button.ToString(),
+        GamepadButtons.South => ps ? "X" : "A", GamepadButtons.East => ps ? "Circle" : "B",
+        GamepadButtons.West => ps ? "Square" : "X", GamepadButtons.North => ps ? "Triangle" : "Y",
+        GamepadButtons.L1 => ps ? "L1" : "LB", GamepadButtons.R1 => ps ? "R1" : "RB",
+        GamepadButtons.L2 => ps ? "L2" : "LT", GamepadButtons.R2 => ps ? "R2" : "RT",
+        GamepadButtons.L3 => ps ? "L3" : "LS", GamepadButtons.R3 => ps ? "R3" : "RS",
+        GamepadButtons.Select => ps ? "Select" : "Back", GamepadButtons.Start => ps ? "Options" : "Start",
+        GamepadButtons.DpadDown => "D-pad down", _ => button.ToString(),
     };
 
-    internal static string ButtonComboLabel(GamepadButtons mask, bool ps)
-    {
-        if (mask == GamepadButtons.None)
-            return "None";
-        return string.Join(" + ", AllButtons.Where(b => (mask & b) == b).Select(b => ButtonLabel(b, ps)));
-    }
-
-    private bool PollToggleKey() =>
-        PollKeybind(config.ControllerToggleKey, config.ControllerToggleKeyCtrl, config.ControllerToggleKeyShift, config.ControllerToggleKeyAlt, ref toggleKeyWasDown);
-
-    private bool PollReplayKey() =>
-        PollKeybind(config.ReplayVoiceKey, config.ReplayVoiceKeyCtrl, config.ReplayVoiceKeyShift, config.ReplayVoiceKeyAlt, ref replayKeyWasDown);
-
-    private bool PollBlurToggleKey() =>
-        PollKeybind(config.ToggleBlurKey, config.ToggleBlurKeyCtrl, config.ToggleBlurKeyShift, config.ToggleBlurKeyAlt, ref blurToggleKeyWasDown);
+    internal static string ButtonComboLabel(GamepadButtons mask, bool ps) =>
+        mask == GamepadButtons.None ? "None" : string.Join(" + ", AllButtons.Where(b => (mask & b) == b).Select(b => ButtonLabel(b, ps)));
 
     private bool PollKeybind(int vk, bool reqCtrl, bool reqShift, bool reqAlt, ref bool wasDown)
     {
-        if (vk <= 0)
-        {
-            wasDown = false;
-            return false;
-        }
-        if (!IsGameForeground())
-        {
-            wasDown = false;
-            return false;
-        }
-
-        var down = IsOsKeyDown(vk);
+        if (vk <= 0 || !NativeInput.IsGameForeground()) { wasDown = false; return false; }
+        var down = NativeInput.IsOsKeyDown(vk);
         var pressed = down && !wasDown;
         wasDown = down;
-
-        if (!pressed || SuppressToggleKey)
-            return false;
-
-        var ctrl = IsOsKeyDown(VkControl);
-        var shift = IsOsKeyDown(VkShift);
-        var alt = IsOsKeyDown(VkMenu);
-        if (ctrl != reqCtrl || shift != reqShift || alt != reqAlt)
-            return false;
-
-        if (!Active
-            && !KeybindFormat.IsNonTypingKey(vk, ctrl, alt)
-            && (ImGui.GetIO().WantTextInput || IsGameTextInputActive()))
-            return false;
-
-        ConsumeGameKey((VirtualKey)vk);
+        if (!pressed || SuppressToggleKey) return false;
+        bool ctrl = NativeInput.IsOsKeyDown(NativeInput.VkControl), shift = NativeInput.IsOsKeyDown(NativeInput.VkShift), alt = NativeInput.IsOsKeyDown(NativeInput.VkMenu);
+        if (ctrl != reqCtrl || shift != reqShift || alt != reqAlt) return false;
+        if (!Active && !KeybindFormat.IsNonTypingKey(vk, ctrl, alt) && (ImGui.GetIO().WantTextInput || NativeInput.IsGameTextInputActive())) return false;
+        NativeInput.ConsumeGameKey((VirtualKey)vk);
         return true;
     }
 
-    internal static bool IsOsKeyDown(int vk)
-    {
-        if (vk <= 0)
-            return false;
-        if ((GetAsyncKeyState(vk) & 0x8000) != 0)
-            return true;
-        if (!PlatformInfo.Current.IsWine)
-            return false;
-        // Wine/Wayland/Gamescope often populates left/right modifier keys in Dalamud KeyState
-        // without setting the generic VK_SHIFT/VK_CONTROL/VK_MENU bit.
-        return vk switch
-        {
-            VkControl => IsGameKeyDown(VirtualKey.CONTROL) || IsGameKeyDown(VirtualKey.LCONTROL) || IsGameKeyDown(VirtualKey.RCONTROL),
-            VkShift => IsGameKeyDown(VirtualKey.SHIFT) || IsGameKeyDown(VirtualKey.LSHIFT) || IsGameKeyDown(VirtualKey.RSHIFT),
-            VkMenu => IsGameKeyDown(VirtualKey.MENU) || IsGameKeyDown(VirtualKey.LMENU) || IsGameKeyDown(VirtualKey.RMENU),
-            _ => IsGameKeyDown((VirtualKey)vk),
-        };
-    }
-
-    private static bool IsGameKeyDown(VirtualKey key)
-    {
-        try
-        {
-            return DalamudServices.KeyState.IsVirtualKeyValid(key) && DalamudServices.KeyState[key];
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool IsGameForeground()
-    {
-        var fg = GetForegroundWindow();
-        if (fg == 0)
-            return PlatformInfo.Current.IsWine;
-        _ = GetWindowThreadProcessId(fg, out var pid);
-        return pid == (uint)Environment.ProcessId;
-    }
-
-    private static unsafe bool IsGameTextInputActive()
-    {
-        try
-        {
-            var rapture = RaptureAtkModule.Instance();
-            return rapture != null && rapture->IsTextInputActive();
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static void ConsumeGameKey(VirtualKey vk)
-    {
-        if (vk == VirtualKey.NO_KEY)
-            return;
-        try
-        {
-            if (DalamudServices.KeyState.IsVirtualKeyValid(vk))
-            {
-                DalamudServices.KeyState[vk] = false;
-                DalamudServices.KeyState.SetRawValue(vk, 0);
-            }
-        }
-        catch
-        {
-            // Ignore keys outside FFXIV's SeVirtualKey map (e.g. F13-F24, mouse buttons).
-        }
-    }
-
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int vKey);
-
-    [DllImport("user32.dll")]
-    private static extern nint GetForegroundWindow();
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
-
-    /// <summary>True on press, then again after a delay at a steady rate while held.</summary>
     private bool Repeat(string key, bool down, DateTime now)
     {
-        if (!down)
-        {
-            repeats.Remove(key);
-            return false;
-        }
-
-        if (!repeats.TryGetValue(key, out var next))
-        {
-            repeats[key] = now.AddSeconds(RepeatDelay);
-            return true;
-        }
-
-        if (now < next)
-            return false;
+        if (!down) { repeats.Remove(key); return false; }
+        if (!repeats.TryGetValue(key, out var next)) { repeats[key] = now.AddSeconds(RepeatDelay); return true; }
+        if (now < next) return false;
         repeats[key] = now.AddSeconds(RepeatRate);
         return true;
     }
 
-    /// <summary>Stick tilt as -1..1 (Dalamud reports -99..99).</summary>
-    private static Vector2 Normalize(Vector2 stick)
-    {
-        var scale = Math.Max(Math.Abs(stick.X), Math.Abs(stick.Y)) > 1.5f ? 99f : 1f;
-        return stick / scale;
-    }
+    private static Vector2 Normalize(Vector2 stick) => stick / (Math.Max(Math.Abs(stick.X), Math.Abs(stick.Y)) > 1.5f ? 99f : 1f);
 
     // ---------------------------------------------------------------- drawing
 
     private void DrawCursor(CursorStop stop)
     {
-        var accent = Rendering.Css.PopupTheme.Current.Accent with { W = 1 };
-        IReadOnlyList<(Vector2 Min, Vector2 Max)> segments = stop.Target < stopCells.Count
-            ? CursorMoves.SpanLineRects(stopCells[stop.Target], stop.Index, stop.EffectiveEnd)
-            : [(stop.Min, stop.Max)];
-        if (segments.Count == 0)
-            segments = [(stop.Min, stop.Max)];
-
+        var accent = PopupTheme.Current.Accent with { W = 1 };
+        IReadOnlyList<(Vector2 Min, Vector2 Max)> segs = stop.Target < stopCells.Count ? CursorMoves.SpanLineRects(stopCells[stop.Target], stop.Index, stop.EffectiveEnd) : [(stop.Min, stop.Max)];
+        if (segs.Count == 0) segs = [(stop.Min, stop.Max)];
         if (level > 0 && popups.UsingWebView)
         {
-            var r = (byte)Math.Clamp(MathF.Round(accent.X * 255f), 0, 255);
-            var g = (byte)Math.Clamp(MathF.Round(accent.Y * 255f), 0, 255);
-            var b = (byte)Math.Clamp(MathF.Round(accent.Z * 255f), 0, 255);
-            popups.SetWebControllerCursor(segments, $"#{r:X2}{g:X2}{b:X2}");
+            static byte B(float v) => (byte)Math.Clamp(MathF.Round(v * 255f), 0, 255);
+            popups.SetWebControllerCursor(segs, $"#{B(accent.X):X2}{B(accent.Y):X2}{B(accent.Z):X2}");
             return;
         }
-
         popups.SetWebControllerCursor(null);
-        var draw = ImGui.GetForegroundDrawList();
-        var color = Rendering.Css.CssColor.ToAbgr(accent);
-        foreach (var (min, max) in segments)
-        {
-            var y = max.Y + 2;
-            draw.AddLine(new Vector2(min.X, y), new Vector2(max.X, y), color, Math.Max(2f, (max.Y - min.Y) / 12f));
-        }
+        var (draw, color) = (ImGui.GetForegroundDrawList(), CssColor.ToAbgr(accent));
+        foreach (var (min, max) in segs) draw.AddLine(new Vector2(min.X, max.Y + 2), new Vector2(max.X, max.Y + 2), color, Math.Max(2f, (max.Y - min.Y) / 12f));
     }
 
     private static void DrawPointer(Vector2 pos)
     {
         var draw = ImGui.GetForegroundDrawList();
-        var accent = Rendering.Css.CssColor.ToAbgr(Rendering.Css.PopupTheme.Current.Accent with { W = 1 });
         draw.AddCircleFilled(pos, 5f, 0xCC101010, 16);
-        draw.AddCircle(pos, 5f, accent, 16, 2f);
+        draw.AddCircle(pos, 5f, CssColor.ToAbgr(PopupTheme.Current.Accent with { W = 1 }), 16, 2f);
     }
 
     private void DrawHints()
     {
-        if (!config.ControllerShowHints)
-        {
-            lastBottomHintsReserve = 0f;
-            return;
-        }
-
-        var ps = config.ControllerPlayStationLabels;
-        var compact = config.ControllerCompactHints;
+        if (!config.ControllerShowHints) { lastBottomHintsReserve = 0f; return; }
+        bool ps = config.ControllerPlayStationLabels, compact = config.ControllerCompactHints, popupAtLevel = popups.VisibleCount > level, waitingForScan = !config.ControllerAutoScan && !popupAtLevel;
         string L(GamepadButtons b) => ButtonLabel(b, ps);
 
         hintItems.Clear();
-        hintItems.Add(new ControllerHintItem(
-            "LS / D-Pad",
-            backlog.Open && level == 0
-                ? (wordMode ? "word · ↑↓ line" : "char · ↑↓ line")
-                : (wordMode ? "word" : "char")));
-
-        var popupAtLevel = popups.VisibleCount > level;
-        var waitingForScan = !config.ControllerAutoScan && !popupAtLevel;
-        if (waitingForScan && config.ControllerScanButton != GamepadButtons.None)
-            hintItems.Add(new ControllerHintItem(L(config.ControllerScanButton), "look up"));
+        hintItems.Add(new("LS / D-Pad", backlog.Open && level == 0 ? (wordMode ? "word · ↑↓ line" : "char · ↑↓ line") : (wordMode ? "word" : "char")));
+        if (waitingForScan && config.ControllerScanButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerScanButton), "look up"));
 
         if (popups.VisibleCount > 0)
         {
-            var mineHiddenByScan = waitingForScan && config.ControllerMineButton == config.ControllerScanButton;
-            if (!mineHiddenByScan && config.ControllerMineButton != GamepadButtons.None)
-                hintItems.Add(new ControllerHintItem(L(config.ControllerMineButton), "mine"));
-            if (config.ControllerAudioButton != GamepadButtons.None)
-                hintItems.Add(new ControllerHintItem(L(config.ControllerAudioButton), "audio"));
-            if (config.ControllerPrevEntryButton != GamepadButtons.None || config.ControllerNextEntryButton != GamepadButtons.None)
-                hintItems.Add(new ControllerHintItem($"{L(config.ControllerPrevEntryButton)}/{L(config.ControllerNextEntryButton)}", "entry"));
-            if (!compact && popupAtLevel && popups.HasScanTargets(level) && config.ControllerDiveButton != GamepadButtons.None)
-                hintItems.Add(new ControllerHintItem(L(config.ControllerDiveButton), "inside"));
+            if (!(waitingForScan && config.ControllerMineButton == config.ControllerScanButton) && config.ControllerMineButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerMineButton), "mine"));
+            if (config.ControllerAudioButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerAudioButton), "audio"));
+            if (config.ControllerPrevEntryButton != GamepadButtons.None || config.ControllerNextEntryButton != GamepadButtons.None) hintItems.Add(new($"{L(config.ControllerPrevEntryButton)}/{L(config.ControllerNextEntryButton)}", "entry"));
+            if (!compact && popupAtLevel && popups.HasScanTargets(level) && config.ControllerDiveButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerDiveButton), "inside"));
         }
 
-        if (level == 0 && config.ControllerHistoryButton != GamepadButtons.None && (backlog.Open || backlog.LineCount > 0))
-            hintItems.Add(new ControllerHintItem(L(config.ControllerHistoryButton), backlog.Open ? "live" : "backlog"));
-        if (!compact && level == 0 && config.ControllerReplayVoiceButton != GamepadButtons.None && (backlog.Open || trackedLiveLineId > 0 || backlog.LatestDialogueLineId is not null))
-            hintItems.Add(new ControllerHintItem(L(config.ControllerReplayVoiceButton), "repeat"));
-        if (!compact && level == 0 && !backlog.Open && config.ControllerWindowButton != GamepadButtons.None && stopAddons.Distinct(StringComparer.Ordinal).Skip(1).Any())
-            hintItems.Add(new ControllerHintItem(L(config.ControllerWindowButton), "window"));
-        else if (!compact && level == 0 && backlog.Open && config.ControllerWindowButton != GamepadButtons.None && nativeHover.Targets().Count > 0)
-            hintItems.Add(new ControllerHintItem(L(config.ControllerWindowButton), "game UI"));
-        if (!compact && config.ControllerWordModeButton != GamepadButtons.None)
-            hintItems.Add(new ControllerHintItem(L(config.ControllerWordModeButton), wordMode ? "chars" : "words"));
+        if (level == 0 && config.ControllerHistoryButton != GamepadButtons.None && (backlog.Open || backlog.LineCount > 0)) hintItems.Add(new(L(config.ControllerHistoryButton), backlog.Open ? "live" : "backlog"));
+        if (!compact && level == 0 && config.ControllerReplayVoiceButton != GamepadButtons.None && (backlog.Open || trackedLiveLineId > 0 || backlog.LatestDialogueLineId is not null)) hintItems.Add(new(L(config.ControllerReplayVoiceButton), "repeat"));
+        if (!compact && level == 0 && !backlog.Open && config.ControllerWindowButton != GamepadButtons.None && stopAddons.Distinct(StringComparer.Ordinal).Skip(1).Any()) hintItems.Add(new(L(config.ControllerWindowButton), "window"));
+        else if (!compact && level == 0 && backlog.Open && config.ControllerWindowButton != GamepadButtons.None && nativeHover.Targets().Count > 0) hintItems.Add(new(L(config.ControllerWindowButton), "game UI"));
+        if (!compact && config.ControllerWordModeButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerWordModeButton), wordMode ? "chars" : "words"));
 
         var backSaysExit = false;
         if (config.ControllerBackExitButton != GamepadButtons.None)
         {
-            var backLabel = !config.ControllerAutoScan && popupAtLevel
-                ? "close"
-                : level > 0
-                    ? "back"
-                    : backlog.Open && !backlog.State.AutoOpened && HasLiveNonHudTarget() ? "live" : "exit";
-            backSaysExit = backLabel == "exit";
-            hintItems.Add(new ControllerHintItem(L(config.ControllerBackExitButton), backLabel));
+            var backLbl = !config.ControllerAutoScan && popupAtLevel ? "close" : level > 0 ? "back" : backlog.Open && !backlog.State.AutoOpened && HasLiveNonHudTarget() ? "live" : "exit";
+            backSaysExit = backLbl == "exit";
+            hintItems.Add(new(L(config.ControllerBackExitButton), backLbl));
         }
-
         if (!backSaysExit || !compact)
         {
-            if (config.ControllerHoldButton != GamepadButtons.None
-                && config.ControllerHoldButton != GamepadButtons.Select
-                && config.ControllerHoldButton != GamepadButtons.Start)
-            {
-                var prefix = config.ControllerTriggerMode == ControllerTriggerMode.Hold ? "Hold " : string.Empty;
-                hintItems.Add(new ControllerHintItem($"{prefix}{ButtonComboLabel(config.ControllerHoldButton, ps)}", "exit"));
-            }
-            else if (!backSaysExit)
-            {
-                hintItems.Add(new ControllerHintItem(ps ? "Select" : "Back", "exit"));
-            }
+            if (config.ControllerHoldButton is not (GamepadButtons.None or GamepadButtons.Select or GamepadButtons.Start))
+                hintItems.Add(new($"{(config.ControllerTriggerMode == ControllerTriggerMode.Hold ? "Hold " : "")}{ButtonComboLabel(config.ControllerHoldButton, ps)}", "exit"));
+            else if (!backSaysExit) hintItems.Add(new(ps ? "Select" : "Back", "exit"));
         }
 
-        var viewport = ImGui.GetMainViewport();
-        var draw = ImGui.GetForegroundDrawList();
-        var font = ImGui.GetFont();
-        var size = ImGui.GetFontSize();
-        var scale = Dalamud.Interface.Utility.ImGuiHelpers.GlobalScale;
-        var textScale = UiLayout.TextScale;
-
-        var keyPadX = MathF.Max(4.5f * scale, size * 0.28f);
-        var keyPadY = MathF.Max(1.5f * scale, size * 0.10f);
-        var keyGap = MathF.Max(4f * scale, size * 0.24f);
-        var itemGap = MathF.Max(10f * scale, size * 0.65f);
-        var rowGap = MathF.Max(5f * scale, size * 0.32f);
-        var padX = MathF.Max(10f * scale, size * 0.58f);
-        var padY = MathF.Max(6f * scale, size * 0.36f);
-        var margin = MathF.Max(12f * scale, size * 0.65f);
-        var rowH = size + keyPadY * 2f;
+        var (vp, draw, font, size, scale, textScale) = (ImGui.GetMainViewport(), ImGui.GetForegroundDrawList(), ImGui.GetFont(), ImGui.GetFontSize(), ImGuiHelpers.GlobalScale, UiLayout.TextScale);
+        float keyPadX = MathF.Max(4.5f * scale, size * 0.28f), keyPadY = MathF.Max(1.5f * scale, size * 0.10f), keyGap = MathF.Max(4f * scale, size * 0.24f);
+        float itemGap = MathF.Max(10f * scale, size * 0.65f), rowGap = MathF.Max(5f * scale, size * 0.32f), padX = MathF.Max(10f * scale, size * 0.58f), padY = MathF.Max(6f * scale, size * 0.36f), margin = MathF.Max(12f * scale, size * 0.65f), rowH = size + keyPadY * 2f;
 
         hintItemWidths.Clear();
-        for (var i = 0; i < hintItems.Count; i++)
-        {
-            var item = hintItems[i];
-            var keyW = ImGui.CalcTextSize(item.Key).X + keyPadX * 2f;
-            var actW = ImGui.CalcTextSize(item.Action).X;
-            hintItemWidths.Add(keyW + keyGap + actW);
-        }
+        foreach (var it in hintItems) hintItemWidths.Add(ImGui.CalcTextSize(it.Key).X + keyPadX * 2f + keyGap + ImGui.CalcTextSize(it.Action).X);
 
-        string? headerText = null;
-        var headerIsWarning = false;
-        if (BlockingRefused)
-        {
-            headerText = "Dalamud is not blocking game input — enable plugin gamepad input in Dalamud settings.";
-            headerIsWarning = true;
-        }
-        else if (!string.IsNullOrWhiteSpace(Notice))
-        {
-            headerText = Notice;
-        }
+        var (headerText, headerIsWarning) = BlockingRefused ? ("Dalamud is not blocking game input — enable plugin gamepad input in Dalamud settings.", true) : !string.IsNullOrWhiteSpace(Notice) ? (Notice, false) : (null, false);
+        CollectHintObstacles(vp, scale, textScale, hintObstacles);
+        var placement = ControllerHintsLayout.Solve(config.ControllerHintsPosition, new UiScreenRect(vp.Pos.X, vp.Pos.Y, vp.Pos.X + vp.Size.X, vp.Pos.Y + vp.Size.Y),
+            hintItemWidths, rowH, itemGap, rowGap, padX, padY, margin, textScale, headerText is null ? null : maxW => ImGui.CalcTextSize(headerText, false, maxW).Y, hintObstacles, lastAutoHintsSlot);
+        lastAutoHintsSlot = config.ControllerHintsPosition == ControllerHintsPosition.Auto ? placement.ResolvedSlot : null;
+        lastBottomHintsReserve = placement.ResolvedSlot == ControllerHintsPosition.Bottom ? placement.PanelRect.Height + margin + 8f * scale : 0f;
 
-        CollectHintObstacles(viewport, scale, textScale, hintObstacles);
-
-        var vpRect = new UiScreenRect(viewport.Pos.X, viewport.Pos.Y, viewport.Pos.X + viewport.Size.X, viewport.Pos.Y + viewport.Size.Y);
-        var placement = ControllerHintsLayout.Solve(
-            config.ControllerHintsPosition,
-            vpRect,
-            hintItemWidths,
-            rowH,
-            itemGap,
-            rowGap,
-            padX,
-            padY,
-            margin,
-            textScale,
-            headerText is null ? null : maxW => ImGui.CalcTextSize(headerText, false, maxW).Y,
-            hintObstacles,
-            lastAutoHintsSlot);
-
-        if (config.ControllerHintsPosition == ControllerHintsPosition.Auto)
-            lastAutoHintsSlot = placement.ResolvedSlot;
-        else
-            lastAutoHintsSlot = null;
-
-        lastBottomHintsReserve = placement.ResolvedSlot == ControllerHintsPosition.Bottom
-            ? placement.PanelRect.Height + margin + 8f * scale
-            : 0f;
-
-        var panelMin = new Vector2(placement.PanelRect.MinX, placement.PanelRect.MinY);
-        var panelMax = new Vector2(placement.PanelRect.MaxX, placement.PanelRect.MaxY);
-        var accentVec = Rendering.Css.PopupTheme.Current.Accent with { W = 1f };
-        var panelRadius = MathF.Max(6f * scale, size * 0.38f);
-        var keyRadius = MathF.Max(3.5f * scale, size * 0.22f);
+        Vector2 panelMin = new(placement.PanelRect.MinX, placement.PanelRect.MinY), panelMax = new(placement.PanelRect.MaxX, placement.PanelRect.MaxY);
+        var accentVec = PopupTheme.Current.Accent with { W = 1f };
+        float panelRadius = MathF.Max(6f * scale, size * 0.38f), keyRadius = MathF.Max(3.5f * scale, size * 0.22f);
 
         draw.AddRectFilled(panelMin, panelMax, 0xDC11141E, panelRadius);
-        draw.AddRect(panelMin, panelMax, Rendering.Css.CssColor.ToAbgr(accentVec with { W = 0.55f }), panelRadius, ImDrawFlags.None, 1.2f);
-        draw.PushClipRect(panelMin + new Vector2(2f, 2f), panelMax - new Vector2(2f, 2f), true);
+        draw.AddRect(panelMin, panelMax, CssColor.ToAbgr(accentVec with { W = 0.55f }), panelRadius, ImDrawFlags.None, 1.2f);
+        draw.PushClipRect(panelMin + new Vector2(2f), panelMax - new Vector2(2f), true);
 
-        var cursorY = panelMin.Y + padY;
-        var innerLeft = panelMin.X + padX;
-        var innerW = MathF.Max(20f, placement.PanelRect.Width - padX * 2f);
+        float cursorY = panelMin.Y + padY, innerLeft = panelMin.X + padX, innerW = MathF.Max(20f, placement.PanelRect.Width - padX * 2f);
+        if (headerText is not null) { draw.AddText(font, size, new Vector2(innerLeft, cursorY), headerIsWarning ? 0xFF7078FFu : 0xFF5CC8FFu, headerText, innerW); cursorY += ImGui.CalcTextSize(headerText, false, innerW).Y + rowGap; }
 
-        if (headerText is not null)
-        {
-            var headerSize = ImGui.CalcTextSize(headerText, false, innerW);
-            var headerCol = headerIsWarning ? 0xFF7078FFu : 0xFF5CC8FFu; // ABGR: soft red-coral warning or warm gold notice
-            draw.AddText(font, size, new Vector2(innerLeft, cursorY), headerCol, headerText, innerW);
-            cursorY += headerSize.Y + rowGap;
-        }
-
-        var keyBgCol = Rendering.Css.CssColor.ToAbgr(accentVec with { W = 0.24f });
-        var keyBorderCol = Rendering.Css.CssColor.ToAbgr(accentVec with { W = 0.62f });
-        const uint keyTextCol = 0xFFFFFFFFu;
-        const uint actionTextCol = 0xFFDCE2EEu;
+        uint keyBg = CssColor.ToAbgr(accentVec with { W = 0.24f }), keyBorder = CssColor.ToAbgr(accentVec with { W = 0.62f });
         var centerRows = placement.ResolvedSlot is ControllerHintsPosition.Top or ControllerHintsPosition.Bottom;
-
-        for (var r = 0; r < placement.Rows.Count; r++)
+        foreach (var row in placement.Rows)
         {
-            var row = placement.Rows[r];
-            var rowX = centerRows
-                ? innerLeft + MathF.Max(0f, (innerW - row.Width) * 0.5f)
-                : innerLeft;
-
+            var rowX = centerRows ? innerLeft + MathF.Max(0f, (innerW - row.Width) * 0.5f) : innerLeft;
             for (var k = 0; k < row.Count; k++)
             {
                 var item = hintItems[row.StartIndex + k];
-                var keyTextW = ImGui.CalcTextSize(item.Key).X;
-                var keyBoxW = keyTextW + keyPadX * 2f;
-                var keyMin = new Vector2(rowX, cursorY);
-                var keyMax = new Vector2(rowX + keyBoxW, cursorY + rowH);
-                draw.AddRectFilled(keyMin, keyMax, keyBgCol, keyRadius);
-                draw.AddRect(keyMin, keyMax, keyBorderCol, keyRadius, ImDrawFlags.None, 1f);
-                draw.AddText(font, size, new Vector2(rowX + keyPadX, cursorY + keyPadY), keyTextCol, item.Key);
-
-                var actX = rowX + keyBoxW + keyGap;
-                draw.AddText(font, size, new Vector2(actX, cursorY + keyPadY), actionTextCol, item.Action);
+                var keyBoxW = ImGui.CalcTextSize(item.Key).X + keyPadX * 2f;
+                draw.AddRectFilled(new Vector2(rowX, cursorY), new Vector2(rowX + keyBoxW, cursorY + rowH), keyBg, keyRadius);
+                draw.AddRect(new Vector2(rowX, cursorY), new Vector2(rowX + keyBoxW, cursorY + rowH), keyBorder, keyRadius, ImDrawFlags.None, 1f);
+                draw.AddText(font, size, new Vector2(rowX + keyPadX, cursorY + keyPadY), 0xFFFFFFFFu, item.Key);
+                draw.AddText(font, size, new Vector2(rowX + keyBoxW + keyGap, cursorY + keyPadY), 0xFFDCE2EEu, item.Action);
                 rowX += hintItemWidths[row.StartIndex + k] + itemGap;
             }
-
             cursorY += rowH + rowGap;
         }
         draw.PopClipRect();
@@ -1541,58 +657,24 @@ public sealed class GamepadNavigator : IDisposable
     private void CollectHintObstacles(ImGuiViewportPtr vp, float scale, float textScale, List<HintsObstacle> obstacles)
     {
         obstacles.Clear();
-        var padDialogue = 10f * scale;
-        var padPopup = 6f * scale;
+        float padDlg = 10f * scale, padPop = 6f * scale;
+        foreach (var (addon, weight) in new[] { ("Talk", 24f), ("TalkSubtitle", 24f), ("_BattleTalk", 22f) }) TryAddAddonObstacle(addon, vp.Pos, padDlg, weight, obstacles);
 
-        // 1. Visible FFXIV dialogue boxes (highest priority: never cover Talk, subtitles, or BattleTalk).
-        TryAddAddonObstacle("Talk", vp.Pos, padDialogue, 24f, obstacles);
-        TryAddAddonObstacle("TalkSubtitle", vp.Pos, padDialogue, 24f, obstacles);
-        TryAddAddonObstacle("_BattleTalk", vp.Pos, padDialogue, 22f, obstacles);
-
-        // 2. Scannable non-HUD text blocks currently tracked by controller mode (dialogue lines, choices, quest windows).
         for (var i = 0; i < stopCells.Count; i++)
         {
             var addon = i < stopAddons.Count ? stopAddons[i] : string.Empty;
-            if (!string.IsNullOrEmpty(addon) && HudAddons.Contains(addon))
-                continue;
-            var cells = stopCells[i];
-            if (cells.Count == 0)
-                continue;
-            var minX = float.MaxValue;
-            var minY = float.MaxValue;
-            var maxX = float.MinValue;
-            var maxY = float.MinValue;
-            for (var c = 0; c < cells.Count; c++)
-            {
-                var (_, cMin, cMax) = cells[c];
-                if (cMin.X < minX) minX = cMin.X;
-                if (cMin.Y < minY) minY = cMin.Y;
-                if (cMax.X > maxX) maxX = cMax.X;
-                if (cMax.Y > maxY) maxY = cMax.Y;
-            }
-            if (maxX > minX && maxY > minY)
-                obstacles.Add(new HintsObstacle(new UiScreenRect(minX, minY, maxX, maxY).Inflate(padDialogue), 20f));
+            if ((!string.IsNullOrEmpty(addon) && HudAddons.Contains(addon)) || stopCells[i].Count == 0) continue;
+            float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+            foreach (var (_, cMin, cMax) in stopCells[i]) (minX, minY, maxX, maxY) = (MathF.Min(minX, cMin.X), MathF.Min(minY, cMin.Y), MathF.Max(maxX, cMax.X), MathF.Max(maxY, cMax.Y));
+            if (maxX > minX && maxY > minY) obstacles.Add(new(new UiScreenRect(minX, minY, maxX, maxY).Inflate(padDlg), 20f));
         }
 
-        // 3. Open dialogue backlog drawer.
-        if (backlog.Bounds is { } bRect)
-            obstacles.Add(new HintsObstacle(new UiScreenRect(bRect.Min.X, bRect.Min.Y, bRect.Max.X, bRect.Max.Y).Inflate(padPopup), 14f));
+        if (backlog.Bounds is { } b) obstacles.Add(new(new UiScreenRect(b.Min.X, b.Min.Y, b.Max.X, b.Max.Y).Inflate(padPop), 14f));
+        for (var i = 0; i < popups.VisibleCount; i++) if (popups.LayerRect(i) is { } p) obstacles.Add(new(new UiScreenRect(p.Min.X, p.Min.Y, p.Max.X, p.Max.Y).Inflate(padPop), 10f));
 
-        // 4. Open dictionary popups.
-        var visiblePopups = popups.VisibleCount;
-        for (var i = 0; i < visiblePopups; i++)
-        {
-            if (popups.LayerRect(i) is { } pRect)
-                obstacles.Add(new HintsObstacle(new UiScreenRect(pRect.Min.X, pRect.Min.Y, pRect.Max.X, pRect.Max.Y).Inflate(padPopup), 10f));
-        }
-
-        // 5. Dalamud's built-in top-center "Gamepad Mode On" banner zone.
         var bannerW = MathF.Min(vp.Size.X * 0.56f, 520f * textScale);
-        var bannerH = MathF.Min(vp.Size.Y * 0.22f, 155f * textScale);
         var bannerX = vp.Pos.X + (vp.Size.X - bannerW) * 0.5f;
-        obstacles.Add(new HintsObstacle(new UiScreenRect(bannerX, vp.Pos.Y, bannerX + bannerW, vp.Pos.Y + bannerH), 6f));
-
-        // 6. Visible ChatLog (soft preference to stay out of the chat box when another corner is free).
+        obstacles.Add(new(new UiScreenRect(bannerX, vp.Pos.Y, bannerX + bannerW, vp.Pos.Y + MathF.Min(vp.Size.Y * 0.22f, 155f * textScale)), 6f));
         TryAddAddonObstacle("ChatLog", vp.Pos, 4f * scale, 3f, obstacles);
     }
 
@@ -1601,19 +683,11 @@ public sealed class GamepadNavigator : IDisposable
         try
         {
             var addon = DalamudServices.GameGui.GetAddonByName(addonName);
-            if (addon.IsNull || !addon.IsVisible)
-                return;
-            var size = addon.ScaledSize;
-            if (size.X <= 4f || size.Y <= 4f)
-                return;
+            if (addon.IsNull || !addon.IsVisible || addon.ScaledSize.X <= 4f || addon.ScaledSize.Y <= 4f) return;
             var min = vpPos + addon.Position;
-            var max = min + size;
-            obstacles.Add(new HintsObstacle(new UiScreenRect(min.X, min.Y, max.X, max.Y).Inflate(inflate), weight));
+            obstacles.Add(new(new UiScreenRect(min.X, min.Y, min.X + addon.ScaledSize.X, min.Y + addon.ScaledSize.Y).Inflate(inflate), weight));
         }
-        catch
-        {
-            // Ignore transient addon lookup failures during zone transitions.
-        }
+        catch { }
     }
 
     public void Dispose() => Exit();

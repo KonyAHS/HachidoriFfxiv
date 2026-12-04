@@ -1,4 +1,3 @@
-using System;
 using Dalamud.Game;
 using Dalamud.Interface.ImGuiNotification;
 using Dalamud.IoC;

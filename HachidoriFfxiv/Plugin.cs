@@ -5,18 +5,19 @@ using HachidoriFfxiv.Anki;
 using HachidoriFfxiv.Audio;
 using HachidoriFfxiv.Capture;
 using HachidoriFfxiv.Hachidori;
+using HachidoriFfxiv.Media;
 using HachidoriFfxiv.Offline;
 using HachidoriFfxiv.Publishing;
 using HachidoriFfxiv.Stats;
 using HachidoriFfxiv.Ui;
 using HachidoriFfxiv.WebView;
+using Newtonsoft.Json;
 
 namespace HachidoriFfxiv;
 
 public sealed class Plugin : IDalamudPlugin
 {
-    private const string Command = "/hachidori";
-    private const string LegacyCommand = "/hoshi";
+    private const string Command = "/hachidori", LegacyCommand = "/hoshi";
 
     private readonly WindowSystem windows = new("HachidoriFfxiv");
     private readonly Configuration config;
@@ -29,7 +30,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly TextPublisher publisher;
     private readonly PopupManager popups;
     private readonly WebViewPopupController webView;
-    private readonly Media.MediaMiner media;
+    private readonly MediaMiner media;
     private readonly StatsTracker stats;
     private readonly FfxivMsqResolver msqResolver;
     private readonly AnkiCardFeed ankiFeed;
@@ -45,300 +46,125 @@ public sealed class Plugin : IDalamudPlugin
     public Plugin(IDalamudPluginInterface pluginInterface)
     {
         DalamudServices.Initialize(pluginInterface);
-        Ffmpeg.PluginConfigDirectory = DalamudServices.PluginInterface.GetPluginConfigDirectory();
-        DiagnosticLog.Forward = ForwardToDalamudLog;
-        DiagnosticLog.StartSession(
-            System.IO.Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "logs"),
-            BuildStamp.Collect(pluginInterface));
+        var cfgDir = DalamudServices.PluginInterface.GetPluginConfigDirectory();
+        Ffmpeg.PluginConfigDirectory = cfgDir;
+        DiagnosticLog.Forward = (lvl, msg) => { if (lvl >= DiagLevel.Error) DalamudServices.Log.Error("HachidoriFfxiv {Message}", msg); else DalamudServices.Log.Warning("HachidoriFfxiv {Message}", msg); };
+        DiagnosticLog.StartSession(Path.Combine(cfgDir, "logs"), BuildStamp.Collect(pluginInterface));
         DiagnosticLog.CaptureUnobservedTasks(true);
-        DiagnosticLog.Milestone("plugin", $"Starting plugin on {PlatformInfo.Current.DisplayName} (wine={PlatformInfo.Current.IsWine}, steamDeck={PlatformInfo.Current.IsSteamDeck}, gamescope={PlatformInfo.Current.IsGamescope}, dcomp={PlatformInfo.Current.IsDirectCompositionAvailable}).");
-        // Floating subtitles are shown in cutscenes, when Dalamud normally hides
-        // plugin drawing. Keep dictionary popups usable there; retain user/Gpose hiding.
+        var p = PlatformInfo.Current;
+        DiagnosticLog.Milestone("plugin", $"Starting plugin on {p.DisplayName} (wine={p.IsWine}, steamDeck={p.IsSteamDeck}, gamescope={p.IsGamescope}, dcomp={p.IsDirectCompositionAvailable}).");
         DalamudServices.PluginInterface.UiBuilder.DisableCutsceneUiHide = true;
+
         config = LoadConfiguration();
-        if (config.Migrate())
-            config.Save();
+        if (config.Migrate()) config.Save();
         service = new HachidoriService(config);
-        var assemblyDir = DalamudServices.PluginInterface.AssemblyLocation.DirectoryName;
+
         LocalBackend? localBackend = null;
-        if (assemblyDir is not null)
+        if (DalamudServices.PluginInterface.AssemblyLocation.DirectoryName is { } assemblyDir)
         {
-            offline = new OfflineMode(config, service.Link,
-                System.IO.Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "offline"),
-                assemblyDir);
+            offline = new OfflineMode(config, service.Link, Path.Combine(cfgDir, "offline"), assemblyDir);
             localBackend = new LocalBackend(offline, service.Http, () => service.Options);
         }
-        var offlineAnki = new OfflineAnkiMiner(
+        service.AttachOffline(localBackend, new OfflineAnkiMiner(
             () => config.StandaloneAnki.PreferStandalone && offline is not null ? offline.EffectiveSnapshot : service.Snapshot,
-            () => offline is { Ready: true } o ? o.Loaded() : null,
-            service.Http,
-            () => service.UsingOffline);
-        service.AttachOffline(localBackend, offlineAnki);
-        audio = new AudioPlayer(config);
-        fonts = new Fonts(config);
-        capture = new TextCapture(config);
-        nativeHover = new NativeTextHover(config);
-        publisher = new TextPublisher(config, capture);
-        popups = new PopupManager(config, service, audio, fonts);
-        media = new Media.MediaMiner(config, capture, () => !string.IsNullOrWhiteSpace(config.AnkiConnectApiKey) ? config.AnkiConnectApiKey.Trim() : service.AnkiApiKey);
+            () => offline is { Ready: true } o ? o.Loaded() : null, service.Http, () => service.UsingOffline));
+
+        (audio, fonts, capture, nativeHover) = (new AudioPlayer(config), new Fonts(config), new TextCapture(config), new NativeTextHover(config));
+        (publisher, popups) = (new TextPublisher(config, capture), new PopupManager(config, service, audio, fonts));
+        media = new MediaMiner(config, capture, () => !string.IsNullOrWhiteSpace(config.AnkiConnectApiKey) ? config.AnkiConnectApiKey.Trim() : service.AnkiApiKey);
         audio.PlaybackTracker = media.PluginAudio;
-        stats = new StatsTracker(
-            System.IO.Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "stats"),
-            text => service.Link.Connected || (offline?.Ready == true)
-                ? service.SegmentAsync(text)
-                : System.Threading.Tasks.Task.FromResult<System.Collections.Generic.IReadOnlyList<WordSpan>>([]),
-            options: new StatsTrackerOptions
-            {
-                GameTitle = () => config.DocumentTitle,
-                DayStartHour = () => config.StatsDayStartHour,
-                UseRubiAdaptiveTime = () => config.StatsUseRubiAdaptiveTime,
-                WriteHistoryCsv = () => config.StatsWriteHistoryCsv,
-                WriteTidepoolSqlite = () => config.StatsWriteTidepoolSqlite,
-            });
+        stats = new StatsTracker(Path.Combine(cfgDir, "stats"),
+            text => service.Link.Connected || offline?.Ready == true ? service.SegmentAsync(text) : Task.FromResult<IReadOnlyList<WordSpan>>([]),
+            options: new StatsTrackerOptions { GameTitle = () => config.DocumentTitle, DayStartHour = () => config.StatsDayStartHour, UseRubiAdaptiveTime = () => config.StatsUseRubiAdaptiveTime, WriteHistoryCsv = () => config.StatsWriteHistoryCsv, WriteTidepoolSqlite = () => config.StatsWriteTidepoolSqlite });
         capture.LineCaptured += OnLineCapturedForStats;
-        msqResolver = new FfxivMsqResolver(DalamudServices.DataManager);
-        ankiFeed = new AnkiCardFeed(media.Anki);
-        popups.Media = media;
-        popups.Stats = stats;
-        webView = new WebViewPopupController(
-            config,
-            service,
-            offline,
-            DalamudServices.PluginInterface.GetPluginConfigDirectory(),
-            () => media,
-            () => stats,
-            () => popups.NpcImages.Available,
-            (expression, reading) => popups.QueueNpcCapture(expression, reading),
-            _ => { if (configWindow is not null) configWindow.IsOpen = true; });
+        (msqResolver, ankiFeed, popups.Media, popups.Stats) = (new FfxivMsqResolver(DalamudServices.DataManager), new AnkiCardFeed(media.Anki), media, stats);
+        webView = new WebViewPopupController(config, service, offline, cfgDir, () => media, () => stats, () => popups.NpcImages.Available, (expr, reading) => popups.QueueNpcCapture(expr, reading), _ => { if (configWindow is not null) configWindow.IsOpen = true; });
         popups.WebView = webView;
         nativeHover.ChatLinesChanged += OnChatLinesChanged;
-        backlog = new DialogueBacklog(config, capture, media, popups, service, audio, fonts);
-        voicedBlur = new VoicedDialogueBlurOverlay(config, media, popups);
-        gamepad = new GamepadNavigator(
-            config,
-            popups,
-            nativeHover,
-            service,
-            capture,
-            backlog,
-            toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8));
+
+        (backlog, voicedBlur) = (new DialogueBacklog(config, capture, media, popups, service, audio, fonts), new VoicedDialogueBlurOverlay(config, media, popups));
+        gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog, toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8));
         nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
-        reader = new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred);
-        search = new SearchWindow(config, popups, fonts);
-        freezeFrame = new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text));
-        statsWindow = new StatsWindow(config, stats, ankiFeed, popups, fonts, msqResolver);
+        (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred), new SearchWindow(config, popups, fonts));
+        (freezeFrame, statsWindow) = (new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text)), new StatsWindow(config, stats, ankiFeed, popups, fonts, msqResolver));
         configWindow = new ConfigWindow(config, service, offline, fonts, nativeHover, publisher, popups.Themes, media, ExportLogs,
-            openStats: statsWindow.Toggle,
-            openSearchSample: sample => { if (sample is not null) search.SetText(sample); else search.Toggle(); },
+            openStats: statsWindow.Toggle, openSearchSample: sample => { if (sample is not null) search.SetText(sample); else search.Toggle(); },
             openReader: () => { reader.Pinned = true; config.ReaderEnabled = true; reader.IsOpen = true; config.Save(); },
-            openPictures: popups.NpcImages.Open,
-            webView: webView,
-            triggerFreezeFrame: freezeFrame.Toggle,
-            gamepad: gamepad,
-            clearStats: stats.ClearAll);
-        windows.AddWindow(reader);
-        windows.AddWindow(search);
-        windows.AddWindow(statsWindow);
-        windows.AddWindow(configWindow);
-        windows.AddWindow(popups.NpcImages);
-        windows.AddWindow(freezeFrame);
+            openPictures: popups.NpcImages.Open, webView: webView, triggerFreezeFrame: freezeFrame.Toggle, gamepad: gamepad, clearStats: stats.ClearAll);
 
-        DalamudServices.CommandManager.AddHandler(Command, new CommandInfo(OnCommand)
-        {
-            HelpMessage = "Open Hachidori for FFXIV settings. /hachidori help lists more commands.",
-        });
-        DalamudServices.CommandManager.AddHandler(LegacyCommand, new CommandInfo(OnCommand)
-        {
-            HelpMessage = "Alias for /hachidori.", ShowInHelp = false,
-        });
-
+        foreach (Window w in new Window[] { reader, search, statsWindow, configWindow, popups.NpcImages, freezeFrame }) windows.AddWindow(w);
+        DalamudServices.CommandManager.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open Hachidori for FFXIV settings. /hachidori help lists more commands." });
+        DalamudServices.CommandManager.AddHandler(LegacyCommand, new CommandInfo(OnCommand) { HelpMessage = "Alias for /hachidori.", ShowInHelp = false });
         DalamudServices.PluginInterface.UiBuilder.Draw += Draw;
         DalamudServices.PluginInterface.UiBuilder.OpenConfigUi += configWindow.Toggle;
 
-        // On a brand-new install, tune platform defaults (e.g. Low preset on Steam Deck, disable
-        // Windows-only WebView2 flag on Wine) and open the Setup guide once so the user isn't met with silence.
         if (!config.FirstRunCompleted)
         {
-            if (PlatformInfo.Current.IsSteamDeck)
-            {
-                PerformancePresets.Apply(config, PerformancePreset.Low);
-                media.ApplyPerformanceSettings();
-            }
-            else if (!PlatformInfo.Current.SupportsWebView2Overlay)
-            {
-                config.UseWebViewPopup = false;
-            }
-            config.FirstRunCompleted = true;
-            config.Save();
-            configWindow.IsOpen = true;
+            if (p.IsSteamDeck) { PerformancePresets.Apply(config, PerformancePreset.Low); media.ApplyPerformanceSettings(); }
+            else if (!p.SupportsWebView2Overlay) config.UseWebViewPopup = false;
+            config.FirstRunCompleted = true; config.Save(); configWindow.IsOpen = true;
         }
     }
 
     private static Configuration LoadConfiguration()
     {
-        var current = DalamudServices.PluginInterface.GetPluginConfig() as Configuration;
-        if (current is not null) return current;
-        var legacy = System.IO.Path.Combine(DalamudServices.PluginInterface.ConfigFile.DirectoryName!, "Hoshidori.json");
-        if (System.IO.File.Exists(legacy) && !DalamudServices.PluginInterface.ConfigFile.Exists)
-        {
+        if (DalamudServices.PluginInterface.GetPluginConfig() is Configuration current) return current;
+        var legacy = Path.Combine(DalamudServices.PluginInterface.ConfigFile.DirectoryName!, "Hoshidori.json");
+        if (File.Exists(legacy) && !DalamudServices.PluginInterface.ConfigFile.Exists)
             try
             {
-                // Ignore old serialized CLR type names after the namespace/assembly rename.
-                var migrated = Newtonsoft.Json.JsonConvert.DeserializeObject<Configuration>(System.IO.File.ReadAllText(legacy),
-                    new Newtonsoft.Json.JsonSerializerSettings { TypeNameHandling = Newtonsoft.Json.TypeNameHandling.None });
-                if (migrated is not null)
-                {
-                    DalamudServices.PluginInterface.SavePluginConfig(migrated);
-                    return migrated;
-                }
+                if (JsonConvert.DeserializeObject<Configuration>(File.ReadAllText(legacy), new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None }) is { } migrated)
+                    { DalamudServices.PluginInterface.SavePluginConfig(migrated); return migrated; }
             }
-            catch (System.Exception ex) { DiagnosticLog.Fault("plugin", ex, "Could not migrate the previous plugin settings"); }
-        }
+            catch (Exception ex) { DiagnosticLog.Fault("plugin", ex, "Could not migrate the previous plugin settings"); }
         return new Configuration();
     }
 
-    private void OnLineCapturedForStats(GameLine line) =>
-        stats.RecordLine(line.Source.ToString(), line.Speaker, line.Text, line.Time);
-
-    private void OnChatLinesChanged(System.Collections.Generic.IReadOnlyList<string> lines)
-    {
-        if (!config.TokenizedHover) return;
-        foreach (var line in lines)
-            _ = service.SegmentAsync(line);
-    }
+    private void OnLineCapturedForStats(GameLine line) => stats.RecordLine(line.Source.ToString(), line.Speaker, line.Text, line.Time);
+    private void OnChatLinesChanged(IReadOnlyList<string> lines) { if (config.TokenizedHover) foreach (var line in lines) _ = service.SegmentAsync(line); }
+    private static double Timed(Action action) { var t = DiagnosticLog.Now(); action(); return PerfTelemetry.ElapsedMs(t); }
 
     private void Draw()
     {
         var t0 = DiagnosticLog.Now();
-        var g0 = System.GC.CollectionCount(0);
-        var g1 = System.GC.CollectionCount(1);
-        var g2 = System.GC.CollectionCount(2);
-
+        int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
         using var sizedFonts = fonts.LockFrame();
 
-        var tMedia = DiagnosticLog.Now();
-        media.Draw();
-        var mediaMs = PerfTelemetry.ElapsedMs(tMedia);
-
+        var mediaMs = Timed(media.Draw);
         popups.NpcImages.PollOperations();
         freezeFrame.BeforeWindowsDraw();
 
         double blurMs = 0, hoverMs = 0, gamepadMs = 0;
-        if (freezeFrame.Active)
-        {
-            if (gamepad.Active)
-                gamepad.Exit();
-            voicedBlur.Draw(controllerActive: false, freezeFrameActive: true);
-        }
-        else
-        {
-            var tBlur = DiagnosticLog.Now();
-            voicedBlur.Draw(gamepad.Active, freezeFrame.Active);
-            blurMs = PerfTelemetry.ElapsedMs(tBlur);
+        if (freezeFrame.Active) { if (gamepad.Active) gamepad.Exit(); voicedBlur.Draw(controllerActive: false, freezeFrameActive: true); }
+        else { blurMs = Timed(() => voicedBlur.Draw(gamepad.Active, freezeFrame.Active)); hoverMs = Timed(() => nativeHover.Draw(popups)); gamepadMs = Timed(gamepad.Draw); }
 
-            var tHover = DiagnosticLog.Now();
-            nativeHover.Draw(popups);
-            hoverMs = PerfTelemetry.ElapsedMs(tHover);
-
-            var tPad = DiagnosticLog.Now();
-            gamepad.Draw();
-            gamepadMs = PerfTelemetry.ElapsedMs(tPad);
-        }
-
-        var tWin = DiagnosticLog.Now();
-        reader.IsOpen = config.ReaderEnabled;
-        windows.Draw();
-        freezeFrame.AfterWindowsDraw();
-        var windowsMs = PerfTelemetry.ElapsedMs(tWin);
-
-        // After every scannable window (including freezeFrame), so this frame's hover decides the popups.
-        var tPop = DiagnosticLog.Now();
-        popups.Draw();
-        var popupsMs = PerfTelemetry.ElapsedMs(tPop);
-
-        PerfTelemetry.RecordDrawFrame(
-            PerfTelemetry.ElapsedMs(t0),
-            mediaMs,
-            blurMs,
-            hoverMs,
-            gamepadMs,
-            windowsMs,
-            popupsMs,
-            System.GC.CollectionCount(0) - g0,
-            System.GC.CollectionCount(1) - g1,
-            System.GC.CollectionCount(2) - g2);
+        var windowsMs = Timed(() => { reader.IsOpen = config.ReaderEnabled; windows.Draw(); freezeFrame.AfterWindowsDraw(); });
+        var popupsMs = Timed(popups.Draw);
+        PerfTelemetry.RecordDrawFrame(PerfTelemetry.ElapsedMs(t0), mediaMs, blurMs, hoverMs, gamepadMs, windowsMs, popupsMs, GC.CollectionCount(0) - g0, GC.CollectionCount(1) - g1, GC.CollectionCount(2) - g2);
     }
 
     private void OnCommand(string command, string args)
     {
-        var text = args.Trim();
-        switch (text)
+        switch (args.Trim())
         {
-            case "":
-            case "config":
-            case "settings":
-                configWindow.Toggle();
-                return;
-            case "reader":
-                reader.Pinned = !reader.Pinned;
-                config.ReaderEnabled = true;
-                reader.IsOpen = true;
-                config.Save();
-                return;
-            case "search":
-                search.Toggle();
-                return;
-            case "stats":
-                statsWindow.Toggle();
-                return;
-            case "pictures":
-                popups.NpcImages.Open();
-                return;
-            case "pad":
-            case "controller":
-                gamepad.Toggle();
-                return;
-            case "backlog":
-            case "history":
-                gamepad.ToggleBacklog();
-                return;
-            case "replay":
-            case "repeat":
-                gamepad.ReplayCurrentOrLatestLine();
-                return;
-            case "freeze":
-            case "tooltip":
-            case "tooltips":
-                freezeFrame.Toggle();
-                return;
-            case "blur":
-                config.BlurVoicedDialogue = !config.BlurVoicedDialogue;
-                config.Save();
-                DalamudServices.ChatGui.Print($"Hachidori for FFXIV: Voiced dialogue blur {(config.BlurVoicedDialogue ? "enabled" : "disabled")}.");
-                return;
-            case "reconnect":
-                service.Link.Reconnect();
-                return;
-            case "diag":
-            case "health":
-                PrintDiagnostics();
-                return;
-            case "help":
-                DalamudServices.ChatGui.Print("Hachidori for FFXIV: /hachidori (settings) · /hachidori <text> · /hachidori blur (voiced blur) · /hachidori freeze (tooltips) · /hachidori stats · /hachidori reader · /hachidori search · /hachidori pictures · /hachidori pad (controller) · /hachidori backlog (history) · /hachidori replay (repeat line voice) · /hachidori diag · /hachidori logs");
-                return;
+            case "" or "config" or "settings": configWindow.Toggle(); return;
+            case "reader": reader.Pinned = !reader.Pinned; config.ReaderEnabled = true; reader.IsOpen = true; config.Save(); return;
+            case "search": search.Toggle(); return;
+            case "stats": statsWindow.Toggle(); return;
+            case "pictures": popups.NpcImages.Open(); return;
+            case "pad" or "controller": gamepad.Toggle(); return;
+            case "backlog" or "history": gamepad.ToggleBacklog(); return;
+            case "replay" or "repeat": gamepad.ReplayCurrentOrLatestLine(); return;
+            case "freeze" or "tooltip" or "tooltips": freezeFrame.Toggle(); return;
+            case "blur": config.BlurVoicedDialogue = !config.BlurVoicedDialogue; config.Save(); DalamudServices.ChatGui.Print($"Hachidori for FFXIV: Voiced dialogue blur {(config.BlurVoicedDialogue ? "enabled" : "disabled")}."); return;
+            case "reconnect": service.Link.Reconnect(); return;
+            case "diag" or "health": foreach (var line in DiagnosticReport.BuildSummaryLines(service, nativeHover, webView, media, msqResolver)) { DalamudServices.ChatGui.Print(line); DiagnosticLog.Write("diag", line); } return;
+            case "help": DalamudServices.ChatGui.Print("Hachidori for FFXIV: /hachidori (settings) · /hachidori <text> · /hachidori blur (voiced blur) · /hachidori freeze (tooltips) · /hachidori stats · /hachidori reader · /hachidori search · /hachidori pictures · /hachidori pad (controller) · /hachidori backlog (history) · /hachidori replay (repeat line voice) · /hachidori diag · /hachidori logs"); return;
             case "logs":
-                try
-                {
-                    DalamudServices.ChatGui.Print($"Hachidori for FFXIV debug log: {ExportLogs()}");
-                    if (DiagnosticLog.SessionFile is { } sessionLog)
-                        DalamudServices.ChatGui.Print($"Hachidori for FFXIV session log (survives crashes): {sessionLog}");
-                }
-                catch (System.Exception ex) { DalamudServices.ChatGui.PrintError($"Hachidori for FFXIV log export failed: {ex.Message}"); }
+                try { DalamudServices.ChatGui.Print($"Hachidori for FFXIV debug log: {ExportLogs()}"); if (DiagnosticLog.SessionFile is { } s) DalamudServices.ChatGui.Print($"Hachidori for FFXIV session log (survives crashes): {s}"); }
+                catch (Exception ex) { DalamudServices.ChatGui.PrintError($"Hachidori for FFXIV log export failed: {ex.Message}"); }
                 return;
-            default:
-                search.SetText(text);
-                capture.AddManual(text);
-                return;
+            default: var text = args.Trim(); search.SetText(text); capture.AddManual(text); return;
         }
     }
 
@@ -349,92 +175,15 @@ public sealed class Plugin : IDalamudPlugin
         DalamudServices.CommandManager.RemoveHandler(Command);
         DalamudServices.CommandManager.RemoveHandler(LegacyCommand);
         windows.RemoveAllWindows();
-        configWindow.Dispose();
         capture.LineCaptured -= OnLineCapturedForStats;
         nativeHover.ChatLinesChanged -= OnChatLinesChanged;
-        freezeFrame.Dispose();
-        voicedBlur.Dispose();
-        stats.Dispose();
-        publisher.Dispose();
-        capture.Dispose();
-        nativeHover.Dispose();
-        gamepad.Dispose();
-        backlog.Dispose();
-        popups.Dispose();
-        media.Dispose();
-        audio.Dispose();
-        fonts.Dispose();
-        service.Dispose();
-        offline?.Dispose();
+        foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, stats, publisher, capture, nativeHover, gamepad, backlog, popups, media, audio, fonts, service, offline }) d?.Dispose();
         DiagnosticLog.Milestone("plugin", "Plugin stopped.");
         DiagnosticLog.CaptureUnobservedTasks(false);
         DiagnosticLog.Forward = null;
         DiagnosticLog.StopSession();
     }
 
-    private void PrintDiagnostics()
-    {
-        var ui = GameUiInterop.InspectHealth();
-        var talkSummary = ui.TalkVisible
-            ? $"Talk visible (body={ui.TalkBodyResolved}, speaker={ui.TalkSpeakerResolved})"
-            : "Talk hidden";
-        var chatSummary = ui.ChatLogVisible
-            ? $"ChatLog visible (tab={ui.SelectedChatTab}, panels={ui.ChatPanelCount})"
-            : $"ChatLog hidden (panels={ui.ChatPanelCount})";
-        var bubbleSummary = ui.SpeechBubbleAddonCount > 0
-            ? $"bubbles={ui.SpeechBubbleAddonCount} ({ui.SpeechBubbleAddons})"
-            : "bubbles=0";
-        var relaySummary = service.Link.Connected
-            ? $"connected v{service.Link.HostVersion} (proto v{service.Link.PeerProtocolVersion}, dicts={service.Link.DictionaryCount}, caps={service.Link.HostCapabilities.Length})"
-            : $"disconnected ({service.Link.Error ?? "not linked"}; backend={service.Backend.Name})";
-        var webViewSummary = webView.Active
-            ? $"active v{webView.LoadedVersion} (smokeTest={webView.SmokeTestPassed}, fallbackSelector={webView.UsedFallbackSelector})"
-            : $"inactive ({webView.LastError ?? webView.StatusText})";
-        var msqIndex = msqResolver.Index;
-        var msqSummary = msqIndex is not null
-            ? $"{msqIndex.Quests.Count} quests across {ExpansionEstimates.All.Count} expansions"
-            : msqResolver.LoadError is { } err
-                ? $"error: {err}"
-                : msqResolver.IsLoading ? "loading" : "not loaded";
-
-        var lines = new[]
-        {
-            $"[Hachidori Diag] UI: {talkSummary}; {chatSummary}; {bubbleSummary}; hoverRegions={nativeHover.RegionCount}{(nativeHover.LastError is { } he ? $"; err={he}" : "")}",
-            $"[Hachidori Diag] Voice: {media.Voices.DetectionModeSummary} (hooks={media.Voices.LoadHookActive}/{media.Voices.PlayHookActive}, pool={media.Voices.PoolAvailable})",
-            $"[Hachidori Diag] WebView2: {webViewSummary}",
-            $"[Hachidori Diag] Relay: {relaySummary}",
-            $"[Hachidori Diag] MSQ: {msqSummary}",
-        };
-        foreach (var line in lines)
-        {
-            DalamudServices.ChatGui.Print(line);
-            DiagnosticLog.Write("diag", line);
-        }
-    }
-
-    private static void ForwardToDalamudLog(DiagLevel level, string message)
-    {
-        if (level >= DiagLevel.Error) DalamudServices.Log.Error("HachidoriFfxiv {Message}", message);
-        else DalamudServices.Log.Warning("HachidoriFfxiv {Message}", message);
-    }
-
-    private string ExportLogs()
-    {
-        var context = DiagnosticReport.BuildContext(
-            config,
-            service,
-            offline,
-            audio,
-            capture,
-            nativeHover,
-            publisher,
-            popups,
-            webView,
-            media,
-            stats,
-            msqResolver,
-            gamepad,
-            freezeFrame);
-        return DiagnosticLog.Export(System.IO.Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "logs"), context);
-    }
+    private string ExportLogs() => DiagnosticLog.Export(Path.Combine(DalamudServices.PluginInterface.GetPluginConfigDirectory(), "logs"),
+        DiagnosticReport.BuildContext(config, service, offline, audio, capture, nativeHover, publisher, popups, webView, media, stats, msqResolver, gamepad, freezeFrame));
 }
