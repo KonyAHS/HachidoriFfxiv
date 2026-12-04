@@ -81,7 +81,14 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
         try
         {
             if (lookupReply["results"] is JsonArray { Count: > 0 } results && results[0] is JsonObject first)
-                stats.RecordLookup(LookupResult.Parse((JsonObject)first.DeepClone()));
+            {
+                var firstClone = (JsonObject)first.DeepClone();
+                _ = Task.Run(() =>
+                {
+                    try { stats.RecordLookup(LookupResult.Parse(firstClone)); }
+                    catch { }
+                });
+            }
         }
         catch { }
     }

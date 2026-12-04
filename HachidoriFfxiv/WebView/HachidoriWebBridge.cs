@@ -2,8 +2,9 @@ using HachidoriFfxiv.Hachidori;
 
 namespace HachidoriFfxiv.WebView;
 
-public sealed record WebBridgeOptions
+public readonly record struct WebBridgeOptions
 {
+    public WebBridgeOptions() { }
     public float PopupWidth { get; init; } = 480f;
     public float PopupMaxHeight { get; init; } = 460f;
     public float PopupFontSize { get; init; } = 18f;
@@ -216,7 +217,7 @@ public sealed class HachidoriWebBridge(Func<WebBridgeOptions> getOptions, IHachi
             else if (target == "hachidori-anki" && type == "hd_anki_preflight_batch") reply = await HandleAnkiPreflightBatchAsync(message, ct).ConfigureAwait(false);
             else
             {
-                var forward = (JsonObject)message.DeepClone();
+                var forward = target == "hachidori-anki" && type == "hd_anki_preflight" ? (JsonObject)message.DeepClone() : message;
                 if (target == "hachidori-anki" && type == "hd_anki_preflight" && forward["request"] is JsonObject preReq)
                     PrepareMiningRequest(preReq, getOptions());
                 reply = await backend.SendRuntimeMessageAsync(target, type, forward, ct).ConfigureAwait(false);
@@ -224,9 +225,9 @@ public sealed class HachidoriWebBridge(Func<WebBridgeOptions> getOptions, IHachi
             }
 
             PerfTelemetry.RecordOp($"webview.rpc.{type}", PerfTelemetry.ElapsedMs(started), ok: true);
-            var normalized = (JsonObject)reply.DeepClone();
+            var normalized = reply.Parent is null ? reply : (JsonObject)reply.DeepClone();
             normalized["type"] = $"{type}_result";
-            if (requestId is not null) normalized["requestId"] = requestId.DeepClone();
+            if (requestId is not null) normalized["requestId"] = requestId;
             normalized["ok"] ??= string.IsNullOrEmpty(normalized["error"]?.ToString());
             return normalized;
         }
@@ -273,11 +274,14 @@ public sealed class HachidoriWebBridge(Func<WebBridgeOptions> getOptions, IHachi
                 var batchReplies = await backend.PreflightAnkiBatchAsync(validRequests, batchCts.Token).ConfigureAwait(false);
                 for (var i = 0; i < validIndices.Count && i < batchReplies.Length; i++) replies[validIndices[i]] = batchReplies[i];
             }
-            return new JsonObject
+            var replyNodes = new JsonNode?[replies.Length];
+            for (var i = 0; i < replies.Length; i++)
             {
-                ["ok"] = true,
-                ["replies"] = new JsonArray(replies.Select(r => (JsonNode?)(r?.DeepClone() ?? new JsonObject { ["state"] = "error", ["canAdd"] = false })).ToArray()),
-            };
+                var r = replies[i];
+                replyNodes[i] = r is null ? new JsonObject { ["state"] = "error", ["canAdd"] = false }
+                    : r.Parent is null ? r : r.DeepClone();
+            }
+            return new JsonObject { ["ok"] = true, ["replies"] = new JsonArray(replyNodes) };
         }
         finally
         {

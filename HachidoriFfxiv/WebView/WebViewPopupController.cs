@@ -15,6 +15,9 @@ public sealed class WebViewPopupController : IDisposable
         string StandaloneDeck, string StandaloneModel, string StandaloneDup, int StandaloneFieldsCount,
         bool UsingOffline, bool UseOfflineAnki, bool NpcAvailable);
 
+    private static readonly string[] HitboxWindowIds = Enumerable.Range(0, 8).Select(static i => $"##hachidori-webview-hit-{i}").ToArray();
+    private static readonly string[] HitboxButtonIds = Enumerable.Range(0, 8).Select(static i => $"##wv-btn-{i}").ToArray();
+
     private static readonly (ImGuiMouseButton Btn, CoreWebView2MouseEventVirtualKeys Key, CoreWebView2MouseEventKind Down, CoreWebView2MouseEventKind Dbl, CoreWebView2MouseEventKind Up)[] MouseButtons =
     [
         (ImGuiMouseButton.Left, CoreWebView2MouseEventVirtualKeys.LeftButton, CoreWebView2MouseEventKind.LeftButtonDown, CoreWebView2MouseEventKind.LeftButtonDoubleClick, CoreWebView2MouseEventKind.LeftButtonUp),
@@ -36,10 +39,14 @@ public sealed class WebViewPopupController : IDisposable
     private volatile WebViewPopupHost? host;
     private string? activeSessionDataFolder, lastSyncedHostVersion;
     private volatile string? controllerError;
-    private bool controllerMode, startAttempted, snapshotDirty = true, lastUsingOffline, lastUseOfflineAnki, pointerInsideWebView, disposed;
+    private bool controllerMode, startAttempted, snapshotDirty = true, lastUsingOffline, lastUseOfflineAnki, pointerInsideWebView, disposed, ankiPrewarmed;
+    private int storagePushRunning, storagePushQueued;
     private ConfigWatch? lastConfigWatch;
     private nint cachedGameHwnd;
-    private long nextHwndRetryTicks, lastDrawTicks;
+    private long nextHwndRetryTicks, lastDrawTicks, nextIdleGeomPollTicks;
+    private int cachedClientX, cachedClientY, cachedClientW = 1, cachedClientH = 1;
+    private bool cachedGameVisible = true, hasCachedGeom;
+    private Vector2 cachedVpPos, cachedVpSize;
     private DateTime lastSyncKick = DateTime.MinValue;
     private float lastScaleX = 1f, lastScaleY = 1f;
     private int lastMouseX = int.MinValue, lastMouseY = int.MinValue;
@@ -224,28 +231,77 @@ public sealed class WebViewPopupController : IDisposable
         if (activeHost is null || !activeHost.IsReady) { ReleasePointerState(0, 0); return; }
 
         HandleBackendModeChange();
+        if (!ankiPrewarmed)
+        {
+            ankiPrewarmed = true;
+            _ = service.AnkiStatusAsync();
+        }
         if (HasConfigChanged() || snapshotDirty)
         {
             snapshotDirty = false;
-            activeHost.PushStorageUpdate(bridge.BuildProjectedSnapshot(), config.AudioVolume, adapter.NpcPicturesAvailable);
+            ScheduleStoragePush(activeHost);
         }
 
-        var gameHwnd = FindGameWindowHandle();
         var vp = ImGui.GetMainViewport();
-        int clientX = (int)MathF.Round(vp.Pos.X), clientY = (int)MathF.Round(vp.Pos.Y);
-        int clientW = Math.Max(1, (int)MathF.Round(vp.Size.X)), clientH = Math.Max(1, (int)MathF.Round(vp.Size.Y));
-        var gameVisible = true;
-        if (gameHwnd != 0)
+        var nowTicks = Stopwatch.GetTimestamp();
+        var vpChanged = !hasCachedGeom || vp.Pos != cachedVpPos || vp.Size != cachedVpSize;
+        nint gameHwnd;
+        int clientX, clientY, clientW, clientH;
+        bool gameVisible;
+        if (activeHost.AnyOpen || activeHost.HasPendingLookup || vpChanged || nowTicks >= nextIdleGeomPollTicks)
         {
-            gameVisible = IsWindowVisible(gameHwnd) && !IsIconic(gameHwnd);
-            var pt = default(Point);
-            if (gameVisible && GetClientRect(gameHwnd, out var rect) && ClientToScreen(gameHwnd, ref pt) && rect.Right > rect.Left && rect.Bottom > rect.Top)
-                (clientX, clientY, clientW, clientH) = (pt.X, pt.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
+            gameHwnd = FindGameWindowHandle();
+            clientX = (int)MathF.Round(vp.Pos.X);
+            clientY = (int)MathF.Round(vp.Pos.Y);
+            clientW = Math.Max(1, (int)MathF.Round(vp.Size.X));
+            clientH = Math.Max(1, (int)MathF.Round(vp.Size.Y));
+            gameVisible = true;
+            if (gameHwnd != 0)
+            {
+                gameVisible = IsWindowVisible(gameHwnd) && !IsIconic(gameHwnd);
+                var pt = default(Point);
+                if (gameVisible && GetClientRect(gameHwnd, out var rect) && ClientToScreen(gameHwnd, ref pt) && rect.Right > rect.Left && rect.Bottom > rect.Top)
+                    (clientX, clientY, clientW, clientH) = (pt.X, pt.Y, rect.Right - rect.Left, rect.Bottom - rect.Top);
+            }
+            (cachedClientX, cachedClientY, cachedClientW, cachedClientH, cachedGameVisible, cachedVpPos, cachedVpSize, hasCachedGeom) =
+                (clientX, clientY, clientW, clientH, gameVisible, vp.Pos, vp.Size, true);
+            nextIdleGeomPollTicks = nowTicks + Stopwatch.Frequency / 10;
+        }
+        else
+        {
+            (gameHwnd, clientX, clientY, clientW, clientH, gameVisible) =
+                (cachedGameHwnd, cachedClientX, cachedClientY, cachedClientW, cachedClientH, cachedGameVisible);
         }
         lastScaleX = clientW / MathF.Max(1f, vp.Size.X);
         lastScaleY = clientH / MathF.Max(1f, vp.Size.Y);
         activeHost.SyncOverlayFrame(clientX, clientY, clientW, clientH, gameVisible, gameHwnd);
         DrawHitboxesAndForwardInput(vp, mouseScreenPos, clientW, clientH, gameVisible);
+    }
+
+    private void ScheduleStoragePush(WebViewPopupHost targetHost)
+    {
+        Interlocked.Exchange(ref storagePushQueued, 1);
+        if (Interlocked.CompareExchange(ref storagePushRunning, 1, 0) != 0) return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                while (!disposed && Interlocked.Exchange(ref storagePushQueued, 0) != 0)
+                {
+                    var currentHost = host ?? targetHost;
+                    if (currentHost is not { IsReady: true }) break;
+                    var projected = bridge.BuildProjectedSnapshot();
+                    currentHost.PushStorageUpdate(projected, config.AudioVolume, adapter.NpcPicturesAvailable);
+                }
+            }
+            catch (Exception ex) { DiagnosticLog.Fault("webview", ex, "Background storage projection push failed", DiagLevel.Info); }
+            finally
+            {
+                Volatile.Write(ref storagePushRunning, 0);
+                if (!disposed && Volatile.Read(ref storagePushQueued) != 0 && host is { IsReady: true } retryHost)
+                    ScheduleStoragePush(retryHost);
+            }
+        });
     }
 
     private void DrawHitboxesAndForwardInput(ImGuiViewportPtr vp, Vector2 mouseScreenPos, int clientW, int clientH, bool gameVisible)
@@ -273,10 +329,12 @@ public sealed class WebViewPopupController : IDisposable
                 var sz = new Vector2(MathF.Max(1f, (r.Right - r.Left) / lastScaleX), MathF.Max(1f, (r.Bottom - r.Top) / lastScaleY));
                 ImGui.SetNextWindowPos(min, ImGuiCond.Always);
                 ImGui.SetNextWindowSize(sz, ImGuiCond.Always);
-                if (ImGui.Begin($"##hachidori-webview-hit-{i}", HitboxFlags))
+                var winId = i < HitboxWindowIds.Length ? HitboxWindowIds[i] : $"##hachidori-webview-hit-{i}";
+                var btnId = i < HitboxButtonIds.Length ? HitboxButtonIds[i] : $"##wv-btn-{i}";
+                if (ImGui.Begin(winId, HitboxFlags))
                 {
                     unsafe { ImGuiP.BringWindowToDisplayFront(ImGuiP.GetCurrentWindow()); }
-                    ImGui.InvisibleButton($"##wv-btn-{i}", sz, AllButtons);
+                    ImGui.InvisibleButton(btnId, sz, AllButtons);
                     anyHovered |= ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
                     anyActive |= ImGui.IsItemActive();
                 }
@@ -413,6 +471,7 @@ public sealed class WebViewPopupController : IDisposable
         (lastUsingOffline, lastUseOfflineAnki) = (service.UsingOffline, service.UseOfflineAnki);
         bridge.InvalidateProjection();
         snapshotDirty = true;
+        ankiPrewarmed = false;
         host?.CloseAll();
         host?.NotifyWordStatusChanged();
     }

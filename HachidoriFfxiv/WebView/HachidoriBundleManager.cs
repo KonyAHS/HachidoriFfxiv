@@ -31,6 +31,7 @@ public sealed partial class HachidoriBundleManager : IDisposable
     private IReadOnlyList<HachidoriThemeDescriptor> cachedThemes = [];
     private IReadOnlyList<string> cachedDefaultPalettes = [];
     private string? catalogLoadedForPath;
+    private volatile bool readyCached;
 
     public HachidoriBundleManager(string rootDirectory, HttpClient? httpClient = null)
     {
@@ -50,7 +51,7 @@ public sealed partial class HachidoriBundleManager : IDisposable
     public DateTime? SyncedAt => state.SyncedAt;
     public bool Syncing { get; private set; }
     public string? LastError { get; private set; }
-    public bool Ready => ActivePath is not null && ValidateBundle(ActivePath);
+    public bool Ready => readyCached && ActivePath is not null;
     public event Action? BundleChanged;
     public IReadOnlyList<HachidoriThemeDescriptor> Themes { get { EnsureCatalogLoaded(); return cachedThemes; } }
     public IReadOnlyList<string> DefaultPalettes { get { EnsureCatalogLoaded(); return cachedDefaultPalettes; } }
@@ -142,7 +143,10 @@ public sealed partial class HachidoriBundleManager : IDisposable
         var v = CleanVersion(version) ?? ActiveVersion;
         LastError = error;
         if (v is not null)
+        {
+            if (string.Equals(v, ActiveVersion, StringComparison.Ordinal)) readyCached = false;
             lock (stateGate) { state.FailedVersions.Add(v); DiagnosticLog.Write("webview-bundle", $"Bundle v{v} failed to boot: {error}"); SaveState(); }
+        }
         return TryActivateFallback(excludeVersion: v);
     }
 
@@ -204,6 +208,7 @@ public sealed partial class HachidoriBundleManager : IDisposable
     {
         var changed = forceNotify || !string.Equals(ActivePath, path, StringComparison.OrdinalIgnoreCase) || !string.Equals(ActiveVersion, version, StringComparison.Ordinal);
         (ActiveVersion, ActivePath, ActiveSource) = (version, path, source);
+        readyCached = ValidateBundle(path);
         lock (stateGate) { state.ActiveVersion = version; state.SyncedAt = DateTime.UtcNow; state.VersionSources[version] = source; SaveState(); }
         if (changed)
         {
@@ -228,7 +233,7 @@ public sealed partial class HachidoriBundleManager : IDisposable
         foreach (var cand in new[] { activeVer, goodVer })
             if (cand is not null && !IsFailed(cand) && ValidateBundle(VersionDir(cand)))
             {
-                ActiveVersion = cand; ActivePath = VersionDir(cand);
+                ActiveVersion = cand; ActivePath = VersionDir(cand); readyCached = true;
                 lock (stateGate) ActiveSource = state.VersionSources.GetValueOrDefault(cand, "cached");
                 return;
             }

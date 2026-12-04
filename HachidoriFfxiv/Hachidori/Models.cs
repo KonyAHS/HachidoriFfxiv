@@ -186,7 +186,11 @@ public readonly record struct WordSpan(int Start, int Length)
     public static WordSpan? At(IReadOnlyList<WordSpan> spans, int index)
     {
         WordSpan? best = null;
-        foreach (var s in spans) if (index >= s.Start && index < s.End && (best is null || s.Start > best.Value.Start)) best = s;
+        for (var i = 0; i < spans.Count; i++)
+        {
+            var s = spans[i];
+            if (index >= s.Start && index < s.End && (best is null || s.Start > best.Value.Start)) best = s;
+        }
         return best;
     }
 }

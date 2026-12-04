@@ -10,6 +10,8 @@ namespace HachidoriFfxiv.Ui;
 /// <summary>Yomitan-style popups with nesting, WebView2 delegation, Anki preflight/mining, and controller support.</summary>
 public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
 {
+    private static readonly string[] PopupWindowIds = Enumerable.Range(0, 8).Select(static i => $"##hachidori-ffxiv-popup-{i}").ToArray();
+
     private readonly Configuration config;
     private readonly HachidoriService service;
     private readonly Audio.AudioPlayer audio;
@@ -291,7 +293,25 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
         var previous = depth < layers.Count ? layers[depth] : null;
         if (previous is not null) layers.RemoveRange(depth, layers.Count - depth);
         var lookup = hit.Kanji ? service.KanjiAsync(query[..Math.Min(query.Length, char.IsHighSurrogate(query[0]) ? 2 : 1)]) : service.LookupAsync(query);
-        layers.Add(new PopupLayer(hit, lookup) { Previous = hit.KeepPrevious && previous is { Visible: true } ? previous : null });
+        layers.Add(new PopupLayer(hit, PrepareLookupAsync(lookup, config)) { Previous = hit.KeepPrevious && previous is { Visible: true } ? previous : null });
+    }
+
+    private static Task<(LookupReply Reply, List<EntryView> Entries)> PrepareLookupAsync(Task<LookupReply> lookup, Configuration cfg)
+    {
+        if (lookup.IsCompleted)
+            return Task.Run(() => BuildEntries(lookup.GetAwaiter().GetResult(), cfg));
+        return AwaitAndBuildAsync(lookup, cfg);
+
+        static async Task<(LookupReply Reply, List<EntryView> Entries)> AwaitAndBuildAsync(Task<LookupReply> task, Configuration c) =>
+            BuildEntries(await task.ConfigureAwait(false), c);
+
+        static (LookupReply Reply, List<EntryView> Entries) BuildEntries(LookupReply reply, Configuration c)
+        {
+            if (reply.Results.Count == 0) return (reply, []);
+            var entries = new List<EntryView>(reply.Results.Count);
+            for (var i = 0; i < reply.Results.Count; i++) entries.Add(new EntryView(reply.Results[i], c, reply.IsKanji));
+            return (reply, entries);
+        }
     }
 
     // --------------------------------------------------------------- drawing
@@ -312,7 +332,8 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
         if (theme.IsPlugin) ImGui.SetNextWindowBgAlpha(config.PopupBackgroundAlpha);
 
         const ImGuiWindowFlags flags = ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoNav | ImGuiWindowFlags.NoFocusOnAppearing;
-        using var window = new PopupWindowScope($"##hachidori-ffxiv-popup-{depth}", flags, layer.FirstFrame);
+        var popupWinId = depth < PopupWindowIds.Length ? PopupWindowIds[depth] : $"##hachidori-ffxiv-popup-{depth}";
+        using var window = new PopupWindowScope(popupWinId, flags, layer.FirstFrame);
         if (window.Visible)
         {
             (layer.WindowPos, layer.WindowSize) = (ImGui.GetWindowPos(), ImGui.GetWindowSize());
@@ -505,7 +526,7 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
 
     internal sealed class LookupState { public LookupReply? Reply; public string? Error; public List<EntryView> Entries = new(); public required ScanContext Context; }
 
-    internal sealed class PopupLayer(PendingHit hit, Task<LookupReply> task)
+    internal sealed class PopupLayer(PendingHit hit, Task<(LookupReply Reply, List<EntryView> Entries)> task)
     {
         private readonly LookupState state = new() { Context = hit.Context };
         private bool polled;
@@ -543,9 +564,8 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
             polled = true;
             if (Previous is not null) (WindowPos, WindowSize, FirstFrame, ResetScroll, Previous) = (Previous.WindowPos, Previous.WindowSize, false, true, null);
             if (task.IsFaulted) { state.Error = task.Exception?.GetBaseException().Message ?? "Lookup failed."; DiagnosticLog.Fault("lookup", task.Exception!.GetBaseException(), "Lookup failed"); return; }
-            if (task.IsCanceled || task.Result.Results.Count == 0) { Dead = true; return; }
-            state.Reply = task.Result;
-            state.Entries = task.Result.Results.Select(r => new EntryView(r, manager.config, task.Result.IsKanji)).ToList();
+            if (task.IsCanceled || task.Result.Reply.Results.Count == 0) { Dead = true; return; }
+            (state.Reply, state.Entries) = task.Result;
             manager.OnLoaded(state);
         }
     }

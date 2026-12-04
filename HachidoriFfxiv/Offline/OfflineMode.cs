@@ -36,6 +36,21 @@ public sealed class OfflineMode : IDisposable
         try { Store.CleanUnreferenced(); } catch (Exception ex) { DiagnosticLog.Write("offline", $"Cleanup failed: {ex.Message}"); }
         link.ConnectionChanged += OnConnectionChanged;
         link.SnapshotChanged += OnSnapshotChanged;
+        if (config.OfflineMode && Store.HasDictionaries) _ = Task.Run(WarmupBackground);
+    }
+
+    private void WarmupBackground()
+    {
+        try
+        {
+            if (lifetime.IsCancellationRequested || !config.OfflineMode || !Store.HasDictionaries) return;
+            var local = Loaded();
+            if (!lifetime.IsCancellationRequested) local.Warmup();
+        }
+        catch (Exception ex) when (!lifetime.IsCancellationRequested)
+        {
+            DiagnosticLog.Write("offline", $"Background dictionary warmup skipped: {ex.Message}", DiagLevel.Debug);
+        }
     }
 
     public OfflineStore Store { get; }

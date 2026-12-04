@@ -69,6 +69,13 @@ public sealed class LocalEngine(NativeEngine native, Func<KanjiFurigana>? furiga
 
     public void Unload() => Load([]);
 
+    /// <summary>Pre-populates tag banks and bundled furigana tables so the first lookup has no cold-start stall.</summary>
+    public void Warmup()
+    {
+        _ = TagBanks();
+        _ = furigana?.Invoke();
+    }
+
     public JsonObject Lookup(JsonObject message)
     {
         var text = BoundedText(message["text"], "lookup text", MaxLookupTextBytes);

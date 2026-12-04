@@ -55,7 +55,7 @@ public sealed class WebViewPopupHost : IDisposable
     private volatile uint systemCursorId;
     private OverlayRect[] popupRects = [], popupLayerRects = [];
     private bool controllerMode, overlayShown;
-    private long lookupPendingUntilUtcTicks;
+    private long lookupPendingUntilUtcTicks, nextZOrderCheckTicks;
     private readonly TaskCompletionSource<bool> readyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public WebViewPopupHost(
@@ -79,6 +79,7 @@ public sealed class WebViewPopupHost : IDisposable
     public string StatusText => statusText;
     public int VisibleCount => visibleCount;
     public bool AnyOpen => visibleCount > 0;
+    public bool HasPendingLookup => Interlocked.Read(ref lookupPendingUntilUtcTicks) > DateTime.UtcNow.Ticks;
     public int MatchedLength => matchedLength;
     public uint SystemCursorId => systemCursorId;
     public string? LoadedVersion => mappedBundleVersion;
@@ -114,7 +115,15 @@ public sealed class WebViewPopupHost : IDisposable
         var shouldShow = gameVisible && IsReady && (visibleCount > 0 || Interlocked.Read(ref lookupPendingUntilUtcTicks) > DateTime.UtcNow.Ticks);
         int w = Math.Max(1, clientWidth), h = Math.Max(1, clientHeight);
         var geomChanged = clientScreenX != lastX || clientScreenY != lastY || w != lastW || h != lastH;
-        if (!geomChanged && shouldShow == overlayShown && !(shouldShow && targetGameHwnd != 0 && !IsDirectlyAbove(hwnd, targetGameHwnd))) return;
+        if (!geomChanged && shouldShow == overlayShown)
+        {
+            if (!shouldShow || targetGameHwnd == 0) return;
+            var nowTicks = Stopwatch.GetTimestamp();
+            if (nowTicks < nextZOrderCheckTicks) return;
+            nextZOrderCheckTicks = nowTicks + Stopwatch.Frequency / 10;
+            if (IsDirectlyAbove(hwnd, targetGameHwnd)) return;
+        }
+        nextZOrderCheckTicks = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 10;
         (lastX, lastY, lastW, lastH, overlayShown) = (clientScreenX, clientScreenY, w, h, shouldShow);
 
         PostToSta(() =>
@@ -163,7 +172,7 @@ public sealed class WebViewPopupHost : IDisposable
     public void PushStorageUpdate(JsonObject snapshot, float audioVolume, bool npcPicturesAvailable)
     {
         if (IsReady)
-            PostJson(new() { ["kind"] = "storageUpdate", ["snapshot"] = snapshot.DeepClone(), ["audioVolume"] = Math.Clamp(audioVolume, 0f, 1f), ["npcPicturesAvailable"] = npcPicturesAvailable });
+            PostJson(new() { ["kind"] = "storageUpdate", ["snapshot"] = snapshot.Parent is null ? snapshot : snapshot.DeepClone(), ["audioVolume"] = Math.Clamp(audioVolume, 0f, 1f), ["npcPicturesAvailable"] = npcPicturesAvailable });
     }
 
     public void NotifyWordStatusChanged() { if (IsReady) PostJson(new() { ["kind"] = "wordStatusChanged" }); }
@@ -176,15 +185,20 @@ public sealed class WebViewPopupHost : IDisposable
         if (normSentence.Length == 0 || normIndex >= normSentence.Length) return;
         bridge.SetActiveLookupContext(normSentence, normIndex, lineId);
         Interlocked.Exchange(ref lookupPendingUntilUtcTicks, DateTime.UtcNow.AddMilliseconds(750).Ticks);
-        if (!headless)
+        var showOverlay = !headless;
+        if (showOverlay) overlayShown = true;
+        var anchorW = MathF.Max(8f, anchorMax.X - anchorMin.X);
+        var anchorH = MathF.Max(12f, anchorMax.Y - anchorMin.Y);
+        PostToSta(() =>
         {
-            overlayShown = true;
-            PostToSta(() => { if (hwnd != 0 && !IsWindowVisible(hwnd)) ShowOverlayAbove(lastGameHwnd, syncTopMost: false); });
-        }
-        PostJson(new()
-        {
-            ["kind"] = "showLookup", ["sentence"] = normSentence, ["charIndex"] = normIndex, ["tokenLength"] = normTokenLength, ["documentTitle"] = documentTitle,
-            ["anchorRect"] = new JsonObject { ["left"] = anchorMin.X, ["top"] = anchorMin.Y, ["width"] = MathF.Max(8f, anchorMax.X - anchorMin.X), ["height"] = MathF.Max(12f, anchorMax.Y - anchorMin.Y) },
+            if (showOverlay && hwnd != 0 && !IsWindowVisible(hwnd)) ShowOverlayAbove(lastGameHwnd, syncTopMost: false);
+            var json = new JsonObject
+            {
+                ["kind"] = "showLookup", ["sentence"] = normSentence, ["charIndex"] = normIndex, ["tokenLength"] = normTokenLength, ["documentTitle"] = documentTitle,
+                ["anchorRect"] = new JsonObject { ["left"] = anchorMin.X, ["top"] = anchorMin.Y, ["width"] = anchorW, ["height"] = anchorH },
+            }.ToJsonString();
+            try { webView?.PostWebMessageAsJson(json); }
+            catch (Exception ex) { DiagnosticLog.Write("webview", $"PostWebMessage failed: {ex.Message}"); }
         });
     }
 
