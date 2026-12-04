@@ -318,12 +318,55 @@ public sealed partial class ConfigWindow
         }, ConfigStyle.Emphasis, subtitle: "Set any cache size to 0 to disable that cache.");
     }
 
+    private void DrawKeyboardMouseKeybinds()
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        ConfigStyle.Card("kb-km-hover", "Hover & Tooltip Hotkeys", () =>
+        {
+            S("scan-mod", "freeze-key");
+        }, ConfigStyle.Primary, subtitle: "Keyboard and mouse triggers for scanning text and freezing transient tooltips.");
+
+        ConfigStyle.Card("kb-km-global", "Global Shortcuts (Keyboard, Mouse & Back Paddles)", () =>
+        {
+            S("ctrl-tkey", "ctrl-rkey", "ctrl-bkey");
+        }, ConfigStyle.Secondary, subtitle: "Single-press OS shortcuts work even outside controller mode. Ideal for extra mouse buttons or Steam Deck / controller back paddles mapped to F13–F24.");
+
+        ConfigStyle.Card("kb-km-macros", "Chat Commands & FFXIV Macros", () =>
+        {
+            (string Cmd, string Desc)[] macros =
+            [
+                ("/hachidori pad", "Toggle controller reading mode"),
+                ("/hachidori freeze", "Freeze screen & tooltips"),
+                ("/hachidori blur", "Toggle voiced dialogue blur"),
+                ("/hachidori replay", "Repeat latest line voice"),
+                ("/hachidori backlog", "Open dialogue backlog"),
+                ("/hachidori reader", "Toggle reader overlay"),
+                ("/hachidori stats", "Open immersion stats"),
+            ];
+            using var tbl = ImRaii.Table("##kb-macros-tbl", 3, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp);
+            if (!tbl.Success) return;
+            ImGui.TableSetupColumn("Command", ImGuiTableColumnFlags.WidthFixed, UiLayout.ColumnWidth(138f, 16f, "/hachidori backlog"));
+            ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthStretch);
+            ImGui.TableSetupColumn("Copy", ImGuiTableColumnFlags.WidthFixed, UiLayout.SmallButtonWidth("Copy") + 10f * scale);
+            foreach (var (cmd, desc) in macros)
+            {
+                using var id = ImRaii.PushId(cmd);
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn(); ImGui.TextColored(ConfigStyle.Primary, cmd);
+                ImGui.TableNextColumn(); ImGui.TextDisabled(desc);
+                ImGui.TableNextColumn(); if (ImGui.SmallButton("Copy")) { ImGui.SetClipboardText(cmd); resetNotice.Set($"Copied {cmd}"); }
+            }
+        }, ConfigStyle.Muted, defaultOpen: false, subtitle: "Paste any command into an FFXIV macro to bind it to your hotbar or cross-hotbar.");
+    }
+
     private void DrawControllerTab()
     {
         var (scale, ps) = (ImGuiHelpers.GlobalScale, config.ControllerPlayStationLabels);
         ConfigStyle.Card("ctrl-activation", "Controller Reading Mode", () =>
         {
             Toggle("Enable controller reading mode", config.ControllerEnabled, v => config.ControllerEnabled = v);
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Visual Keybinds Diagram"), 12 * scale);
+            if (ImGui.SmallButton("Visual Keybinds Diagram")) pendingSelectTab = KeybindsTabName;
             if (!config.ControllerEnabled) return;
             UiLayout.FlowSameLine(ImGui.CalcTextSize("Macro:").X + ImGui.CalcTextSize("/hachidori pad").X + UiLayout.SmallButtonWidth("Copy") + 10 * scale, 14 * scale);
             ImGui.TextColored(ConfigStyle.Muted, "Macro:"); ImGui.SameLine(0, 4 * scale);

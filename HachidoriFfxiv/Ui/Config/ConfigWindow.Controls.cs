@@ -126,6 +126,8 @@ public sealed partial class ConfigWindow
         Reg(null, "Performance", "Cache Sizes & Buffers", "Max line animation (s)", "whole line full duration max cap seconds clip", true, () => S("gif-max-s"));
         Reg("hist-sz", "Performance", "Cache Sizes & Buffers", "Line history size", "backlog line limit count", true, () => NumberInt("History size", () => config.HistorySize, v => { config.HistorySize = v; Changed(true); }, 10, 500, Defaults.HistorySize));
 
+        Reg(null, KeybindsTabName, "Overview", "Visual keybinds diagram", "keybind keybinds hotkey controller svg diagram remap layout buttons", false, () => { if (ImGui.SmallButton("Open Keybinds tab")) { pendingSelectTab = KeybindsTabName; searchQuery = string.Empty; } });
+
         Reg(null, "Controller", "Activation", "Controller reading mode", "gamepad pad xbox playstation dualsense", false, () => Toggle("Enable controller reading mode", config.ControllerEnabled, v => config.ControllerEnabled = v));
         Reg("ctrl-hold", "Controller", "Activation", "Controller trigger", "select start l3 r3 hold press toggle", false, () => ButtonCombo("Controller trigger", HoldChoices, () => config.ControllerHoldButton, v => config.ControllerHoldButton = v, "Off (macro only)", 240f, "Button or combo that enters and exits controller mode. FFXIV still sees that press when entering, so pick a button whose game action you don't mind, or use the macro or a keybind."));
         Ctrl("ctrl-trig", () => Combo("Trigger style", (int)config.ControllerTriggerMode, ["Hold to toggle", "Press to toggle"], i => { config.ControllerTriggerMode = (ControllerTriggerMode)i; config.Save(); }, 220f, 110f, "Hold avoids conflicting with normal game actions; Press toggles immediately (useful for unused or extra controller buttons). Using the same trigger again exits controller mode."));
@@ -285,8 +287,10 @@ public sealed partial class ConfigWindow
     private void ButtonCombo(string label, GamepadButtons[] choices, Func<GamepadButtons> get, Action<GamepadButtons> set, string? noneLabel = null, float width = 240f, string? help = null)
     {
         var ps = config.ControllerPlayStationLabels;
-        var labels = choices.Select(b => noneLabel is not null ? FormatGamepadComboChoice(b, ps, noneLabel) : GamepadNavigator.ButtonLabel(b, ps)).ToArray();
-        Combo(label, Array.IndexOf(choices, get()), labels, i => { set(choices[i]); config.Save(); }, width, 100f, help);
+        var current = get();
+        var effectiveChoices = choices.Contains(current) ? choices : [.. choices, current];
+        var labels = effectiveChoices.Select(b => noneLabel is not null ? FormatGamepadComboChoice(b, ps, noneLabel) : GamepadNavigator.ButtonLabel(b, ps)).ToArray();
+        Combo(label, Array.IndexOf(effectiveChoices, current), labels, i => { set(effectiveChoices[i]); config.Save(); }, width, 100f, help);
     }
 
     private static string FormatGamepadComboChoice(GamepadButtons b, bool ps, string noneLabel) =>
@@ -295,10 +299,16 @@ public sealed partial class ConfigWindow
         {
             GamepadButtons.Select => ps ? "Select / Touchpad" : "Back / View",
             GamepadButtons.Start => ps ? "Options" : "Start / Menu",
+            GamepadButtons.South => ps ? "Cross" : "A",
+            GamepadButtons.East => ps ? "Circle" : "B",
+            GamepadButtons.West => ps ? "Square" : "X",
+            GamepadButtons.North => ps ? "Triangle" : "Y",
             GamepadButtons.L1 => ps ? "L1" : "LB", GamepadButtons.R1 => ps ? "R1" : "RB",
             GamepadButtons.L2 => ps ? "L2" : "LT", GamepadButtons.R2 => ps ? "R2" : "RT",
             GamepadButtons.L3 => ps ? "L3" : "LS click", GamepadButtons.R3 => ps ? "R3" : "RS click",
-            GamepadButtons.DpadDown => "D-pad down", _ => v.ToString(),
+            GamepadButtons.DpadDown => "D-pad down", GamepadButtons.DpadUp => "D-pad up",
+            GamepadButtons.DpadLeft => "D-pad left", GamepadButtons.DpadRight => "D-pad right",
+            _ => v.ToString(),
         }));
 
     private void SetKeybind(KeybindRecordTarget target, int vk, bool ctrl, bool shift, bool alt)

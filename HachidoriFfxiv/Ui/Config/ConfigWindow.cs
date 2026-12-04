@@ -65,6 +65,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private readonly GamepadNavigator? gamepad;
     private readonly ConnectionDoctor doctor;
     private readonly AnkiFieldMapper ankiMapper;
+    private readonly KeybindsTab keybindsTab;
     private readonly List<SettingEntry> catalog = [];
     private readonly Dictionary<string, Action> controls = new(StringComparer.Ordinal);
     private readonly bool[] recorderPrevKeys = new bool[256];
@@ -75,11 +76,11 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private string? pendingSelectTab, confirmResetTab, mediaTest, exportedLog, yomitanNotice, lastYomitanJson, gsmNotice, ffmpegDownloadStatus;
     private YomitanSettingsImport? lastYomitanImport;
     private ExpiringNotice resetNotice, dictionaryNotice;
-    private bool confirmResetSetup, confirmClearStats, yomitanImporting, yomitanNoticeIsError, gsmImporting, gsmNoticeIsError, gsmImportedCardMapping, ffmpegDownloading, confirmRemoveOffline, customPublishSources, customPublishPort, keyRecorderDrawnThisFrame;
+    private bool confirmResetSetup, confirmClearStats, yomitanImporting, yomitanNoticeIsError, gsmImporting, gsmNoticeIsError, gsmImportedCardMapping, ffmpegDownloading, confirmRemoveOffline, customPublishSources, customPublishPort, keyRecorderDrawnThisFrame, keybindsTabDrawnThisFrame;
     private bool firstDraw = true;
     private KeybindRecordTarget recordingKeyTarget;
 
-    private const string SetupTab = "Setup", ReaderTab = "Reader";
+    private const string SetupTab = "Setup", KeybindsTabName = "Keybinds", ReaderTab = "Reader";
 
     public ConfigWindow(
         Configuration config, HachidoriService service, OfflineMode? offline, Fonts fonts, NativeTextHover nativeHover,
@@ -94,6 +95,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             (openStats, openSearchSample, openReader, openPictures, webView, triggerFreezeFrame, gamepad, clearStats);
         doctor = new ConnectionDoctor(config, service, offline, media, webView);
         ankiMapper = new AnkiFieldMapper(config, service, media, () => Changed(true), StartBrowseYomitanSettingsImport, () => ImportGsmSettings());
+        keybindsTab = new KeybindsTab(config, Changed, DrawKeyboardMouseKeybinds);
         Size = PlatformInfo.Current.IsSteamDeck ? new Vector2(680, 600) : new Vector2(720, 660);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(500, 400), MaximumSize = new Vector2(float.MaxValue, float.MaxValue) };
@@ -105,13 +107,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private void S(string key) => controls[key]();
     private void S(params string[] keys) { foreach (var k in keys) controls[k](); }
     public override void PostDraw() => fileDialog.Draw();
-    public override void OnClose() { fileDialog.Reset(); recordingKeyTarget = KeybindRecordTarget.None; if (gamepad is not null) gamepad.SuppressToggleKey = false; }
+    public override void OnClose() { fileDialog.Reset(); recordingKeyTarget = KeybindRecordTarget.None; keybindsTab.CancelTransientState(); if (gamepad is not null) gamepad.SuppressToggleKey = false; }
     public void Dispose() { fileDialog.Reset(); doctor.Dispose(); }
 
     public override void Draw()
     {
         while (uiActions.TryDequeue(out var action)) action();
         keyRecorderDrawnThisFrame = false;
+        keybindsTabDrawnThisFrame = false;
         var scale = ImGuiHelpers.GlobalScale;
         if (firstDraw) { firstDraw = false; pendingSelectTab = !config.QuickGuideDismissed && !service.Link.Connected && !service.UsingOffline ? SetupTab : "Popup"; }
 
@@ -130,6 +133,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 DrawTab("Mining", () => { config.ResetMiningDefaults(); media.RefreshFfmpegPath(); ApplyPerformanceChange(); }, DrawMiningTab, scale);
                 DrawTab("GSM", () => { config.ResetPublishDefaults(); Changed(true); }, DrawGsmTab, scale);
                 DrawTab("Performance", () => { config.ResetPerformanceDefaults(); ApplyPerformanceChange(); }, DrawPerformanceTab, scale);
+                DrawTab(KeybindsTabName, () => { config.ResetKeybindsDefaults(); Changed(true); }, () => { keybindsTabDrawnThisFrame = true; keybindsTab.Draw(scale); }, scale);
                 DrawTab("Controller", () => { config.ResetControllerDefaults(); config.Save(); }, DrawControllerTab, scale);
                 DrawTab(ReaderTab, () => { config.ResetReaderDefaults(); config.ResetCaptureDefaults(); Changed(true); }, DrawReaderTab, scale);
                 DrawTab("Connection", () => { config.ResetConnectionDefaults(); service.Link.Reconnect(); Changed(true); }, DrawConnectionTab, scale);
@@ -141,6 +145,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     private void FinishKeyRecorderFrame()
     {
+        if (!keybindsTabDrawnThisFrame) keybindsTab.CancelTransientState();
         if (recordingKeyTarget == KeybindRecordTarget.None || keyRecorderDrawnThisFrame) return;
         recordingKeyTarget = KeybindRecordTarget.None;
         if (gamepad is not null) gamepad.SuppressToggleKey = false;

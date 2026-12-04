@@ -1,4 +1,5 @@
 using System.Numerics;
+using HachidoriFfxiv.Rendering;
 using HachidoriFfxiv.Ui;
 
 /// <summary>Controller cursor movement over on-screen characters.</summary>
@@ -272,5 +273,57 @@ static class CursorChecks
               && explicitTop.PanelRect.MinX >= narrowVp.MinX && explicitTop.PanelRect.MaxX <= narrowVp.MaxX
               && explicitTop.PanelRect.MinY >= narrowVp.MinY && explicitTop.PanelRect.MaxY <= narrowVp.MaxY,
             "explicit controller hints placement wraps and clamps inside viewport at very large font sizes");
+
+        // Keybinds controller SVG & dynamic orthogonal wire layout checks.
+        foreach (var style in new[] { ControllerStyle.PlayStation, ControllerStyle.Xbox })
+        {
+            var svg = ControllerDiagramLayout.GetSvg(style);
+            var prims = svg.Layout(new Vector2(20, 20), new Vector2(360, 245));
+            var filledShapes = prims.OfType<SvgShape>().Where(static s => s.Fill is not null && s.Triangles.Count >= 3).ToList();
+            check(filledShapes.Count >= 12 && prims.OfType<SvgShape>().All(static s => s.Points.Count >= 2),
+                $"{style} controller SVG parses and triangulates cleanly for ImGui draw lists");
+        }
+
+        // Dynamic callout routing: rebinding an action from South (right) to L2 (left) moves its card & leader wire across the controller.
+        var defaultActions = new List<DiagramActionSpec>
+        {
+            new("mine", "Mine to Anki", "Save word", "Mining", ControllerDiagramLayout.WireAccent, DiagramButton.South, true),
+            new("window", "Cycle UI window", "Jump window", "Nav", ControllerDiagramLayout.WireViolet, DiagramButton.L1, true),
+            new("combo", "Controller Mode", "Hold", "Activation", ControllerDiagramLayout.WireAccent, DiagramButton.L1 | DiagramButton.R1, true, AllowCombos: true),
+            new("none", "Voice Repeat", "Unbound", "Voice", ControllerDiagramLayout.WireTeal, DiagramButton.None, true, AllowCombos: true),
+            new("dpad", "Move cursor", "Word/char", "Fixed", ControllerDiagramLayout.WireTeal, DiagramButton.None, false, IsDpad: true, FixedBadge: "D-Pad"),
+        };
+        var layoutBefore = ControllerDiagramLayout.ComputeLayout(ControllerStyle.PlayStation, defaultActions, 760f, 1f, 42f);
+        var mineBefore = layoutBefore.Callouts.Single(static c => c.Action.Id == "mine");
+        var comboPlacement = layoutBefore.Callouts.Single(static c => c.Action.Id == "combo");
+        check(mineBefore.Side == CalloutSide.Right && mineBefore.Wires.Count == 1 && mineBefore.Wires[0].Count >= 2,
+            "South-bound action routes to the right side with an orthogonal leader wire");
+        check(comboPlacement.Side == CalloutSide.Top && comboPlacement.Wires.Count == 2,
+            "dual-shoulder combo (L1+R1) routes to the top band with dual leader wires from both shoulders");
+        check(layoutBefore.Unbound.Count == 1 && layoutBefore.Unbound[0].Id == "none",
+            "unbound actions move to the unbound tray without cluttering the SVG wires");
+
+        var reboundActions = defaultActions.Select(a => a.Id == "mine" ? a with { Binding = DiagramButton.L2 } : a).ToList();
+        var layoutAfter = ControllerDiagramLayout.ComputeLayout(ControllerStyle.PlayStation, reboundActions, 760f, 1f, 42f);
+        var mineAfter = layoutAfter.Callouts.Single(static c => c.Action.Id == "mine");
+        check(mineAfter.Side == CalloutSide.Left && mineAfter.AnchorPoints[0] != mineBefore.AnchorPoints[0],
+            "rebinding an action from South to L2 dynamically relocates its callout card and leader wire to the left side");
+
+        // Conflict analysis: Scan + Mine sharing South when auto-scan is off is intentional; Mine + Audio sharing South is flagged.
+        var scanMineShare = ControllerDiagramLayout.AnalyzeConflicts(
+            [("scan", "Look up", DiagramButton.South, true), ("mine", "Mine", DiagramButton.South, true), ("audio", "Audio", DiagramButton.West, true)],
+            controllerAutoScan: false);
+        check(scanMineShare.TryGetValue("mine", out var smInfo) && !smInfo.HasConflict && smInfo.SharedNote is not null,
+            "Scan + Mine sharing South with auto-scan off is noted as an intentional shared bind rather than an error");
+        var realConflict = ControllerDiagramLayout.AnalyzeConflicts(
+            [("mine", "Mine", DiagramButton.South, true), ("audio", "Audio", DiagramButton.South, true)],
+            controllerAutoScan: true);
+        check(realConflict["mine"].HasConflict && realConflict["audio"].HasConflict,
+            "two distinct actions bound to the same button are flagged with a conflict warning");
+
+        // Swap calculation exchanges buttons cleanly between conflicting actions.
+        var swap = ControllerDiagramLayout.ComputeSwap(DiagramButton.South, DiagramButton.West, [("audio", DiagramButton.West)]);
+        check(swap.NewTarget == DiagramButton.West && swap.SwappedWithId == "audio" && swap.SwappedOldValue == DiagramButton.South,
+            "binding swap cleanly exchanges buttons between conflicting actions");
     }
 }

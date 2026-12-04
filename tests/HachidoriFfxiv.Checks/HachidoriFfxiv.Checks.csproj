@@ -58,6 +58,7 @@
     <Compile Include="../../HachidoriFfxiv/Media/Translation/TranslationPrompt.cs" Link="Media/Translation/TranslationPrompt.cs" />
     <Compile Include="../../HachidoriFfxiv/Ui/Controller/CursorMoves.cs" Link="Ui/CursorMoves.cs" />
     <Compile Include="../../HachidoriFfxiv/Ui/Controller/ControllerHintsLayout.cs" Link="Ui/ControllerHintsLayout.cs" />
+    <Compile Include="../../HachidoriFfxiv/Ui/Config/ControllerDiagramLayout.cs" Link="Ui/ControllerDiagramLayout.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/AnkiConnect.cs" Link="Media/AnkiConnect.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/GameAudioRecorder.cs" Link="Media/Voice/GameAudioRecorder.cs" />
     <Compile Include="../../HachidoriFfxiv/Stats/*.cs" Exclude="../../HachidoriFfxiv/Stats/FfxivMsqResolver.cs" Link="Stats/%(Filename)%(Extension)" />

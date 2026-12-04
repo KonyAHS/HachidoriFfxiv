@@ -275,6 +275,23 @@ public sealed class Configuration : IPluginConfiguration
     public void ResetThemeDefaults() => ResetSection(ConfigSection.Theme);
     public void ResetMiningDefaults() => ResetSection(ConfigSection.Mining);
     public void ResetControllerDefaults() => ResetSection(ConfigSection.Controller);
+    public void ResetKeybindsDefaults()
+    {
+        var d = new Configuration();
+        (ScanModifier, FreezeFrameHotkey) = (d.ScanModifier, d.FreezeFrameHotkey);
+        (ControllerHoldButton, ControllerTriggerMode, ControllerHoldSeconds) = (d.ControllerHoldButton, d.ControllerTriggerMode, d.ControllerHoldSeconds);
+        (ControllerToggleKey, ControllerToggleKeyCtrl, ControllerToggleKeyShift, ControllerToggleKeyAlt) = (d.ControllerToggleKey, d.ControllerToggleKeyCtrl, d.ControllerToggleKeyShift, d.ControllerToggleKeyAlt);
+        (ControllerScanButton, ControllerMineButton, ControllerAudioButton, ControllerWordModeButton, ControllerBackExitButton) =
+            (d.ControllerScanButton, d.ControllerMineButton, d.ControllerAudioButton, d.ControllerWordModeButton, d.ControllerBackExitButton);
+        (ControllerPrevEntryButton, ControllerNextEntryButton, ControllerDiveButton, ControllerWindowButton, ControllerHistoryButton, ControllerReplayVoiceButton) =
+            (d.ControllerPrevEntryButton, d.ControllerNextEntryButton, d.ControllerDiveButton, d.ControllerWindowButton, d.ControllerHistoryButton, d.ControllerReplayVoiceButton);
+        (ControllerQuickReplayButton, ControllerQuickReplayTriggerMode, ControllerQuickReplayCutsceneOnly) =
+            (d.ControllerQuickReplayButton, d.ControllerQuickReplayTriggerMode, d.ControllerQuickReplayCutsceneOnly);
+        (ControllerBlurToggleButton, ControllerBlurToggleTriggerMode, ControllerBlurToggleAction, ControllerBlurToggleCutsceneOnly) =
+            (d.ControllerBlurToggleButton, d.ControllerBlurToggleTriggerMode, d.ControllerBlurToggleAction, d.ControllerBlurToggleCutsceneOnly);
+        (ReplayVoiceKey, ReplayVoiceKeyCtrl, ReplayVoiceKeyShift, ReplayVoiceKeyAlt) = (d.ReplayVoiceKey, d.ReplayVoiceKeyCtrl, d.ReplayVoiceKeyShift, d.ReplayVoiceKeyAlt);
+        (ToggleBlurKey, ToggleBlurKeyCtrl, ToggleBlurKeyShift, ToggleBlurKeyAlt) = (d.ToggleBlurKey, d.ToggleBlurKeyCtrl, d.ToggleBlurKeyShift, d.ToggleBlurKeyAlt);
+    }
     public void ResetReaderDefaults() => ResetSection(ConfigSection.Reader);
     public void ResetCaptureDefaults() => ResetSection(ConfigSection.Capture);
     public void ResetPublishDefaults() => ResetSection(ConfigSection.Publish);
