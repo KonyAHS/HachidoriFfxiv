@@ -1,7 +1,32 @@
 namespace HachidoriFfxiv.Media;
 
 /// <summary>One RGBA frame: rows of Width × 4 bytes from the start of the array.</summary>
-public sealed record GifFrame(byte[] Rgba, int Width, int Height);
+public sealed record GifFrame(byte[] Rgba, int Width, int Height)
+{
+    private Action<byte[]>? returnToPool;
+    private int refCount;
+
+    internal static GifFrame CreatePooled(byte[] rgba, int width, int height, Action<byte[]> returnBuffer) =>
+        new(rgba, width, height) { returnToPool = returnBuffer, refCount = 1 };
+
+    internal void Retain()
+    {
+        if (returnToPool is null) return;
+        while (true)
+        {
+            var cur = Volatile.Read(ref refCount);
+            if (cur <= 0) return;
+            if (Interlocked.CompareExchange(ref refCount, cur + 1, cur) == cur) return;
+        }
+    }
+
+    internal void Release()
+    {
+        if (returnToPool is null) return;
+        if (Interlocked.Decrement(ref refCount) == 0)
+            Interlocked.Exchange(ref returnToPool, null)?.Invoke(Rgba);
+    }
+}
 
 /// <summary>Animated GIF89a encoder: per-frame 256-colour median-cut palette, Bayer dither, and LZW compression.</summary>
 public static class GifEncoder

@@ -1,6 +1,43 @@
 namespace HachidoriFfxiv.Media;
 
-public readonly record struct CapturedClip(long StartTicks, List<GifFrame> Frames, double Fps);
+/// <summary>Bounded byte[] pool for animation frames to avoid Large Object Heap churn during continuous capture.</summary>
+internal sealed class FrameBufferPool(int maxBuffers = 96)
+{
+    private readonly object gate = new();
+    private readonly Stack<byte[]> buffers = new(maxBuffers);
+    private int currentLength;
+
+    public byte[] Rent(int length)
+    {
+        lock (gate)
+        {
+            if (currentLength != length)
+            {
+                buffers.Clear();
+                currentLength = length;
+            }
+            if (buffers.Count > 0) return buffers.Pop();
+        }
+        return new byte[length];
+    }
+
+    public void Return(byte[] buffer)
+    {
+        if (buffer is null) return;
+        lock (gate)
+        {
+            if (buffer.Length == currentLength && buffers.Count < maxBuffers) buffers.Push(buffer);
+        }
+    }
+
+    public void Clear() { lock (gate) buffers.Clear(); }
+}
+
+public readonly record struct CapturedClip(long StartTicks, List<GifFrame> Frames, double Fps)
+{
+    internal void Retain() { foreach (var f in Frames) f.Retain(); }
+    internal void Release() { foreach (var f in Frames) f.Release(); }
+}
 public readonly record struct LineClipStopInfo(bool Ended, long? EndTicks);
 
 /// <summary>Memory and frame-rate budget helpers for whole-line animated clips.</summary>
@@ -46,10 +83,10 @@ public sealed class WholeLineClipRecorder(long ticksPerSecond = 0)
     public CapturedClip? StartLine(long lineId, long startTicks, int maxSeconds, int nominalFps)
     {
         var completed = active ? FinalizeInternal(startTicks) : null;
+        ReleaseAllFrames();
         (active, this.lineId, this.startTicks) = (true, lineId, startTicks);
         maxEndTicks = startTicks + ticksPerSecond * ClipBudget.ClampMaxSeconds(maxSeconds);
         (this.nominalFps, stride, sampleIndex) = (Math.Clamp(nominalFps, 2, 24), 1, 0);
-        frames.Clear();
         return completed;
     }
 
@@ -72,33 +109,49 @@ public sealed class WholeLineClipRecorder(long ticksPerSecond = 0)
         if (active) foreach (var (_, f) in frames) if (seen.Add(f)) { count++; bytes += f.Rgba.Length; }
     }
 
-    public void Clear() { (active, lineId, startTicks, maxEndTicks, stride, sampleIndex) = (false, 0, 0, 0, 1, 0); frames.Clear(); }
+    public void Clear() { ReleaseAllFrames(); (active, lineId, startTicks, maxEndTicks, stride, sampleIndex) = (false, 0, 0, 0, 1, 0); }
+
+    private void ReleaseAllFrames()
+    {
+        for (var i = 0; i < frames.Count; i++) frames[i].Frame.Release();
+        frames.Clear();
+    }
 
     private void AppendFrame(long ticks, GifFrame frame)
     {
-        if (frames.Count > 0 && (frames[^1].Frame.Width != frame.Width || frames[^1].Frame.Height != frame.Height)) { frames.Clear(); stride = 1; sampleIndex = 0; }
+        if (frames.Count > 0 && (frames[^1].Frame.Width != frame.Width || frames[^1].Frame.Height != frame.Height)) { ReleaseAllFrames(); stride = 1; sampleIndex = 0; }
         var idx = sampleIndex++;
         if (idx % stride != 0) return;
         if (frames.Count >= ClipBudget.MaxFramesFor(frame.Width, frame.Height))
         {
             var write = 0;
-            for (var read = 0; read < frames.Count; read += 2) frames[write++] = frames[read];
+            for (var read = 0; read < frames.Count; read++)
+            {
+                if ((read & 1) == 0) frames[write++] = frames[read];
+                else frames[read].Frame.Release();
+            }
             frames.RemoveRange(write, frames.Count - write);
             stride *= 2;
             if (idx % stride != 0) return;
         }
+        frame.Retain();
         frames.Add((ticks, frame));
     }
 
     private CapturedClip? FinalizeInternal(long? endTicks)
     {
         if (!active) return null;
-        if (endTicks is { } limit) while (frames.Count > 0 && frames[^1].Ticks > limit) frames.RemoveAt(frames.Count - 1);
+        if (endTicks is { } limit)
+            while (frames.Count > 0 && frames[^1].Ticks > limit) { frames[^1].Frame.Release(); frames.RemoveAt(frames.Count - 1); }
         CapturedClip? clip = frames.Count >= 2 ? BuildClip(frames) : null;
         Clear();
         return clip;
     }
 
-    private CapturedClip BuildClip(List<(long Ticks, GifFrame Frame)> src) =>
-        new(startTicks, src.ConvertAll(static x => x.Frame), ClipBudget.ComputeEffectiveFps(src, ticksPerSecond, nominalFps / Math.Max(1, stride)));
+    private CapturedClip BuildClip(List<(long Ticks, GifFrame Frame)> src)
+    {
+        var list = new List<GifFrame>(src.Count);
+        for (var i = 0; i < src.Count; i++) { src[i].Frame.Retain(); list.Add(src[i].Frame); }
+        return new(startTicks, list, ClipBudget.ComputeEffectiveFps(src, ticksPerSecond, nominalFps / Math.Max(1, stride)));
+    }
 }

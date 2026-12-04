@@ -419,14 +419,18 @@ public sealed class MediaMiner : IDisposable
                 }
                 if (await TryAwaitCachedClipAsync(span).ConfigureAwait(false) is { } completed) return completed;
                 if (Frames.SnapshotActiveLine(span.Line.Id) is { Frames.Count: >= 2 } liveWholeLine)
-                    return await Task.Run(() => clipCache.EncodeGatedAsync(liveWholeLine.Frames, liveWholeLine.Fps, lifetime.Token), lifetime.Token).ConfigureAwait(false);
+                {
+                    try { return await Task.Run(() => clipCache.EncodeGatedAsync(liveWholeLine.Frames, liveWholeLine.Fps, lifetime.Token), lifetime.Token).ConfigureAwait(false); }
+                    finally { liveWholeLine.Release(); }
+                }
             }
         }
         var historicalEnded = span is not null && Timeline.EndOf(span) is not null;
         var from = span?.Start ?? Stopwatch.GetTimestamp() - Stopwatch.Frequency * (long)Math.Clamp(config.GifSeconds, 1, 10);
         if (Frames.FramesFromWithFps(from, allowLatestFallback: !historicalEnded) is not { Frames.Count: >= 2 } clip)
             return historicalEnded ? null : throw new InvalidOperationException(Frames.Error ?? "no frames recorded yet");
-        return await Task.Run(() => clipCache.EncodeGatedAsync(clip.Frames, clip.Fps, lifetime.Token), lifetime.Token).ConfigureAwait(false);
+        try { return await Task.Run(() => clipCache.EncodeGatedAsync(clip.Frames, clip.Fps, lifetime.Token), lifetime.Token).ConfigureAwait(false); }
+        finally { clip.Release(); }
     }
 
     public void Dispose()

@@ -9,10 +9,10 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
         public double CaptureFps { get; init; }
         public AnimationFormat EncodedFormat { get; set; }
         public bool IsEager { get; init; }
-        public List<GifFrame>? RawFrames { get; set; }
+        public List<GifFrame>? RawFrames;
         public Task<(byte[] Data, string Ext, string? Note)>? Encoded { get; set; }
         public CancellationTokenSource? Cancel { get; set; }
-        public long ApproximateBytes() => Encoded is { IsCompletedSuccessfully: true } ? Encoded.Result.Data.Length : RawFrames is { Count: > 0 } raw ? raw.Sum(static f => (long)f.Rgba.Length) : 0;
+        public long ApproximateBytes() => Encoded is { IsCompletedSuccessfully: true } ? Encoded.Result.Data.Length : Volatile.Read(ref RawFrames) is { Count: > 0 } raw ? raw.Sum(static f => (long)f.Rgba.Length) : 0;
     }
 
     private readonly LinkedList<Entry> clips = new();
@@ -60,7 +60,7 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
     public void Add(CapturedClip clip)
     {
         var cap = Math.Clamp(config.MaxCachedClips, 0, 40);
-        if (cap <= 0 || clip.Frames.Count < 2) return;
+        if (cap <= 0 || clip.Frames.Count < 2) { clip.Release(); return; }
         var fps = double.IsFinite(clip.Fps) ? Math.Clamp(clip.Fps, 1.0, 30.0) : Math.Clamp(config.GifFps, 2, 24);
         var entry = new Entry { Start = clip.StartTicks, CaptureFps = fps, IsEager = config.EagerEncodeClips, RawFrames = clip.Frames };
         if (config.EagerEncodeClips) { PerfTelemetry.Increment("media.clips.queued_eager"); StartEncode(entry, clip.Frames, fps); }
@@ -74,7 +74,7 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
                 for (var n = clips.Last; n is not null;)
                 {
                     var prev = n.Previous;
-                    if (n.Value.RawFrames is not null && ++queuedRaw >= maxQueuedRaw) { PerfTelemetry.Increment("media.clips.evicted_raw"); CancelEntry(n.Value); clips.Remove(n); }
+                    if (Volatile.Read(ref n.Value.RawFrames) is not null && ++queuedRaw >= maxQueuedRaw) { PerfTelemetry.Increment("media.clips.evicted_raw"); CancelEntry(n.Value); clips.Remove(n); }
                     n = prev;
                 }
             }
@@ -92,7 +92,7 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
             if (entry is null) return null;
             if (entry.Encoded is { IsFaulted: true } or { IsCanceled: true } || (entry.Encoded is { IsCompletedSuccessfully: true } && entry.EncodedFormat != config.AnimationFormat))
                 entry.Encoded = null;
-            if (entry.Encoded is null && entry.RawFrames is { Count: >= 2 } raw)
+            if (entry.Encoded is null && Volatile.Read(ref entry.RawFrames) is { Count: >= 2 } raw)
                 StartEncode(entry, raw, entry.CaptureFps > 0 ? entry.CaptureFps : Math.Clamp(config.GifFps, 2, 24));
             return entry.Encoded;
         }
@@ -102,7 +102,16 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
     {
         var cts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
         (entry.Cancel, entry.EncodedFormat) = (cts, config.AnimationFormat);
-        entry.Encoded = Task.Run(async () => { try { return await EncodeGatedAsync(raw, fps, cts.Token).ConfigureAwait(false); } finally { entry.RawFrames = null; } });
+        for (var i = 0; i < raw.Count; i++) raw[i].Retain();
+        entry.Encoded = Task.Run(async () =>
+        {
+            try { return await EncodeGatedAsync(raw, fps, cts.Token).ConfigureAwait(false); }
+            finally
+            {
+                for (var i = 0; i < raw.Count; i++) raw[i].Release();
+                ReleaseRawFrames(entry);
+            }
+        });
     }
 
     public async Task<(byte[] Data, string Ext, string? Note)> EncodeGatedAsync(IReadOnlyList<GifFrame> frames, double fps, CancellationToken ct)
@@ -156,9 +165,15 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
         }
     }
 
+    private static void ReleaseRawFrames(Entry entry)
+    {
+        if (Interlocked.Exchange(ref entry.RawFrames, null) is not { } raw) return;
+        for (var i = 0; i < raw.Count; i++) raw[i].Release();
+    }
+
     private static void CancelEntry(Entry entry)
     {
-        entry.RawFrames = null;
+        ReleaseRawFrames(entry);
         if (entry.Cancel is not { } cts) return;
         PerfTelemetry.Increment("media.clips.canceled");
         try { cts.Cancel(); } catch (ObjectDisposedException) { }
