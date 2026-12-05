@@ -5,6 +5,7 @@
 param([switch]$Rebuild)
 
 $ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path $PSScriptRoot -Parent
 $launcher = Join-Path $env:APPDATA 'XIVLauncher'
 $settings = Get-Content -LiteralPath (Join-Path $launcher 'dalamudConfig.json') -Raw | ConvertFrom-Json
 $targets = @(Get-Process ffxiv_dx11 -ErrorAction SilentlyContinue | ForEach-Object {
@@ -53,9 +54,9 @@ function Assert-PluginFeatures([string]$Path) {
 
 & {
     $WhatIfPreference = $false
-    & (Join-Path $PSScriptRoot 'build.ps1') -Verify -IfChanged:(!$Rebuild)
+    & (Join-Path $repoRoot 'build.ps1') -Verify -IfChanged:(!$Rebuild)
 }
-$output = Join-Path $PSScriptRoot 'HachidoriFfxiv/bin/x64/Release'
+$output = Join-Path $repoRoot 'HachidoriFfxiv/bin/x64/Release'
 $candidate = Join-Path $output 'HachidoriFfxiv.dll'
 Assert-PluginFeatures $candidate
 $next = [Diagnostics.FileVersionInfo]::GetVersionInfo($candidate)

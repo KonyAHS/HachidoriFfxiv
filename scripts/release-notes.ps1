@@ -2,7 +2,7 @@ param(
     [string]$Tag,
     [string]$Repository,
     [string]$OutFile,
-    [string]$ChangelogPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'CHANGELOG.md'),
+    [string]$ChangelogPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'docs/CHANGELOG.md'),
     [string]$ProjectPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'HachidoriFfxiv/HachidoriFfxiv.csproj'),
     [switch]$ValidateProjectVersion,
     [switch]$ValidateAll,
@@ -76,7 +76,7 @@ function Strip-MarkdownText([string]$Text) {
 
 function Assert-ValidFeatureNotes([string]$Label, [string]$Body) {
     if ([string]::IsNullOrWhiteSpace($Body)) {
-        throw "Release notes for $Label are empty. Add a description of features to CHANGELOG.md before releasing."
+        throw "Release notes for $Label are empty. Add a description of features to docs/CHANGELOG.md before releasing."
     }
 
     $inCodeBlock = $false
@@ -97,7 +97,7 @@ function Assert-ValidFeatureNotes([string]$Label, [string]$Body) {
         if ($line -match '^\*?\*?Full Changelog\*?\*?:') { continue }
 
         if ($line -match '\b(TODO|TBD|WIP|FIXME)\b' -or $line -match '<describe\b') {
-            throw "Release notes for $Label contain placeholder text ('$line'). Replace placeholders with real feature descriptions in CHANGELOG.md."
+            throw "Release notes for $Label contain placeholder text ('$line'). Replace placeholders with real feature descriptions in docs/CHANGELOG.md."
         }
 
         if ($line -match '^[-*+]\s+(.+)$') {
@@ -114,10 +114,10 @@ function Assert-ValidFeatureNotes([string]$Label, [string]$Body) {
     }
 
     if ($validBullets -lt 1) {
-        throw "Release notes for $Label must include at least one descriptive feature bullet ('- ...', at least 15 characters) in CHANGELOG.md."
+        throw "Release notes for $Label must include at least one descriptive feature bullet ('- ...', at least 15 characters) in docs/CHANGELOG.md."
     }
     if ($totalDescriptiveChars -lt 30) {
-        throw "Release notes for $Label are too brief ($totalDescriptiveChars chars). Add a clear description of the release's features in CHANGELOG.md."
+        throw "Release notes for $Label are too brief ($totalDescriptiveChars chars). Add a clear description of the release's features in docs/CHANGELOG.md."
     }
 }
 
@@ -135,7 +135,7 @@ function Resolve-ReleaseNotes(
         }
     }
     if ($index -lt 0) {
-        throw "No release notes section found for '$TargetVersion' in CHANGELOG.md. Add a '## $TargetVersion' section with feature descriptions before releasing."
+        throw "No release notes section found for '$TargetVersion' in docs/CHANGELOG.md. Add a '## $TargetVersion' section with feature descriptions before releasing."
     }
 
     $section = $Sections[$index]
@@ -229,7 +229,7 @@ if (-not ($ValidateAll -or $ValidateProjectVersion -or -not [string]::IsNullOrWh
 }
 
 if (-not (Test-Path -LiteralPath $ChangelogPath -PathType Leaf)) {
-    throw "Changelog not found at '$ChangelogPath'. Create CHANGELOG.md with feature descriptions for every release."
+    throw "Changelog not found at '$ChangelogPath'. Create docs/CHANGELOG.md with feature descriptions for every release."
 }
 
 $changelogContent = Get-Content -LiteralPath $ChangelogPath -Raw
@@ -242,7 +242,7 @@ if ($ValidateAll) {
     foreach ($section in $sections) {
         Assert-ValidFeatureNotes $section.HeaderTag $section.Body
     }
-    Write-Host "PASS: all $($sections.Count) release entries in CHANGELOG.md have valid feature descriptions"
+    Write-Host "PASS: all $($sections.Count) release entries in docs/CHANGELOG.md have valid feature descriptions"
 }
 
 if ($ValidateProjectVersion) {
@@ -255,7 +255,7 @@ if ($ValidateProjectVersion) {
     }
     $projectVersion = $Matches[1]
     $null = Resolve-ReleaseNotes $sections "v$projectVersion" $Repository
-    Write-Host "PASS: CHANGELOG.md contains valid feature descriptions for project version $projectVersion"
+    Write-Host "PASS: docs/CHANGELOG.md contains valid feature descriptions for project version $projectVersion"
 }
 
 if (-not [string]::IsNullOrWhiteSpace($Tag)) {
