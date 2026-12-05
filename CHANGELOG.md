@@ -4,6 +4,25 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.2.0
+
+Visual Keybinds tab, whole-line dialogue animations, responsive Settings UI, and a core module refactor with a broad performance sweep across capture, hover, popups, and diagnostics.
+
+### Keybinds, Setup & UI
+- **Visual Keybinds tab (#29):** New **Keybinds** tab with an interactive controller diagram showing every mapping, conflict detection, remappable controller buttons, keyboard shortcuts, macro commands, and one-click keybind reset.
+- **Streamlined Setup flow (#29):** **Setup** now includes performance presets and offline dictionary management, controller and GSM options are grouped with their related tabs, and setup status and accent styling are clearer.
+- **Responsive Settings & controller hint placement:** Config controls and text layout adapt to narrow windows and larger fonts, and controller hints gain configurable positioning (**Auto** by default) plus a compact mode.
+
+### Whole-Line Animations
+- **Whole-line dialogue animations (#28):** Optional mode that records an animated clip from the start of a dialogue line until it ends, voice playback settles, or a configurable duration limit is reached, with bounded frame and raw clip memory, measured capture FPS used when encoding, and matching performance estimates and diagnostics.
+- **FFXIV dictionary update (#28):** Refreshed the bundled FFXIV custom dictionary assets.
+
+### Refactor & Performance
+- **Core module refactor (#29):** Split oversized implementations across capture, media, Anki, and UI into focused components and extracted shared host utilities and stats aggregation (~27k fewer lines).
+- **Non-blocking D3D11 frame readback (#29):** Animated capture now pipelines GPU frame readback and pools frame buffers, removing large-object-heap churn from the clip ring (237 MB → ~16 KB allocated in benchmarks).
+- **Faster hover, chat, and popups (#29):** TTL-cached hover layouts, decoding only visible native chat rows, UTF-8 sound path filtering, a cached offline snapshot, no per-frame RichText/font cache thrashing, and prewarmed offline dictionaries and Anki state at startup so the first popup opens faster (18-dictionary load: 594 ms on first lookup → 27 ms at startup).
+- **Lower per-frame overhead (#29):** Batched asynchronous diagnostic log writes and trimmed per-frame draw and polling work; the headless benchmark suite runs ~4.5× faster with ~90% fewer managed allocations.
+
 ## v2.1.3
 
 Security hardening sweep across WebView2, downloads, offline dictionaries, CLI/URL handling, and diagnostic logs, alongside live MSQ progress tracking and voiced dialogue blur toggle controls.
