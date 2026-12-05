@@ -1,324 +1,252 @@
-using System;
-using System.Collections.Generic;
+using System.Reflection;
 using Dalamud.Configuration;
+using Dalamud.Game.ClientState.GamePad;
 using Dalamud.Game.Text;
+using HachidoriFfxiv.Media;
+using HachidoriFfxiv.Ui;
 
 namespace HachidoriFfxiv;
 
-public enum ScanModifier
-{
-    None,
-    Shift,
-    Ctrl,
-    Alt,
-}
+public enum ScanModifier { None, Shift, Ctrl, Alt }
+public enum ReaderAnchor { Free, AboveTalk, BelowTalk }
+public enum FreezeHotkey { CtrlShiftF, AltF, CtrlSpace, Pause, F9, ShiftMiddleClick, None }
 
-public enum ReaderAnchor
-{
-    Free,
-    AboveTalk,
-    BelowTalk,
-}
+[Flags]
+internal enum ConfigSection { None = 0, Popup = 1 << 0, Theme = 1 << 1, Mining = 1 << 2, Controller = 1 << 3, Reader = 1 << 4, Capture = 1 << 5, Publish = 1 << 6, Connection = 1 << 7, Performance = 1 << 8 }
 
-public enum FreezeHotkey
-{
-    CtrlShiftF,
-    AltF,
-    CtrlSpace,
-    Pause,
-    F9,
-    ShiftMiddleClick,
-    None,
-}
+[AttributeUsage(AttributeTargets.Property)]
+internal sealed class ConfigSectionAttribute(ConfigSection sections) : Attribute { public ConfigSection Sections { get; } = sections; }
 
 [Serializable]
 public sealed class Configuration : IPluginConfiguration
 {
+    private static readonly (PropertyInfo Prop, ConfigSection Sections)[] SectionProperties = typeof(Configuration).GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Select(p => (Prop: p, Attr: p.GetCustomAttribute<ConfigSectionAttribute>())).Where(x => x.Attr is not null && x.Prop.CanWrite).Select(x => (x.Prop, x.Attr!.Sections)).ToArray();
+
     public int Version { get; set; } = 3;
 
-    // Connection to Hachidori (through the Hachidori Relay add-on running inside Anki).
-    public string RelayHost { get; set; } = "127.0.0.1";
-    public int RelayPort { get; set; } = 8771;
-    public int ApiPort { get; set; } = 19633;
+    // Connection & Offline
+    [ConfigSection(ConfigSection.Connection)] public string RelayHost { get; set; } = "127.0.0.1";
+    [ConfigSection(ConfigSection.Connection)] public int RelayPort { get; set; } = 8771;
+    [ConfigSection(ConfigSection.Connection)] public int ApiPort { get; set; } = 19633;
+    [ConfigSection(ConfigSection.Connection)] public string AnkiTemplateId { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Connection)] public string DocumentTitle { get; set; } = "FINAL FANTASY XIV";
+    public bool OfflineMode { get; set; }
 
-    // Offline mode: a local copy of Hachidori's dictionaries and settings, used
-    // only while Hachidori is not linked. Off until set up in the settings.
-    public bool OfflineMode { get; set; } = false;
+    // Scanning & popup appearance
+    [ConfigSection(ConfigSection.Popup)] public ScanModifier ScanModifier { get; set; } = ScanModifier.None;
+    [ConfigSection(ConfigSection.Popup)] public int ScanLength { get; set; } = 16;
+    [ConfigSection(ConfigSection.Popup)] public int MaxResults { get; set; } = 16;
+    [ConfigSection(ConfigSection.Popup)] public bool ScanOnlyJapanese { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public int MaxPopupDepth { get; set; } = 4;
+    [ConfigSection(ConfigSection.Popup)] public float HideDelaySeconds { get; set; } = 0.25f;
+    [ConfigSection(ConfigSection.Popup)] public bool AutoHideRootPopup { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool UsePersonalDictionary { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool NativeTextHover { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool NativeChatHover { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool NativeSpeechBubbleHover { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool NativeOtherTextHover { get; set; }
+    [ConfigSection(ConfigSection.Popup)] public bool NativeHoverDebug { get; set; }
+    [ConfigSection(ConfigSection.Popup)] public bool TokenizedHover { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public FreezeHotkey FreezeFrameHotkey { get; set; } = FreezeHotkey.CtrlShiftF;
+    [ConfigSection(ConfigSection.Popup)] public float PopupWidth { get; set; } = 480f;
+    [ConfigSection(ConfigSection.Popup)] public float PopupMaxHeight { get; set; } = 460f;
+    [ConfigSection(ConfigSection.Popup)] public float PopupFontSize { get; set; } = 18f;
+    [ConfigSection(ConfigSection.Popup)] public float PopupBackgroundAlpha { get; set; } = 0.97f;
+    [ConfigSection(ConfigSection.Popup)] public bool ShowFrequencies { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool ShowPitchAccent { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool ShowInflections { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool ShowDefinitionTags { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool ShowDictionaryNames { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool ShowAttribution { get; set; }
+    [ConfigSection(ConfigSection.Popup)] public bool ShowLookupCounts { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool HonourDefinitionBlur { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool AutoPlayAudio { get; set; }
+    [ConfigSection(ConfigSection.Popup)] public float AudioVolume { get; set; } = 0.8f;
 
-    // Scanning
-    public ScanModifier ScanModifier { get; set; } = ScanModifier.None;
-    public int ScanLength { get; set; } = 16;
-    public int MaxResults { get; set; } = 16;
-    public bool ScanOnlyJapanese { get; set; } = true;
-    public int MaxPopupDepth { get; set; } = 4;
-    public float HideDelaySeconds { get; set; } = 0.25f;
-    public bool AutoHideRootPopup { get; set; } = true;
-    public bool UsePersonalDictionary { get; set; } = true;
-    public bool NativeTextHover { get; set; } = true;
-    public bool NativeChatHover { get; set; } = true;
-    public bool NativeSpeechBubbleHover { get; set; } = true;
-    public bool NativeOtherTextHover { get; set; } = false;
-    public bool NativeHoverDebug { get; set; } = false;
-    public bool TokenizedHover { get; set; } = true;
-    public FreezeHotkey FreezeFrameHotkey { get; set; } = FreezeHotkey.CtrlShiftF;
+    // Theme & WebView2
+    [ConfigSection(ConfigSection.Theme)] public bool FollowHachidoriTheme { get; set; } = true;
+    [ConfigSection(ConfigSection.Theme | ConfigSection.Performance)] public bool UseWebViewPopup { get; set; } = true;
+    [ConfigSection(ConfigSection.Theme)] public bool AutoSyncWebViewBundle { get; set; } = true;
+    [ConfigSection(ConfigSection.Theme)] public string WebViewBundlePath { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Theme)] public bool FollowHachidoriOpacity { get; set; } = true;
+    [ConfigSection(ConfigSection.Theme)] public bool ApplyHachidoriCustomCss { get; set; } = true;
+    [ConfigSection(ConfigSection.Theme)] public string HachidoriThemeOverride { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Theme)] public string HachidoriVariantOverride { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Theme)] public string ExtraPopupCss { get; set; } = string.Empty;
 
-    // Popup appearance
-    public float PopupWidth { get; set; } = 480f;
-    public float PopupMaxHeight { get; set; } = 460f;
-    public float PopupFontSize { get; set; } = 18f;
-    public float PopupBackgroundAlpha { get; set; } = 0.97f;
-    public bool ShowFrequencies { get; set; } = true;
-    public bool ShowPitchAccent { get; set; } = true;
-    public bool ShowInflections { get; set; } = true;
-    public bool ShowDefinitionTags { get; set; } = true;
-    public bool ShowDictionaryNames { get; set; } = true;
-    public bool ShowAttribution { get; set; } = false;
-    public bool ShowLookupCounts { get; set; } = true;
-    public bool HonourDefinitionBlur { get; set; } = true;
-    // Hachidori popup themes: the popup follows the theme, colours and custom CSS chosen in Hachidori.
-    public bool FollowHachidoriTheme { get; set; } = true;
-    public bool UseWebViewPopup { get; set; } = true;
-    public bool AutoSyncWebViewBundle { get; set; } = true;
-    public string WebViewBundlePath { get; set; } = string.Empty;
-    public bool FollowHachidoriOpacity { get; set; } = true;
-    public bool ApplyHachidoriCustomCss { get; set; } = true;
-    public string HachidoriThemeOverride { get; set; } = string.Empty;
-    public string HachidoriVariantOverride { get; set; } = string.Empty;
-    public string ExtraPopupCss { get; set; } = string.Empty;
+    // Reader & voiced dialogue blur
+    [ConfigSection(ConfigSection.Reader)] public bool ReaderEnabled { get; set; }
+    [ConfigSection(ConfigSection.Reader)] public bool ReaderAutoShowWithDialogue { get; set; } = true;
+    [ConfigSection(ConfigSection.Reader)] public ReaderAnchor ReaderAnchor { get; set; } = ReaderAnchor.AboveTalk;
+    [ConfigSection(ConfigSection.Reader)] public float ReaderFontSize { get; set; } = 26f;
+    [ConfigSection(ConfigSection.Reader)] public float ReaderBackgroundAlpha { get; set; } = 0.75f;
+    [ConfigSection(ConfigSection.Reader)] public bool ReaderShowHistory { get; set; }
+    [ConfigSection(ConfigSection.Reader | ConfigSection.Performance)] public int HistorySize { get; set; } = 100;
+    [ConfigSection(ConfigSection.Reader)] public bool ReaderLocked { get; set; }
+    [ConfigSection(ConfigSection.Reader)] public bool ReaderHideUntilHovered { get; set; } = true;
+    [ConfigSection(ConfigSection.Reader)] public bool BlurVoicedDialogue { get; set; }
+    [ConfigSection(ConfigSection.Reader)] public bool ShowVoiceFinishedIndicator { get; set; } = true;
+    [ConfigSection(ConfigSection.Reader)] public bool VoicedBlurExceptNonSpoken { get; set; } = true;
+    [ConfigSection(ConfigSection.Reader)] public bool VoicedBlurRevealOnHover { get; set; } = true;
+    [ConfigSection(ConfigSection.Reader)] public bool VoicedBlurRevealAfterVoice { get; set; }
+    [ConfigSection(ConfigSection.Reader)] public bool VoicedBlurIncludeBattleTalk { get; set; } = true;
+    [ConfigSection(ConfigSection.Reader)] public float VoicedBlurStrength { get; set; } = 18f;
+    [ConfigSection(ConfigSection.Reader)] public float VoicedBlurOpacity { get; set; } = 0.40f;
+    [ConfigSection(ConfigSection.Reader)] public bool VoicedBlurShowHint { get; set; }
+    [ConfigSection(ConfigSection.Reader)] public string VoicedBlurExcludedSpeakers { get; set; } = string.Empty;
 
-    public bool AutoPlayAudio { get; set; } = false;
-    public float AudioVolume { get; set; } = 0.8f;
+    // Capture & Publish
+    [ConfigSection(ConfigSection.Capture)] public bool KatakanaPlayerName { get; set; } = true;
+    [ConfigSection(ConfigSection.Capture)] public string PlayerNameKatakana { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Capture)] public bool CaptureTalk { get; set; } = true;
+    [ConfigSection(ConfigSection.Capture)] public bool CaptureBattleTalk { get; set; } = true;
+    [ConfigSection(ConfigSection.Capture)] public bool CaptureChat { get; set; } = true;
+    [ConfigSection(ConfigSection.Capture)] public HashSet<XivChatType> ChatChannels { get; set; } = [XivChatType.NPCDialogue, XivChatType.NPCDialogueAnnouncements, XivChatType.Say, XivChatType.Shout, XivChatType.Yell, XivChatType.Party, XivChatType.FreeCompany, XivChatType.TellIncoming];
+    [ConfigSection(ConfigSection.Publish)] public bool PublishEnabled { get; set; }
+    [ConfigSection(ConfigSection.Publish)] public int PublishPort { get; set; } = 6677;
+    [ConfigSection(ConfigSection.Publish)] public bool PublishTalk { get; set; } = true;
+    [ConfigSection(ConfigSection.Publish)] public bool PublishBattleTalk { get; set; } = true;
+    [ConfigSection(ConfigSection.Publish)] public bool PublishPopups { get; set; } = true;
+    [ConfigSection(ConfigSection.Publish)] public bool PublishChat { get; set; }
+    [ConfigSection(ConfigSection.Publish)] public bool PublishSpeaker { get; set; }
 
-    // Reader overlay
-    public bool ReaderEnabled { get; set; } = false;
-    public bool ReaderAutoShowWithDialogue { get; set; } = true;
-    public ReaderAnchor ReaderAnchor { get; set; } = ReaderAnchor.AboveTalk;
-    public float ReaderFontSize { get; set; } = 26f;
-    public float ReaderBackgroundAlpha { get; set; } = 0.75f;
-    public bool ReaderShowHistory { get; set; } = false;
-    public int HistorySize { get; set; } = 100;
-    public bool ReaderLocked { get; set; } = false;
-    public bool ReaderHideUntilHovered { get; set; } = true;
+    // Controller reading mode
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerEnabled { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerHoldButton { get; set; } = GamepadButtons.Select;
+    [ConfigSection(ConfigSection.Controller)] public ControllerTriggerMode ControllerTriggerMode { get; set; } = ControllerTriggerMode.Hold;
+    [ConfigSection(ConfigSection.Controller)] public float ControllerHoldSeconds { get; set; } = 0.6f;
+    [ConfigSection(ConfigSection.Controller)] public int ControllerToggleKey { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerToggleKeyCtrl { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerToggleKeyShift { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerToggleKeyAlt { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerStartInWordMode { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerAutoScan { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerExitWhenDialogueCloses { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerShowHints { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public ControllerHintsPosition ControllerHintsPosition { get; set; } = ControllerHintsPosition.Auto;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerCompactHints { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerPlayStationLabels { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerUseTouchpad { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public float ControllerCursorSpeed { get; set; } = 900f;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerScanButton { get; set; } = GamepadButtons.South;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerMineButton { get; set; } = GamepadButtons.South;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerAudioButton { get; set; } = GamepadButtons.West;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerWordModeButton { get; set; } = GamepadButtons.North;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerBackExitButton { get; set; } = GamepadButtons.East;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerPrevEntryButton { get; set; } = GamepadButtons.L2;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerNextEntryButton { get; set; } = GamepadButtons.R2;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerDiveButton { get; set; } = GamepadButtons.R1;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerWindowButton { get; set; } = GamepadButtons.L1;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerHistoryButton { get; set; } = GamepadButtons.L3;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerReplayVoiceButton { get; set; } = GamepadButtons.R3;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerQuickReplayButton { get; set; } = GamepadButtons.None;
+    [ConfigSection(ConfigSection.Controller)] public ControllerTriggerMode ControllerQuickReplayTriggerMode { get; set; } = ControllerTriggerMode.Press;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerQuickReplayCutsceneOnly { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerBlurToggleButton { get; set; } = GamepadButtons.None;
+    [ConfigSection(ConfigSection.Controller)] public ControllerTriggerMode ControllerBlurToggleTriggerMode { get; set; } = ControllerTriggerMode.Press;
+    [ConfigSection(ConfigSection.Controller)] public VoicedBlurToggleAction ControllerBlurToggleAction { get; set; } = VoicedBlurToggleAction.ToggleSetting;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerBlurToggleCutsceneOnly { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public int ReplayVoiceKey { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ReplayVoiceKeyCtrl { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ReplayVoiceKeyShift { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ReplayVoiceKeyAlt { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public int ToggleBlurKey { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ToggleBlurKeyCtrl { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ToggleBlurKeyShift { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ToggleBlurKeyAlt { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerAutoOpenBacklog { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerPinOnAdvance { get; set; } = true;
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerBacklogIncludeChat { get; set; }
+    [ConfigSection(ConfigSection.Controller)] public bool ControllerHideScreenTint { get; set; }
 
-    // Voiced dialogue blur (optional listening practice: conceals dialogue text while voiced)
-    public bool BlurVoicedDialogue { get; set; } = false;
-    public bool ShowVoiceFinishedIndicator { get; set; } = true;
-    public bool VoicedBlurExceptNonSpoken { get; set; } = true;
-    public bool VoicedBlurRevealOnHover { get; set; } = true;
-    public bool VoicedBlurRevealAfterVoice { get; set; } = false;
-    public bool VoicedBlurIncludeBattleTalk { get; set; } = true;
-    public float VoicedBlurStrength { get; set; } = 18f;
-    public float VoicedBlurOpacity { get; set; } = 0.40f;
-    public bool VoicedBlurShowHint { get; set; } = false;
-    public string VoicedBlurExcludedSpeakers { get; set; } = string.Empty;
-
-    // Text capture
-    public bool KatakanaPlayerName { get; set; } = true;
-    public string PlayerNameKatakana { get; set; } = string.Empty;
-    public bool CaptureTalk { get; set; } = true;
-    public bool CaptureBattleTalk { get; set; } = true;
-    public bool CaptureChat { get; set; } = true;
-    public HashSet<XivChatType> ChatChannels { get; set; } = new()
-    {
-        XivChatType.NPCDialogue,
-        XivChatType.NPCDialogueAnnouncements,
-        XivChatType.Say,
-        XivChatType.Shout,
-        XivChatType.Yell,
-        XivChatType.Party,
-        XivChatType.FreeCompany,
-        XivChatType.TellIncoming,
-    };
-
-    // Text feed for GameSentenceMiner (off unless the user enables it)
-    public bool PublishEnabled { get; set; } = false;
-    public int PublishPort { get; set; } = 6677;
-    public bool PublishTalk { get; set; } = true;
-    public bool PublishBattleTalk { get; set; } = true;
-    public bool PublishPopups { get; set; } = true;
-    public bool PublishChat { get; set; } = false;
-    public bool PublishSpeaker { get; set; } = false;
-
-    // Controller reading mode (/hachidori pad, controller trigger, or keybind).
-    public bool ControllerEnabled { get; set; } = true;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerHoldButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.Select;
-    public Ui.ControllerTriggerMode ControllerTriggerMode { get; set; } = Ui.ControllerTriggerMode.Hold;
-    public float ControllerHoldSeconds { get; set; } = 0.6f;
-    public int ControllerToggleKey { get; set; } = 0;
-    public bool ControllerToggleKeyCtrl { get; set; } = false;
-    public bool ControllerToggleKeyShift { get; set; } = false;
-    public bool ControllerToggleKeyAlt { get; set; } = false;
-    public bool ControllerStartInWordMode { get; set; } = true;
-    public bool ControllerAutoScan { get; set; } = true;
-    public bool ControllerExitWhenDialogueCloses { get; set; } = true;
-    public bool ControllerShowHints { get; set; } = true;
-    public Ui.ControllerHintsPosition ControllerHintsPosition { get; set; } = Ui.ControllerHintsPosition.Auto;
-    public bool ControllerCompactHints { get; set; } = false;
-    public bool ControllerPlayStationLabels { get; set; } = false;
-    public bool ControllerUseTouchpad { get; set; } = false;
-    public float ControllerCursorSpeed { get; set; } = 900f;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerScanButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.South;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerMineButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.South;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerAudioButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.West;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerWordModeButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.North;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerBackExitButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.East;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerPrevEntryButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.L2;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerNextEntryButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.R2;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerDiveButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.R1;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerWindowButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.L1;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerHistoryButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.L3;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerReplayVoiceButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.R3;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerQuickReplayButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.None;
-    public Ui.ControllerTriggerMode ControllerQuickReplayTriggerMode { get; set; } = Ui.ControllerTriggerMode.Press;
-    public bool ControllerQuickReplayCutsceneOnly { get; set; } = true;
-    public Dalamud.Game.ClientState.GamePad.GamepadButtons ControllerBlurToggleButton { get; set; } = Dalamud.Game.ClientState.GamePad.GamepadButtons.None;
-    public Ui.ControllerTriggerMode ControllerBlurToggleTriggerMode { get; set; } = Ui.ControllerTriggerMode.Press;
-    public Ui.VoicedBlurToggleAction ControllerBlurToggleAction { get; set; } = Ui.VoicedBlurToggleAction.ToggleSetting;
-    public bool ControllerBlurToggleCutsceneOnly { get; set; } = false;
-    public int ReplayVoiceKey { get; set; } = 0;
-    public bool ReplayVoiceKeyCtrl { get; set; } = false;
-    public bool ReplayVoiceKeyShift { get; set; } = false;
-    public bool ReplayVoiceKeyAlt { get; set; } = false;
-    public int ToggleBlurKey { get; set; } = 0;
-    public bool ToggleBlurKeyCtrl { get; set; } = false;
-    public bool ToggleBlurKeyShift { get; set; } = false;
-    public bool ToggleBlurKeyAlt { get; set; } = false;
-    public bool ControllerAutoOpenBacklog { get; set; } = true;
-    public bool ControllerPinOnAdvance { get; set; } = true;
-    public bool ControllerBacklogIncludeChat { get; set; } = false;
-    public bool ControllerHideScreenTint { get; set; } = false;
-
-    // Settings window: everyday options only, unless the user asks for all of them.
-    public bool AdvancedSettings { get; set; } = false;
-    public bool QuickGuideDismissed { get; set; } = false;
-    public bool FirstRunCompleted { get; set; } = false;
+    // Settings UI & Performance
+    public bool AdvancedSettings { get; set; }
+    public bool QuickGuideDismissed { get; set; }
+    public bool FirstRunCompleted { get; set; }
     public SetupStyle SetupStyle { get; set; } = SetupStyle.Unset;
     public DictionarySource DictionarySource { get; set; } = DictionarySource.Auto;
-
-    // Performance & caching controls (Performance tab)
-    public PerformancePreset PerformancePreset { get; set; } = PerformancePreset.Balanced;
-    public int LookupCacheSize { get; set; } = 512;
-    public int SegmentCacheSize { get; set; } = 128;
-    public int AudioCacheSize { get; set; } = 64;
-    public bool CacheLineScreenshots { get; set; } = true;
-    public int MaxCachedScreenshots { get; set; } = 24;
-    public bool CacheReplayAudio { get; set; } = true;
-    public int MaxCachedReplayAudio { get; set; } = 24;
-    public bool EagerEncodeClips { get; set; } = false;
-    public int MaxCachedClips { get; set; } = 4;
-    public int MaxConcurrentEncodes { get; set; } = 1;
-
-    // Built-in standalone Anki template (works without Chrome / Hachidori Relay).
+    [ConfigSection(ConfigSection.Performance)] public PerformancePreset PerformancePreset { get; set; } = PerformancePreset.Balanced;
+    [ConfigSection(ConfigSection.Performance)] public int LookupCacheSize { get; set; } = 512;
+    [ConfigSection(ConfigSection.Performance)] public int SegmentCacheSize { get; set; } = 128;
+    [ConfigSection(ConfigSection.Performance)] public int AudioCacheSize { get; set; } = 64;
+    [ConfigSection(ConfigSection.Performance)] public bool CacheLineScreenshots { get; set; } = true;
+    [ConfigSection(ConfigSection.Performance)] public int MaxCachedScreenshots { get; set; } = 24;
+    [ConfigSection(ConfigSection.Performance)] public bool CacheReplayAudio { get; set; } = true;
+    [ConfigSection(ConfigSection.Performance)] public int MaxCachedReplayAudio { get; set; } = 24;
+    [ConfigSection(ConfigSection.Performance)] public bool EagerEncodeClips { get; set; }
+    [ConfigSection(ConfigSection.Performance)] public int MaxCachedClips { get; set; } = 4;
+    [ConfigSection(ConfigSection.Performance)] public int MaxConcurrentEncodes { get; set; } = 1;
     public StandaloneAnkiConfig StandaloneAnki { get; set; } = new();
-
-    // Imported Yomitan dictionary priority order (from Settings → Backup → Export Settings).
     public List<YomitanDictionaryHint> YomitanDictionaries { get; set; } = new();
 
-    // Card media from the game (replaces GSM): screenshot, voice line or TTS, GIF.
-    public bool NotifyOnAnkiMine { get; set; } = true;
-    public bool CaptureScreenshot { get; set; } = true;
-    public int ScreenshotMaxWidth { get; set; } = 1600;
-    public float ScreenshotQuality { get; set; } = 0.85f;
-    public bool RecordVoiceLines { get; set; } = true;
-    public Media.VoiceBgmMixMode VoiceBgmMixMode { get; set; } = Media.VoiceBgmMixMode.MatchInGame;
-    public float VoiceOstVolume { get; set; } = 0.28f;
-    public bool VoiceOstRespectMute { get; set; } = true;
-    public string SentenceAudioField { get; set; } = string.Empty;
-    public float VoiceDetectionRatio { get; set; } = 2f;
-    public int MaxLineSeconds { get; set; } = 20;
-    public int VoiceBufferSeconds { get; set; } = 120;
-    public string VoiceLoadSoundFileSigOverride { get; set; } = string.Empty;
-    public string VoicePlaySpecificSoundSigOverride { get; set; } = string.Empty;
-    public Media.TtsMode TtsMode { get; set; } = Media.TtsMode.Off;
-    public string TtsUrl { get; set; } = "http://127.0.0.1:50021";
-    public string TtsSpeaker { get; set; } = "1";
-    public bool TtsPost { get; set; } = false;
-    public bool TtsInjectOst { get; set; } = true;
-    public bool TtsOstMatchInGameMix { get; set; } = false;
-    public float TtsOstVolume { get; set; } = 0.28f;
-    public bool TtsOstRespectMute { get; set; } = true;
-    public bool CaptureGif { get; set; } = true;
-    public string GifField { get; set; } = string.Empty;
-    public bool GifReplacesScreenshot { get; set; } = true;
-    public Media.AnimationFormat AnimationFormat { get; set; } = Media.AnimationFormat.Avif;
-    public string FfmpegPath { get; set; } = string.Empty;
-    public int AvifCrf { get; set; } = 32;
-    public int WebpQuality { get; set; } = 75;
-    public int GifWidth { get; set; } = 720;
-    public int GifFps { get; set; } = 12;
-    public int GifSeconds { get; set; } = 3;
-    public bool GifWholeLine { get; set; } = false;
-    public int GifMaxSeconds { get; set; } = 15;
+    // Card media, AnkiConnect & Translation
+    [ConfigSection(ConfigSection.Mining)] public bool NotifyOnAnkiMine { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public bool CaptureScreenshot { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public int ScreenshotMaxWidth { get; set; } = 1600;
+    [ConfigSection(ConfigSection.Mining)] public float ScreenshotQuality { get; set; } = 0.85f;
+    [ConfigSection(ConfigSection.Mining)] public bool RecordVoiceLines { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public VoiceBgmMixMode VoiceBgmMixMode { get; set; } = VoiceBgmMixMode.MatchInGame;
+    [ConfigSection(ConfigSection.Mining)] public float VoiceOstVolume { get; set; } = 0.28f;
+    [ConfigSection(ConfigSection.Mining)] public bool VoiceOstRespectMute { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public string SentenceAudioField { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public float VoiceDetectionRatio { get; set; } = 2f;
+    [ConfigSection(ConfigSection.Mining)] public int MaxLineSeconds { get; set; } = 20;
+    [ConfigSection(ConfigSection.Mining | ConfigSection.Performance)] public int VoiceBufferSeconds { get; set; } = 120;
+    [ConfigSection(ConfigSection.Mining)] public string VoiceLoadSoundFileSigOverride { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public string VoicePlaySpecificSoundSigOverride { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public TtsMode TtsMode { get; set; } = TtsMode.Off;
+    [ConfigSection(ConfigSection.Mining)] public string TtsUrl { get; set; } = "http://127.0.0.1:50021";
+    [ConfigSection(ConfigSection.Mining)] public string TtsSpeaker { get; set; } = "1";
+    [ConfigSection(ConfigSection.Mining)] public bool TtsPost { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool TtsInjectOst { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public bool TtsOstMatchInGameMix { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public float TtsOstVolume { get; set; } = 0.28f;
+    [ConfigSection(ConfigSection.Mining)] public bool TtsOstRespectMute { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public bool CaptureGif { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public string GifField { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public bool GifReplacesScreenshot { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public AnimationFormat AnimationFormat { get; set; } = AnimationFormat.Avif;
+    [ConfigSection(ConfigSection.Mining)] public string FfmpegPath { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public int AvifCrf { get; set; } = 32;
+    [ConfigSection(ConfigSection.Mining)] public int WebpQuality { get; set; } = 75;
+    [ConfigSection(ConfigSection.Mining | ConfigSection.Performance)] public int GifWidth { get; set; } = 720;
+    [ConfigSection(ConfigSection.Mining | ConfigSection.Performance)] public int GifFps { get; set; } = 12;
+    [ConfigSection(ConfigSection.Mining | ConfigSection.Performance)] public int GifSeconds { get; set; } = 3;
+    [ConfigSection(ConfigSection.Mining | ConfigSection.Performance)] public bool GifWholeLine { get; set; }
+    [ConfigSection(ConfigSection.Mining | ConfigSection.Performance)] public int GifMaxSeconds { get; set; } = 15;
+    public int AnimationDefaults { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public string AnkiConnectUrl { get; set; } = "http://127.0.0.1:8765";
+    [ConfigSection(ConfigSection.Mining)] public string AnkiConnectApiKey { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public bool TranslationEnabled { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public TranslationProvider TranslationProvider { get; set; } = TranslationProvider.Gemini;
+    [ConfigSection(ConfigSection.Mining)] public string TranslationField { get; set; } = "SentenceTranslation";
+    [ConfigSection(ConfigSection.Mining)] public string TranslationLanguage { get; set; } = "English";
+    [ConfigSection(ConfigSection.Mining)] public string DeepLTargetLanguage { get; set; } = "EN-US";
+    [ConfigSection(ConfigSection.Mining)] public bool UseCannedTranslationPrompt { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public bool UseCannedContextPrompt { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public string CustomTranslationPrompt { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public string CustomFullPrompt { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public int DialogueContextLength { get; set; } = 5;
+    [ConfigSection(ConfigSection.Mining)] public double TranslationTemperature { get; set; } = 0.3;
+    [ConfigSection(ConfigSection.Mining)] public double TranslationTopP { get; set; } = 0.9;
+    [ConfigSection(ConfigSection.Mining)] public int TranslationMaxTokens { get; set; } = 4096;
+    public Dictionary<TranslationProvider, AiProviderSettings> AiProviders { get; set; } = new();
+    [ConfigSection(ConfigSection.Mining)] public string CodexPath { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public string ClaudeCodePath { get; set; } = string.Empty;
 
-    /// <summary>1 once the low early animation defaults (400 px, 8 fps) were raised.</summary>
-    public int AnimationDefaults { get; set; } = 0;
-
-    /// <summary>Raises settings saved by earlier builds to the current defaults; true if anything changed.</summary>
-    public bool Migrate()
-    {
-        var changed = false;
-        if (AnimationDefaults < 1)
-        {
-            if (GifWidth <= 400) GifWidth = 720;
-            if (GifFps <= 8) GifFps = 12;
-            AnimationDefaults = 1;
-            changed = true;
-        }
-        if (Version < 2)
-        {
-            // The reader overlay is opt-in: turn it off once for settings saved by earlier builds.
-            ReaderEnabled = false;
-            Version = 2;
-            changed = true;
-        }
-        if (Version < 3)
-        {
-            // Existing users upgrading from v2 already configured the plugin; don't pop open first-run Setup.
-            FirstRunCompleted = true;
-            Version = 3;
-            changed = true;
-        }
-        StandaloneAnki ??= new StandaloneAnkiConfig();
-        YomitanDictionaries ??= new List<YomitanDictionaryHint>();
-        return changed;
-    }
-    public string AnkiConnectUrl { get; set; } = "http://127.0.0.1:8765";
-    public string AnkiConnectApiKey { get; set; } = string.Empty;
-
-    // Sentence translation, with GameSentenceMiner's parameters (Settings → Mining).
-    public bool TranslationEnabled { get; set; } = false;
-    public Media.TranslationProvider TranslationProvider { get; set; } = Media.TranslationProvider.Gemini;
-    public string TranslationField { get; set; } = "SentenceTranslation";
-    public string TranslationLanguage { get; set; } = "English";
-    public string DeepLTargetLanguage { get; set; } = "EN-US";
-    public bool UseCannedTranslationPrompt { get; set; } = true;
-    public bool UseCannedContextPrompt { get; set; } = false;
-    public string CustomTranslationPrompt { get; set; } = string.Empty;
-    public string CustomFullPrompt { get; set; } = string.Empty;
-    public int DialogueContextLength { get; set; } = 5;
-    public double TranslationTemperature { get; set; } = 0.3;
-    public double TranslationTopP { get; set; } = 0.9;
-    public int TranslationMaxTokens { get; set; } = 4096;
-    public Dictionary<Media.TranslationProvider, Media.AiProviderSettings> AiProviders { get; set; } = new();
-    public string CodexPath { get; set; } = string.Empty;
-    public string ClaudeCodePath { get; set; } = string.Empty;
-
-    // Anki (mining is done by the Hachidori host with its own Anki Template)
-    public string AnkiTemplateId { get; set; } = string.Empty;
-    public string DocumentTitle { get; set; } = "FINAL FANTASY XIV";
-
-    // Immersion Stats: customizable goals, expansion tracking, and ecosystem compatibility
-    public int DailyCharGoal { get; set; } = 0;
-    public int DailyMinutesGoal { get; set; } = 0;
-    public int DailyCardsGoal { get; set; } = 0;
-    public long CustomCharGoal { get; set; } = 0;
+    // Immersion Stats
+    public int DailyCharGoal { get; set; }
+    public int DailyMinutesGoal { get; set; }
+    public int DailyCardsGoal { get; set; }
+    public long CustomCharGoal { get; set; }
     public string CustomGoalLabel { get; set; } = string.Empty;
     public string GoalExpansionId { get; set; } = "all";
-    public long ExpansionStartingChars { get; set; } = 0;
+    public long ExpansionStartingChars { get; set; }
     public string GoalMsqQuestName { get; set; } = string.Empty;
     public bool AutoTrackLiveMsq { get; set; } = true;
     public long LastLiveMsqChars { get; set; } = -1;
-    public uint LastLiveMsqRowId { get; set; } = 0;
+    public uint LastLiveMsqRowId { get; set; }
     public int StatsDayStartHour { get; set; } = 4;
     public bool StatsUseRubiAdaptiveTime { get; set; } = true;
     public bool StatsWriteHistoryCsv { get; set; } = true;
@@ -326,261 +254,106 @@ public sealed class Configuration : IPluginConfiguration
     public string GsmApiUrl { get; set; } = "http://127.0.0.1:7275";
     public string KechimochiActivityType { get; set; } = "Playing";
 
-    public void ResetPopupDefaults()
+    public bool Migrate()
     {
-        var d = new Configuration();
-        ScanModifier = d.ScanModifier;
-        ScanLength = d.ScanLength;
-        MaxResults = d.MaxResults;
-        ScanOnlyJapanese = d.ScanOnlyJapanese;
-        MaxPopupDepth = d.MaxPopupDepth;
-        HideDelaySeconds = d.HideDelaySeconds;
-        AutoHideRootPopup = d.AutoHideRootPopup;
-        UsePersonalDictionary = d.UsePersonalDictionary;
-        NativeTextHover = d.NativeTextHover;
-        NativeChatHover = d.NativeChatHover;
-        NativeSpeechBubbleHover = d.NativeSpeechBubbleHover;
-        NativeOtherTextHover = d.NativeOtherTextHover;
-        NativeHoverDebug = d.NativeHoverDebug;
-        TokenizedHover = d.TokenizedHover;
-        FreezeFrameHotkey = d.FreezeFrameHotkey;
-        PopupWidth = d.PopupWidth;
-        PopupMaxHeight = d.PopupMaxHeight;
-        PopupFontSize = d.PopupFontSize;
-        PopupBackgroundAlpha = d.PopupBackgroundAlpha;
-        ShowFrequencies = d.ShowFrequencies;
-        ShowPitchAccent = d.ShowPitchAccent;
-        ShowInflections = d.ShowInflections;
-        ShowDefinitionTags = d.ShowDefinitionTags;
-        ShowDictionaryNames = d.ShowDictionaryNames;
-        ShowAttribution = d.ShowAttribution;
-        ShowLookupCounts = d.ShowLookupCounts;
-        HonourDefinitionBlur = d.HonourDefinitionBlur;
-        AutoPlayAudio = d.AutoPlayAudio;
-        AudioVolume = d.AudioVolume;
+        var changed = false;
+        if (AnimationDefaults < 1) { if (GifWidth <= 400) GifWidth = 720; if (GifFps <= 8) GifFps = 12; AnimationDefaults = 1; changed = true; }
+        if (Version < 2) { ReaderEnabled = false; Version = 2; changed = true; }
+        if (Version < 3) { FirstRunCompleted = true; Version = 3; changed = true; }
+        StandaloneAnki ??= new StandaloneAnkiConfig();
+        YomitanDictionaries ??= new List<YomitanDictionaryHint>();
+        return changed;
     }
 
-    public void ResetThemeDefaults()
+    internal void ResetSection(ConfigSection section)
     {
-        var d = new Configuration();
-        FollowHachidoriTheme = d.FollowHachidoriTheme;
-        UseWebViewPopup = d.UseWebViewPopup;
-        AutoSyncWebViewBundle = d.AutoSyncWebViewBundle;
-        WebViewBundlePath = d.WebViewBundlePath;
-        FollowHachidoriOpacity = d.FollowHachidoriOpacity;
-        ApplyHachidoriCustomCss = d.ApplyHachidoriCustomCss;
-        HachidoriThemeOverride = d.HachidoriThemeOverride;
-        HachidoriVariantOverride = d.HachidoriVariantOverride;
-        ExtraPopupCss = d.ExtraPopupCss;
+        var defaults = new Configuration();
+        foreach (var (prop, sections) in SectionProperties) if ((sections & section) != 0) prop.SetValue(this, prop.GetValue(defaults));
     }
 
-    public void ResetMiningDefaults()
+    public void ResetPopupDefaults() => ResetSection(ConfigSection.Popup);
+    public void ResetThemeDefaults() => ResetSection(ConfigSection.Theme);
+    public void ResetMiningDefaults() => ResetSection(ConfigSection.Mining);
+    public void ResetControllerDefaults() => ResetSection(ConfigSection.Controller);
+    public void ResetKeybindsDefaults()
     {
         var d = new Configuration();
-        NotifyOnAnkiMine = d.NotifyOnAnkiMine;
-        CaptureScreenshot = d.CaptureScreenshot;
-        ScreenshotMaxWidth = d.ScreenshotMaxWidth;
-        ScreenshotQuality = d.ScreenshotQuality;
-        RecordVoiceLines = d.RecordVoiceLines;
-        VoiceBgmMixMode = d.VoiceBgmMixMode;
-        VoiceOstVolume = d.VoiceOstVolume;
-        VoiceOstRespectMute = d.VoiceOstRespectMute;
-        SentenceAudioField = d.SentenceAudioField;
-        VoiceDetectionRatio = d.VoiceDetectionRatio;
-        MaxLineSeconds = d.MaxLineSeconds;
-        VoiceBufferSeconds = d.VoiceBufferSeconds;
-        VoiceLoadSoundFileSigOverride = d.VoiceLoadSoundFileSigOverride;
-        VoicePlaySpecificSoundSigOverride = d.VoicePlaySpecificSoundSigOverride;
-        TtsMode = d.TtsMode;
-        TtsUrl = d.TtsUrl;
-        TtsSpeaker = d.TtsSpeaker;
-        TtsPost = d.TtsPost;
-        TtsInjectOst = d.TtsInjectOst;
-        TtsOstMatchInGameMix = d.TtsOstMatchInGameMix;
-        TtsOstVolume = d.TtsOstVolume;
-        TtsOstRespectMute = d.TtsOstRespectMute;
-        CaptureGif = d.CaptureGif;
-        GifField = d.GifField;
-        GifReplacesScreenshot = d.GifReplacesScreenshot;
-        AnimationFormat = d.AnimationFormat;
-        FfmpegPath = d.FfmpegPath;
-        AvifCrf = d.AvifCrf;
-        WebpQuality = d.WebpQuality;
-        GifWidth = d.GifWidth;
-        GifFps = d.GifFps;
-        GifSeconds = d.GifSeconds;
-        GifWholeLine = d.GifWholeLine;
-        GifMaxSeconds = d.GifMaxSeconds;
-        AnkiConnectUrl = d.AnkiConnectUrl;
-        AnkiConnectApiKey = d.AnkiConnectApiKey;
-        TranslationEnabled = d.TranslationEnabled;
-        TranslationProvider = d.TranslationProvider;
-        TranslationField = d.TranslationField;
-        TranslationLanguage = d.TranslationLanguage;
-        DeepLTargetLanguage = d.DeepLTargetLanguage;
-        UseCannedTranslationPrompt = d.UseCannedTranslationPrompt;
-        UseCannedContextPrompt = d.UseCannedContextPrompt;
-        CustomTranslationPrompt = d.CustomTranslationPrompt;
-        CustomFullPrompt = d.CustomFullPrompt;
-        DialogueContextLength = d.DialogueContextLength;
-        TranslationTemperature = d.TranslationTemperature;
-        TranslationTopP = d.TranslationTopP;
-        TranslationMaxTokens = d.TranslationMaxTokens;
-        CodexPath = d.CodexPath;
-        ClaudeCodePath = d.ClaudeCodePath;
+        (ScanModifier, FreezeFrameHotkey) = (d.ScanModifier, d.FreezeFrameHotkey);
+        (ControllerHoldButton, ControllerTriggerMode, ControllerHoldSeconds) = (d.ControllerHoldButton, d.ControllerTriggerMode, d.ControllerHoldSeconds);
+        (ControllerToggleKey, ControllerToggleKeyCtrl, ControllerToggleKeyShift, ControllerToggleKeyAlt) = (d.ControllerToggleKey, d.ControllerToggleKeyCtrl, d.ControllerToggleKeyShift, d.ControllerToggleKeyAlt);
+        (ControllerScanButton, ControllerMineButton, ControllerAudioButton, ControllerWordModeButton, ControllerBackExitButton) =
+            (d.ControllerScanButton, d.ControllerMineButton, d.ControllerAudioButton, d.ControllerWordModeButton, d.ControllerBackExitButton);
+        (ControllerPrevEntryButton, ControllerNextEntryButton, ControllerDiveButton, ControllerWindowButton, ControllerHistoryButton, ControllerReplayVoiceButton) =
+            (d.ControllerPrevEntryButton, d.ControllerNextEntryButton, d.ControllerDiveButton, d.ControllerWindowButton, d.ControllerHistoryButton, d.ControllerReplayVoiceButton);
+        (ControllerQuickReplayButton, ControllerQuickReplayTriggerMode, ControllerQuickReplayCutsceneOnly) =
+            (d.ControllerQuickReplayButton, d.ControllerQuickReplayTriggerMode, d.ControllerQuickReplayCutsceneOnly);
+        (ControllerBlurToggleButton, ControllerBlurToggleTriggerMode, ControllerBlurToggleAction, ControllerBlurToggleCutsceneOnly) =
+            (d.ControllerBlurToggleButton, d.ControllerBlurToggleTriggerMode, d.ControllerBlurToggleAction, d.ControllerBlurToggleCutsceneOnly);
+        (ReplayVoiceKey, ReplayVoiceKeyCtrl, ReplayVoiceKeyShift, ReplayVoiceKeyAlt) = (d.ReplayVoiceKey, d.ReplayVoiceKeyCtrl, d.ReplayVoiceKeyShift, d.ReplayVoiceKeyAlt);
+        (ToggleBlurKey, ToggleBlurKeyCtrl, ToggleBlurKeyShift, ToggleBlurKeyAlt) = (d.ToggleBlurKey, d.ToggleBlurKeyCtrl, d.ToggleBlurKeyShift, d.ToggleBlurKeyAlt);
     }
+    public void ResetReaderDefaults() => ResetSection(ConfigSection.Reader);
+    public void ResetCaptureDefaults() => ResetSection(ConfigSection.Capture);
+    public void ResetPublishDefaults() => ResetSection(ConfigSection.Publish);
+    public void ResetConnectionDefaults() => ResetSection(ConfigSection.Connection);
+    public void ResetPerformanceDefaults() => ResetSection(ConfigSection.Performance);
 
-    public void ResetControllerDefaults()
-    {
-        var d = new Configuration();
-        ControllerEnabled = d.ControllerEnabled;
-        ControllerHoldButton = d.ControllerHoldButton;
-        ControllerTriggerMode = d.ControllerTriggerMode;
-        ControllerHoldSeconds = d.ControllerHoldSeconds;
-        ControllerToggleKey = d.ControllerToggleKey;
-        ControllerToggleKeyCtrl = d.ControllerToggleKeyCtrl;
-        ControllerToggleKeyShift = d.ControllerToggleKeyShift;
-        ControllerToggleKeyAlt = d.ControllerToggleKeyAlt;
-        ControllerStartInWordMode = d.ControllerStartInWordMode;
-        ControllerAutoScan = d.ControllerAutoScan;
-        ControllerExitWhenDialogueCloses = d.ControllerExitWhenDialogueCloses;
-        ControllerShowHints = d.ControllerShowHints;
-        ControllerHintsPosition = d.ControllerHintsPosition;
-        ControllerCompactHints = d.ControllerCompactHints;
-        ControllerPlayStationLabels = d.ControllerPlayStationLabels;
-        ControllerUseTouchpad = d.ControllerUseTouchpad;
-        ControllerCursorSpeed = d.ControllerCursorSpeed;
-        ControllerScanButton = d.ControllerScanButton;
-        ControllerMineButton = d.ControllerMineButton;
-        ControllerAudioButton = d.ControllerAudioButton;
-        ControllerWordModeButton = d.ControllerWordModeButton;
-        ControllerBackExitButton = d.ControllerBackExitButton;
-        ControllerPrevEntryButton = d.ControllerPrevEntryButton;
-        ControllerNextEntryButton = d.ControllerNextEntryButton;
-        ControllerDiveButton = d.ControllerDiveButton;
-        ControllerWindowButton = d.ControllerWindowButton;
-        ControllerHistoryButton = d.ControllerHistoryButton;
-        ControllerReplayVoiceButton = d.ControllerReplayVoiceButton;
-        ControllerQuickReplayButton = d.ControllerQuickReplayButton;
-        ControllerQuickReplayTriggerMode = d.ControllerQuickReplayTriggerMode;
-        ControllerQuickReplayCutsceneOnly = d.ControllerQuickReplayCutsceneOnly;
-        ControllerBlurToggleButton = d.ControllerBlurToggleButton;
-        ControllerBlurToggleTriggerMode = d.ControllerBlurToggleTriggerMode;
-        ControllerBlurToggleAction = d.ControllerBlurToggleAction;
-        ControllerBlurToggleCutsceneOnly = d.ControllerBlurToggleCutsceneOnly;
-        ReplayVoiceKey = d.ReplayVoiceKey;
-        ReplayVoiceKeyCtrl = d.ReplayVoiceKeyCtrl;
-        ReplayVoiceKeyShift = d.ReplayVoiceKeyShift;
-        ReplayVoiceKeyAlt = d.ReplayVoiceKeyAlt;
-        ToggleBlurKey = d.ToggleBlurKey;
-        ToggleBlurKeyCtrl = d.ToggleBlurKeyCtrl;
-        ToggleBlurKeyShift = d.ToggleBlurKeyShift;
-        ToggleBlurKeyAlt = d.ToggleBlurKeyAlt;
-        ControllerAutoOpenBacklog = d.ControllerAutoOpenBacklog;
-        ControllerPinOnAdvance = d.ControllerPinOnAdvance;
-        ControllerBacklogIncludeChat = d.ControllerBacklogIncludeChat;
-        ControllerHideScreenTint = d.ControllerHideScreenTint;
-    }
-
-    public void ResetReaderDefaults()
-    {
-        var d = new Configuration();
-        ReaderEnabled = d.ReaderEnabled;
-        ReaderAutoShowWithDialogue = d.ReaderAutoShowWithDialogue;
-        ReaderAnchor = d.ReaderAnchor;
-        ReaderFontSize = d.ReaderFontSize;
-        ReaderBackgroundAlpha = d.ReaderBackgroundAlpha;
-        ReaderShowHistory = d.ReaderShowHistory;
-        HistorySize = d.HistorySize;
-        ReaderLocked = d.ReaderLocked;
-        ReaderHideUntilHovered = d.ReaderHideUntilHovered;
-        BlurVoicedDialogue = d.BlurVoicedDialogue;
-        ShowVoiceFinishedIndicator = d.ShowVoiceFinishedIndicator;
-        VoicedBlurExceptNonSpoken = d.VoicedBlurExceptNonSpoken;
-        VoicedBlurRevealOnHover = d.VoicedBlurRevealOnHover;
-        VoicedBlurRevealAfterVoice = d.VoicedBlurRevealAfterVoice;
-        VoicedBlurIncludeBattleTalk = d.VoicedBlurIncludeBattleTalk;
-        VoicedBlurStrength = d.VoicedBlurStrength;
-        VoicedBlurOpacity = d.VoicedBlurOpacity;
-        VoicedBlurShowHint = d.VoicedBlurShowHint;
-        VoicedBlurExcludedSpeakers = d.VoicedBlurExcludedSpeakers;
-    }
-
-    public void ResetCaptureDefaults()
-    {
-        var d = new Configuration();
-        KatakanaPlayerName = d.KatakanaPlayerName;
-        PlayerNameKatakana = d.PlayerNameKatakana;
-        CaptureTalk = d.CaptureTalk;
-        CaptureBattleTalk = d.CaptureBattleTalk;
-        CaptureChat = d.CaptureChat;
-        ChatChannels = new HashSet<XivChatType>(d.ChatChannels);
-    }
-
-    public void ResetPublishDefaults()
-    {
-        var d = new Configuration();
-        PublishEnabled = d.PublishEnabled;
-        PublishPort = d.PublishPort;
-        PublishTalk = d.PublishTalk;
-        PublishBattleTalk = d.PublishBattleTalk;
-        PublishPopups = d.PublishPopups;
-        PublishChat = d.PublishChat;
-        PublishSpeaker = d.PublishSpeaker;
-    }
-
-    public void ResetConnectionDefaults()
-    {
-        var d = new Configuration();
-        RelayHost = d.RelayHost;
-        RelayPort = d.RelayPort;
-        ApiPort = d.ApiPort;
-        AnkiTemplateId = d.AnkiTemplateId;
-        DocumentTitle = d.DocumentTitle;
-    }
-
-    public void ResetPerformanceDefaults()
-    {
-        var d = new Configuration();
-        PerformancePreset = d.PerformancePreset;
-        LookupCacheSize = d.LookupCacheSize;
-        SegmentCacheSize = d.SegmentCacheSize;
-        AudioCacheSize = d.AudioCacheSize;
-        CacheLineScreenshots = d.CacheLineScreenshots;
-        MaxCachedScreenshots = d.MaxCachedScreenshots;
-        CacheReplayAudio = d.CacheReplayAudio;
-        MaxCachedReplayAudio = d.MaxCachedReplayAudio;
-        EagerEncodeClips = d.EagerEncodeClips;
-        MaxCachedClips = d.MaxCachedClips;
-        MaxConcurrentEncodes = d.MaxConcurrentEncodes;
-        VoiceBufferSeconds = d.VoiceBufferSeconds;
-        HistorySize = d.HistorySize;
-        GifWidth = d.GifWidth;
-        GifFps = d.GifFps;
-        GifSeconds = d.GifSeconds;
-        GifWholeLine = d.GifWholeLine;
-        GifMaxSeconds = d.GifMaxSeconds;
-        UseWebViewPopup = d.UseWebViewPopup;
-    }
-
-    /// <summary>Resets setup choices and plugin settings to defaults without touching immersion stats.</summary>
     public void ResetSetup()
     {
-        SetupStyle = SetupStyle.Unset;
-        DictionarySource = DictionarySource.Auto;
-        QuickGuideDismissed = false;
-        StandaloneAnki = new StandaloneAnkiConfig();
-        YomitanDictionaries = new List<YomitanDictionaryHint>();
-        ResetPopupDefaults();
-        ResetThemeDefaults();
-        ResetMiningDefaults();
-        ResetPerformanceDefaults();
-        ResetControllerDefaults();
-        ResetReaderDefaults();
-        ResetCaptureDefaults();
-        ResetPublishDefaults();
-        ResetConnectionDefaults();
+        (SetupStyle, DictionarySource, QuickGuideDismissed, StandaloneAnki, YomitanDictionaries) = (SetupStyle.Unset, DictionarySource.Auto, false, new(), new());
+        ResetSection(ConfigSection.Popup | ConfigSection.Theme | ConfigSection.Mining | ConfigSection.Performance | ConfigSection.Controller | ConfigSection.Reader | ConfigSection.Capture | ConfigSection.Publish | ConfigSection.Connection);
     }
 
     public void Save() => DalamudServices.PluginInterface.SavePluginConfig(this);
+}
+
+/// <summary>Applies <see cref="PerformanceModel"/> presets and setup styles onto <see cref="Configuration"/>.</summary>
+public static class PerformancePresets
+{
+    public static void Apply(Configuration c, PerformancePreset preset)
+    {
+        c.PerformancePreset = preset;
+        if (preset == PerformancePreset.Custom) return;
+        var v = PerformanceModel.ValuesFor(preset, PlatformInfo.Current.SupportsWebView2Overlay);
+        c.UseWebViewPopup = v.UseWebViewPopup;
+        if (v.UseWebViewPopup) c.FollowHachidoriTheme = true;
+        if (preset == PerformancePreset.Low || c.SetupStyle is not (SetupStyle.KeepGsm or SetupStyle.Lightweight)) c.CaptureGif = v.CaptureGif;
+        (c.EagerEncodeClips, c.VoiceBufferSeconds, c.LookupCacheSize, c.SegmentCacheSize, c.AudioCacheSize) = (v.EagerEncodeClips, v.VoiceBufferSeconds, v.LookupCacheSize, v.SegmentCacheSize, v.AudioCacheSize);
+        (c.CacheLineScreenshots, c.MaxCachedScreenshots, c.CacheReplayAudio, c.MaxCachedReplayAudio) = (v.CacheLineScreenshots, v.MaxCachedScreenshots, v.CacheReplayAudio, v.MaxCachedReplayAudio);
+        (c.MaxCachedClips, c.MaxConcurrentEncodes, c.HistorySize, c.GifWidth, c.GifFps, c.GifSeconds) = (v.MaxCachedClips, v.MaxConcurrentEncodes, v.HistorySize, v.GifWidth, v.GifFps, v.GifSeconds);
+    }
+
+    public static PerformancePreset Detect(Configuration c) => PerformanceModel.Detect(
+        c.UseWebViewPopup, c.EagerEncodeClips, c.VoiceBufferSeconds, c.LookupCacheSize, c.SegmentCacheSize, c.AudioCacheSize,
+        c.MaxCachedScreenshots, c.MaxCachedReplayAudio, c.MaxCachedClips, c.CaptureGif, c.MaxConcurrentEncodes, c.GifWidth, c.GifFps, c.GifSeconds);
+
+    public static void ApplySetupStyle(Configuration c, SetupStyle style)
+    {
+        c.SetupStyle = style;
+        if (style == SetupStyle.KeepGsm) (c.ScanModifier, c.PublishEnabled, c.CaptureScreenshot, c.RecordVoiceLines, c.CaptureGif, c.EagerEncodeClips) = (ScanModifier.Shift, true, false, false, false, false);
+        else if (style == SetupStyle.Lightweight) (c.ScanModifier, c.PublishEnabled, c.CaptureScreenshot, c.RecordVoiceLines, c.CaptureGif, c.EagerEncodeClips) = (ScanModifier.Shift, false, true, true, false, false);
+        else if (style == SetupStyle.FullMedia)
+        {
+            (c.ScanModifier, c.PublishEnabled, c.CaptureScreenshot, c.RecordVoiceLines, c.CaptureGif, c.EagerEncodeClips) = (ScanModifier.None, false, true, true, true, false);
+            c.UseWebViewPopup = PlatformInfo.Current.SupportsWebView2Overlay;
+            if (c.UseWebViewPopup) c.FollowHachidoriTheme = true;
+        }
+    }
+
+    public static MemoryEstimate Estimate(Configuration c, bool supportsWebView2) => EstimateWith(c, supportsWebView2,
+        new(c.UseWebViewPopup, c.CaptureGif, c.EagerEncodeClips, c.VoiceBufferSeconds, c.LookupCacheSize, c.SegmentCacheSize, c.AudioCacheSize,
+            c.CacheLineScreenshots, c.MaxCachedScreenshots, c.CacheReplayAudio, c.MaxCachedReplayAudio, c.MaxCachedClips, c.MaxConcurrentEncodes, c.HistorySize, c.GifWidth, c.GifFps, c.GifSeconds),
+        c.FollowHachidoriTheme);
+
+    public static MemoryEstimate EstimateForPreset(Configuration c, PerformancePreset preset, bool supportsWebView2)
+    {
+        if (preset == PerformancePreset.Custom) return Estimate(c, supportsWebView2);
+        var v = PerformanceModel.ValuesFor(preset, supportsWebView2);
+        return EstimateWith(c, supportsWebView2, v with { CaptureGif = preset == PerformancePreset.Low || c.SetupStyle is not (SetupStyle.KeepGsm or SetupStyle.Lightweight) ? v.CaptureGif : c.CaptureGif }, v.UseWebViewPopup || c.FollowHachidoriTheme);
+    }
+
+    private static MemoryEstimate EstimateWith(Configuration c, bool supportsWebView2, PerformancePresetValues v, bool followTheme) =>
+        PerformanceModel.Estimate(supportsWebView2, v.UseWebViewPopup, followTheme, c.RecordVoiceLines, v.VoiceBufferSeconds, v.CaptureGif, v.EagerEncodeClips, v.GifWidth, v.GifFps, v.GifSeconds, v.MaxCachedClips,
+            c.CaptureScreenshot, v.CacheLineScreenshots, v.MaxCachedScreenshots, v.CacheReplayAudio, v.MaxCachedReplayAudio, v.LookupCacheSize, v.SegmentCacheSize, v.AudioCacheSize, v.MaxConcurrentEncodes,
+            c.AnimationFormat switch { AnimationFormat.Avif => 0.35, AnimationFormat.Webp => 0.85, _ => 2.50 }, c.ScreenshotMaxWidth, c.ScreenshotQuality, c.GifWholeLine, c.GifMaxSeconds);
 }

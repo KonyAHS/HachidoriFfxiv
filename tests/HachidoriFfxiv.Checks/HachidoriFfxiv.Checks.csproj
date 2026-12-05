@@ -8,24 +8,34 @@
     <DalamudLibPath Condition="'$(DalamudLibPath)' == ''">$(APPDATA)/XIVLauncher/addon/Hooks/dev</DalamudLibPath>
   </PropertyGroup>
   <ItemGroup>
+    <Using Include="System.Collections.Concurrent" />
+    <Using Include="System.Diagnostics" />
+    <Using Include="System.Globalization" />
+    <Using Include="System.Numerics" />
+    <Using Include="System.Runtime.InteropServices" />
+    <Using Include="System.Text" />
+    <Using Include="System.Text.Json" />
+    <Using Include="System.Text.Json.Nodes" />
+    <Using Include="System.Text.RegularExpressions" />
+  </ItemGroup>
+  <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../../HachidoriFfxiv/Hachidori/HachidoriLink.cs" Link="HachidoriLink.cs" />
     <Compile Include="../../HachidoriFfxiv/Hachidori/Models.cs" Link="Models.cs" />
     <Compile Include="../../HachidoriFfxiv/Hachidori/HachidoriPayloads.cs" Link="HachidoriPayloads.cs" />
-    <Compile Include="../../HachidoriFfxiv/Hachidori/WordSpans.cs" Link="WordSpans.cs" />
-    <Compile Include="../../HachidoriFfxiv/Hachidori/NpcImageDictionary.cs" Link="NpcImageDictionary.cs" />
     <Compile Include="../../HachidoriFfxiv/Hachidori/NpcPictureLibrary.cs" Link="NpcPictureLibrary.cs" />
-    <Compile Include="../../HachidoriFfxiv/Hachidori/FfxivDictionary.cs" Link="FfxivDictionary.cs" />
-    <Compile Include="../../HachidoriFfxiv/Hachidori/ScreenshotMedia.cs" Link="ScreenshotMedia.cs" />
     <Compile Include="../../HachidoriFfxiv/Hachidori/DictionaryBackends.cs" Link="DictionaryBackends.cs" />
-    <Compile Include="../../HachidoriFfxiv/Offline/*.cs" Exclude="../../HachidoriFfxiv/Offline/OfflineMode.cs;../../HachidoriFfxiv/Offline/LocalBackend.cs" Link="Offline/%(Filename)%(Extension)" />
+    <Compile Include="../../HachidoriFfxiv/Offline/*.cs" Exclude="../../HachidoriFfxiv/Offline/OfflineMode.cs" Link="Offline/%(Filename)%(Extension)" />
     <Compile Include="../../HachidoriFfxiv/Anki/*.cs" Link="Anki/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../HachidoriFfxiv/Anki/Data/*.json" LogicalName="HachidoriFfxiv.Anki.%(Filename).json" />
     <EmbeddedResource Include="../../HachidoriFfxiv/Offline/Data/*.json" LogicalName="HachidoriFfxiv.Offline.%(Filename).json" />
     <None Include="../../native/bin/hdw_native.dll" Link="hdw_native.dll" CopyToOutputDirectory="PreserveNewest" />
-    <Compile Include="../../HachidoriFfxiv/Publishing/PublishGate.cs" Link="PublishGate.cs" />
     <Compile Include="../../HachidoriFfxiv/Publishing/TextWebSocketServer.cs" Link="TextWebSocketServer.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/DiagnosticLog.cs" Link="Host/DiagnosticLog.cs" />
+    <Compile Include="../../HachidoriFfxiv/Host/JsonUtil.cs" Link="Host/JsonUtil.cs" />
+    <Compile Include="../../HachidoriFfxiv/Host/LruCache.cs" Link="Host/LruCache.cs" />
+    <Compile Include="../../HachidoriFfxiv/Host/SafeIo.cs" Link="Host/SafeIo.cs" />
+    <Compile Include="../../HachidoriFfxiv/Host/ProcessRunner.cs" Link="Host/ProcessRunner.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/PerfTelemetry.cs" Link="Host/PerfTelemetry.cs" />
     <Compile Include="../../HachidoriFfxiv/Capture/GameUiHeuristics.cs" Link="Capture/GameUiHeuristics.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/PlatformInfo.cs" Link="Host/PlatformInfo.cs" />
@@ -37,7 +47,6 @@
     <Compile Include="../../HachidoriFfxiv/Rendering/*.cs" Link="Rendering/%(Filename)%(Extension)" />
     <Compile Include="../../HachidoriFfxiv/Rendering/Css/*.cs" Exclude="../../HachidoriFfxiv/Rendering/Css/PopupThemeProvider.cs" Link="Rendering/Css/%(Filename)%(Extension)" />
     <Compile Include="../../HachidoriFfxiv/Ui/ThemePainter.cs" Link="ThemePainter.cs" />
-    <Compile Include="../../HachidoriFfxiv/Media/Voice/AudioRing.cs" Link="Media/Voice/AudioRing.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/AudioClips.cs" Link="Media/Voice/AudioClips.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/ScdOstExtractor.cs" Link="Media/Voice/ScdOstExtractor.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/ScdVoiceExtractor.cs" Link="Media/Voice/ScdVoiceExtractor.cs" />
@@ -49,6 +58,7 @@
     <Compile Include="../../HachidoriFfxiv/Media/Translation/TranslationPrompt.cs" Link="Media/Translation/TranslationPrompt.cs" />
     <Compile Include="../../HachidoriFfxiv/Ui/Controller/CursorMoves.cs" Link="Ui/CursorMoves.cs" />
     <Compile Include="../../HachidoriFfxiv/Ui/Controller/ControllerHintsLayout.cs" Link="Ui/ControllerHintsLayout.cs" />
+    <Compile Include="../../HachidoriFfxiv/Ui/Config/ControllerDiagramLayout.cs" Link="Ui/ControllerDiagramLayout.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/AnkiConnect.cs" Link="Media/AnkiConnect.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/GameAudioRecorder.cs" Link="Media/Voice/GameAudioRecorder.cs" />
     <Compile Include="../../HachidoriFfxiv/Stats/*.cs" Exclude="../../HachidoriFfxiv/Stats/FfxivMsqResolver.cs" Link="Stats/%(Filename)%(Extension)" />
@@ -58,7 +68,6 @@
     <EmbeddedResource Include="../../HachidoriFfxiv/WebView/Assets/host.html" LogicalName="HachidoriFfxiv.WebView.Assets.host.html" />
     <EmbeddedResource Include="../../HachidoriFfxiv/WebView/Assets/ffxiv-bridge.js" LogicalName="HachidoriFfxiv.WebView.Assets.ffxiv-bridge.js" />
     <EmbeddedResource Include="../../HachidoriFfxiv/WebView/Assets/overlay-mode.js" LogicalName="HachidoriFfxiv.WebView.Assets.overlay-mode.js" />
-    <Compile Include="../../HachidoriFfxiv/Ui/PopupWindowScope.cs" Link="PopupWindowScope.cs" />
     <Reference Include="Dalamud.Bindings.ImGui" HintPath="$(DalamudLibPath)/Dalamud.Bindings.ImGui.dll" />
     <Reference Include="HexaGen.Runtime" HintPath="$(DalamudLibPath)/HexaGen.Runtime.dll" />
     <Reference Include="Lumina" HintPath="$(DalamudLibPath)/Lumina.dll" />

@@ -366,24 +366,35 @@
   let rectsFrame = 0;
   let rectsTimer = 0;
   let lastRectsJson = "";
+  let lastVisibleCount = 0;
   let lastPopupTextsJson = "";
   let controllerMode = false;
   let controllerCursorOverlay = null;
   const observedScrollers = new WeakSet();
+  const observedPopups = new WeakSet();
   let shadowObserver = null;
   let shadowResizeObserver = null;
   let lastReportedMatch = "";
 
   function visiblePopups() {
     if (!hachidoriShadow) return [];
-    const primary = [...hachidoriShadow.querySelectorAll(".gsm-hoshidicts-popup, [data-hachidori-role='popup']")].filter((el) => !el.hidden);
-    if (primary.length > 0) {
+    const nodes = hachidoriShadow.querySelectorAll(".gsm-hoshidicts-popup, [data-hachidori-role='popup']");
+    if (nodes.length > 0) {
+      const primary = [];
+      for (let i = 0; i < nodes.length; i++) {
+        if (!nodes[i].hidden) primary.push(nodes[i]);
+      }
+      if (primary.length > 0) {
+        usedFallbackPopupSelector = false;
+        return primary;
+      }
+      // Known popup elements exist and are all hidden — no need for expensive getComputedStyle fallback.
       usedFallbackPopupSelector = false;
       return primary;
     }
     // Structural fallback if upstream renames .gsm-hoshidicts-popup: detect visible dialog/card containers
     // inside the dedicated shadow root so hit-testing and mouse input stay functional.
-    const candidates = [...hachidoriShadow.querySelectorAll("[role='dialog'], :scope > div, :scope > section, :scope > aside")];
+    const candidates = hachidoriShadow.querySelectorAll("[role='dialog'], :scope > div, :scope > section, :scope > aside");
     const structural = [];
     for (const el of candidates) {
       if (el.hidden) continue;
@@ -399,10 +410,9 @@
     return structural;
   }
 
-  function computeRects() {
+  function computeRects(popups = visiblePopups()) {
     const rects = [];
     const layerRects = [];
-    const popups = visiblePopups();
     const dpr = window.devicePixelRatio || 1;
     const isCrystal = hachidoriHostEl?.dataset?.hoshidictsRenderer === "crystal";
     for (const el of popups) {
@@ -530,7 +540,7 @@
     return blocks;
   }
 
-  function syncPopupTexts(force = false) {
+  function syncPopupTexts(force = false, popups = null) {
     if (!controllerMode) {
       if (lastPopupTextsJson !== "") {
         lastPopupTextsJson = "";
@@ -538,9 +548,9 @@
       }
       return;
     }
-    const popups = visiblePopups();
-    ensureScrollerListeners(popups);
-    const layers = popups.map((popup, depth) => ({
+    const list = popups ?? visiblePopups();
+    ensureScrollerListeners(list);
+    const layers = list.map((popup, depth) => ({
       depth,
       blocks: extractPopupBlocks(popup),
     }));
@@ -628,28 +638,40 @@
       rectsTimer = 0;
     }
     if (smokeTestActive) return;
-    injectNpcCameraButtons();
-    const state = computeRects();
+    const popups = visiblePopups();
+    if (popups.length > 0) {
+      if (shadowResizeObserver) {
+        for (const el of popups) {
+          if (!observedPopups.has(el)) {
+            observedPopups.add(el);
+            shadowResizeObserver.observe(el);
+          }
+        }
+      }
+      injectNpcCameraButtons();
+    }
+    const state = computeRects(popups);
+    lastVisibleCount = state.visibleCount;
     const json = JSON.stringify(state);
     if (json !== lastRectsJson) {
       lastRectsJson = json;
       postToHost({ kind: "rects", rects: state.rects, layerRects: state.layerRects, visibleCount: state.visibleCount });
     }
-    reportMatchedText();
+    reportMatchedText(popups);
     if (controllerMode) {
-      syncPopupTexts();
+      syncPopupTexts(false, popups);
     }
   }
 
   function scheduleRectsSync() {
     if (!rectsFrame) rectsFrame = window.requestAnimationFrame(flushRectsSync);
-    // Safety fallback in case Chromium skips rAF while the overlay HWND is SW_HIDE.
-    if (!rectsTimer) rectsTimer = window.setTimeout(flushRectsSync, 24);
+    // Safety fallback in case Chromium skips rAF while the overlay HWND is SW_HIDE; use a tighter window for 0 -> 1 first-popup transitions.
+    if (!rectsTimer) rectsTimer = window.setTimeout(flushRectsSync, lastVisibleCount === 0 ? 8 : 16);
   }
 
-  function reportMatchedText() {
+  function reportMatchedText(popups = visiblePopups()) {
     // Report the root popup's first expression / matched text length so FFXIV highlights the word.
-    const rootPopup = visiblePopups()[0];
+    const rootPopup = popups[0];
     if (!rootPopup) {
       if (lastReportedMatch !== "") {
         lastReportedMatch = "";
@@ -670,7 +692,8 @@
 
   function extractBaseText(el) {
     if (!el) return "";
-    // Exclude <rt>/<rp> ruby readings when reading the headword expression.
+    // Fast path when headword contains no <rt>/<rp> ruby annotations (avoids cloning DOM subtree).
+    if (!el.querySelector("rt, rp")) return (el.textContent || "").trim();
     const clone = el.cloneNode(true);
     for (const rt of clone.querySelectorAll("rt, rp")) rt.remove();
     return (clone.textContent || "").trim();
@@ -743,13 +766,7 @@
     shadowObserver?.disconnect();
     shadowResizeObserver?.disconnect();
     shadowObserver = new MutationObserver(() => {
-      if (shadowResizeObserver) {
-        for (const el of visiblePopups()) {
-          shadowResizeObserver.observe(el);
-        }
-      }
       if (!smokeTestActive) {
-        injectNpcCameraButtons();
         scheduleRectsSync();
       }
     });
@@ -1055,12 +1072,17 @@
       let state = { rects: [], layerRects: [], visibleCount: 0 };
       while (Date.now() < deadline) {
         popups = visiblePopups();
-        state = computeRects();
+        state = computeRects(popups);
         if (hachidoriShadow && popups.length > 0 && state.rects.length > 0) {
           const text = (popups[0].textContent || "").trim();
           if (text.length > 0) break;
         }
-        await new Promise((resolve) => window.setTimeout(resolve, 25));
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => { if (!done) { done = true; resolve(); } };
+          window.requestAnimationFrame(finish);
+          window.setTimeout(finish, 8);
+        });
       }
 
       if (!hachidoriShadow) {
@@ -1099,12 +1121,9 @@
       if (!resp.ok) throw new Error(`manifest.json HTTP ${resp.status}`);
       manifest = await resp.json();
       const [cs] = manifest.content_scripts ?? [];
-      for (const css of cs?.css ?? []) {
-        await loadCss(cacheBust(runtime.getURL(css)));
-      }
-      for (const js of cs?.js ?? []) {
-        await loadScript(cacheBust(runtime.getURL(js)));
-      }
+      await Promise.all((cs?.css ?? []).map((css) => loadCss(cacheBust(runtime.getURL(css)))));
+      // Dynamic scripts with async=false fetch/parse in parallel while executing in exact insertion order.
+      await Promise.all((cs?.js ?? []).map((js) => loadScript(cacheBust(runtime.getURL(js)))));
       readerApi = await globalThis.HDReaderReady;
       await runBootSmokeTest();
       postToHost({

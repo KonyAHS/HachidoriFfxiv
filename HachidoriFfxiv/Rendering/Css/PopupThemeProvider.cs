@@ -1,144 +1,65 @@
-using System;
-using System.Collections.Generic;
-using System.IO;
 using System.IO.Compression;
-using System.Linq;
-using System.Text;
-using System.Text.Json.Nodes;
-using System.Threading.Tasks;
 using HachidoriFfxiv.Hachidori;
 
 namespace HachidoriFfxiv.Rendering.Css;
 
-/// <summary>
-/// Keeps <see cref="PopupTheme.Current"/> in step with the theme, colour variant, opacity and
-/// custom popup CSS selected in Hachidori (or the overrides in the plugin's settings).
-/// </summary>
-public sealed class PopupThemeProvider
+/// <summary>Keeps <see cref="PopupTheme.Current"/> synchronized with Hachidori's theme, variant, opacity, and custom CSS.</summary>
+public sealed partial class PopupThemeProvider(Configuration config, HachidoriService service)
 {
     public static readonly string[] Renderers = ["default", "nazeka", "plain", "jl", "bee", "crystal"];
     public static readonly string[] Variants = ["auto", "grey", "beige", "blue"];
 
-    private readonly Configuration config;
-    private readonly HachidoriService service;
+    [GeneratedRegex(@":host\(\[data-hoshidicts-theme=""([a-z0-9-]+)""\]\)")]
+    private static partial Regex PaletteRegex();
+
+    private readonly record struct InputKey(
+        object? Snapshot, bool Follow, bool ApplyCustom, bool FollowOpacity, float Alpha,
+        string ThemeOverride, string VariantOverride, string ExtraCss);
+
     private readonly Dictionary<string, string> sheets = new();
-
-    // Cheap inputs, compared every frame without allocating. The custom CSS is only rebuilt
-    // when one of them changes: the sharing snapshot is replaced whenever Hachidori's options change.
-    private object? inputSnapshot;
-    private bool inputFollow, inputApplyCustom, inputFollowOpacity;
-    private string? inputThemeOverride, inputVariantOverride, inputExtraCss;
-    private float inputAlpha;
-    private bool inputsKnown;
-
-    private string? key;
-    private string? computedKey;
+    private InputKey? lastInputs;
+    private string? key, computedKey, computingKey;
     private Task<PopupTheme>? computing;
-    private string? computingKey;
-
-    public PopupThemeProvider(Configuration config, HachidoriService service)
-    {
-        this.config = config;
-        this.service = service;
-    }
-
-    public string? Error { get; private set; }
-
-    /// <summary>The Default renderer's palettes (popupTheme values), read from its stylesheet.</summary>
-    public IReadOnlyList<string> Palettes => palettes ??= System.Text.RegularExpressions.Regex
-        .Matches(Sheet("default"), @":host\(\[data-hoshidicts-theme=""([a-z0-9-]+)""\]\)")
-        .Select(m => m.Groups[1].Value).Distinct().ToList();
-
     private IReadOnlyList<string>? palettes;
 
-    /// <summary>Recomputes the theme when its inputs changed. Cheap otherwise; call once per frame.</summary>
+    public string? Error { get; private set; }
+    public IReadOnlyList<string> Palettes => palettes ??= PaletteRegex().Matches(Sheet("default")).Select(m => m.Groups[1].Value).Distinct().ToList();
+
     public void Update()
     {
         ApplyFinished();
         if (!config.FollowHachidoriTheme)
         {
-            inputsKnown = false;
-            if (key != "plugin")
-            {
-                key = computedKey = "plugin";
-                PopupTheme.Current = PopupTheme.PluginDefault();
-                Error = null;
-            }
-
+            lastInputs = null;
+            if (key != "plugin") { key = computedKey = "plugin"; PopupTheme.Current = PopupTheme.PluginDefault(); Error = null; }
             return;
         }
-
-        if (!InputsChanged())
-            return;
+        var current = new InputKey(service.Snapshot, config.FollowHachidoriTheme, config.ApplyHachidoriCustomCss,
+            config.FollowHachidoriOpacity, config.PopupBackgroundAlpha, config.HachidoriThemeOverride, config.HachidoriVariantOverride, config.ExtraPopupCss);
+        if (lastInputs == current) return;
+        lastInputs = current;
 
         var theme = config.HachidoriThemeOverride.Length > 0 ? config.HachidoriThemeOverride : service.OptionString("popupTheme", "default");
         var variant = config.HachidoriVariantOverride.Length > 0 ? config.HachidoriVariantOverride : service.OptionString("popupThemeVariant", "auto");
         var renderer = Renderers.Contains(theme) ? theme : "default";
-        // Automatic follows the system's light or dark mode; a game is dark.
-        if (renderer == "crystal" && variant == "auto")
-            variant = "grey";
+        if (renderer == "crystal" && variant == "auto") variant = "grey";
         var opacity = (float)Math.Clamp(config.FollowHachidoriOpacity ? service.OptionNumber("popupOpacityPercent", 85) : config.PopupBackgroundAlpha * 100, 0, 100);
-        var custom = config.ApplyHachidoriCustomCss ? CustomCss() : string.Empty;
-        custom += "\n" + config.ExtraPopupCss;
+        var custom = (config.ApplyHachidoriCustomCss ? CustomCss() : "") + "\n" + config.ExtraPopupCss;
 
         key = $"{renderer}\u0001{theme}\u0001{variant}\u0001{opacity}\u0001{custom}";
-        StartCompute(new PopupThemeEngine.Input(renderer, theme, variant, Sheet(renderer), custom, opacity));
-    }
-
-    private bool InputsChanged()
-    {
-        var snapshot = service.Snapshot;
-        if (inputsKnown
-            && ReferenceEquals(snapshot, inputSnapshot)
-            && inputFollow == config.FollowHachidoriTheme
-            && inputApplyCustom == config.ApplyHachidoriCustomCss
-            && inputFollowOpacity == config.FollowHachidoriOpacity
-            && inputAlpha == config.PopupBackgroundAlpha
-            && string.Equals(inputThemeOverride, config.HachidoriThemeOverride, StringComparison.Ordinal)
-            && string.Equals(inputVariantOverride, config.HachidoriVariantOverride, StringComparison.Ordinal)
-            && string.Equals(inputExtraCss, config.ExtraPopupCss, StringComparison.Ordinal))
-            return false;
-        inputSnapshot = snapshot;
-        inputFollow = config.FollowHachidoriTheme;
-        inputApplyCustom = config.ApplyHachidoriCustomCss;
-        inputFollowOpacity = config.FollowHachidoriOpacity;
-        inputAlpha = config.PopupBackgroundAlpha;
-        inputThemeOverride = config.HachidoriThemeOverride;
-        inputVariantOverride = config.HachidoriVariantOverride;
-        inputExtraCss = config.ExtraPopupCss;
-        inputsKnown = true;
-        return true;
-    }
-
-    /// <summary>
-    /// The cascade over a large sheet takes tens of milliseconds the first time, so it runs off the
-    /// render thread; the previous theme stays on screen until the new one is ready.
-    /// </summary>
-    private void StartCompute(PopupThemeEngine.Input input)
-    {
-        if (key == computedKey || key == computingKey)
-            return;
-        if (computing is { IsCompleted: false })
-            return; // ApplyFinished starts the latest inputs when this one is done.
+        if (key == computedKey || key == computingKey || computing is { IsCompleted: false }) return;
         computingKey = key;
+        var input = new PopupThemeEngine.Input(renderer, theme, variant, Sheet(renderer), custom, opacity);
         computing = Task.Run(() => PopupThemeEngine.Compute(input));
     }
 
     private void ApplyFinished()
     {
-        if (computing is not { IsCompleted: true } done)
-            return;
-
-        computing = null;
+        if (computing is not { IsCompleted: true } done) return;
         var finishedKey = computingKey;
-        computingKey = null;
-        if (!config.FollowHachidoriTheme)
-            return;
-        if (done.IsCompletedSuccessfully)
-        {
-            PopupTheme.Current = done.Result;
-            Error = null;
-        }
+        computing = null; computingKey = null;
+        if (!config.FollowHachidoriTheme) return;
+        if (done.IsCompletedSuccessfully) { PopupTheme.Current = done.Result; Error = null; }
         else
         {
             var ex = done.Exception?.GetBaseException();
@@ -146,28 +67,16 @@ public sealed class PopupThemeProvider
             if (ex is not null) DiagnosticLog.Fault("theme", ex, "Could not apply the Hachidori popup theme");
             PopupTheme.Current = PopupTheme.PluginDefault();
         }
-
         computedKey = finishedKey;
-        // Inputs changed while this theme was being computed: compute the latest ones next frame.
-        if (key != computedKey)
-            inputsKnown = false;
+        if (key != computedKey) lastInputs = null;
     }
 
-    /// <summary>Hachidori's own order: each enabled user script's CSS, then the custom popup CSS.</summary>
     private string CustomCss()
     {
         var sb = new StringBuilder();
-        if (service.Options["userScripts"] is JsonArray scripts)
-        {
-            foreach (var script in scripts.OfType<JsonObject>())
-            {
-                if (script["enabled"] is JsonValue e && e.TryGetValue<bool>(out var enabled) && enabled
-                    && script["css"] is JsonValue css && css.TryGetValue<string>(out var text))
-                    sb.AppendLine(text);
-            }
-        }
-
-        sb.AppendLine(service.OptionString("customPopupCss", string.Empty));
+        foreach (var script in (service.Options["userScripts"] as JsonArray ?? []).OfType<JsonObject>())
+            if (JsonUtil.Bool(script["enabled"]) && JsonUtil.OptStr(script["css"]) is { } text) sb.AppendLine(text);
+        sb.AppendLine(service.OptionString("customPopupCss", ""));
         return sb.ToString();
     }
 
@@ -175,23 +84,16 @@ public sealed class PopupThemeProvider
     {
         lock (sheets)
         {
-            if (sheets.TryGetValue(renderer, out var css))
-                return css;
-            // Embedded minified and deflated by the PackThemeSheets build step.
+            if (sheets.TryGetValue(renderer, out var css)) return css;
             using var stream = typeof(PopupThemeProvider).Assembly.GetManifestResourceStream($"HachidoriFfxiv.Themes.{renderer}.css.deflate");
-            if (stream is null)
-            {
-                css = string.Empty;
-            }
+            if (stream is null) css = "";
             else
             {
                 using var inflate = new DeflateStream(stream, CompressionMode.Decompress);
                 using var reader = new StreamReader(inflate, Encoding.UTF8);
                 css = reader.ReadToEnd();
             }
-
-            sheets[renderer] = css;
-            return css;
+            return sheets[renderer] = css;
         }
     }
 }

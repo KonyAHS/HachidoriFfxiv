@@ -494,6 +494,12 @@ static unsafe void CheckPopupScopes(Action<bool, string> check)
                           && MathF.Abs(RichText.Sized(fontSize * 3f).Size - fontSize * 1.7f) < 0.001f,
                         $"text sizes snap to a rasterised font on frame {frame + 1}");
                     RichText.Draw(block, 240, (0, 10), false);
+                    var layoutBeforeSuspend = block.CachedLayout;
+                    RichText.SuspendFontLadders();
+                    RichText.SetFontLadders(new() { [(nint)font.Handle] = [new(font, 1f), new(font, 0.5f), new(font, 1.7f)] });
+                    RichText.Draw(block, 240, (0, 10), false);
+                    check(ReferenceEquals(block.CachedLayout, layoutBeforeSuspend),
+                        $"RichBlock layout cache survives per-frame font lock/suspend cycle on frame {frame + 1}");
                     RichText.SetFontLadders(new());
                 }
                 using var nested = new PopupWindowScope("regression-nested", ImGuiWindowFlags.None, false);
@@ -534,6 +540,40 @@ static unsafe void CheckPopupScopes(Action<bool, string> check)
         check(cleared == 1 && bg.VtxBuffer.Size >= 8 && bg.VtxBuffer.Data[0].Col == 0 && bg.VtxBuffer.Data[4].Col == 0x661A1A1Au,
             "ControllerScreenTint removes full-viewport controller dim tint while preserving smaller overlays");
         ImGui.EndFrame();
+
+        // Verify both PlayStation and Xbox controller SVGs + dynamic orthogonal wires render cleanly onto a real ImGui draw list.
+        var sampleActions = new DiagramActionSpec[]
+        {
+            new("mine", "Mine to Anki", "Save word", "Mining", ControllerDiagramLayout.WireAccent, DiagramButton.South, true),
+            new("audio", "Play audio", "Pronunciation", "Audio", ControllerDiagramLayout.WireTeal, DiagramButton.West, true),
+            new("window", "Cycle UI window", "Jump window", "Nav", ControllerDiagramLayout.WireViolet, DiagramButton.L1, true),
+            new("combo", "Controller Mode", "Hold", "Activation", ControllerDiagramLayout.WireAccent, DiagramButton.L1 | DiagramButton.R1, true, AllowCombos: true),
+        };
+        foreach (var style in new[] { ControllerStyle.Xbox, ControllerStyle.PlayStation })
+        {
+            ImGui.NewFrame();
+            ImGui.SetNextWindowSize(new Vector2(820, 680));
+            var vtxCount = 0;
+            if (ImGui.Begin($"keybinds-svg-{style}"))
+            {
+                var dl = ImGui.GetWindowDrawList();
+                var vtxBefore = dl.VtxBuffer.Size;
+                var layout = ControllerDiagramLayout.ComputeLayout(style, sampleActions, 760f, 1f, 42f);
+                foreach (var prim in ControllerDiagramLayout.GetSvg(style).Layout(layout.SvgOrigin, layout.SvgSize))
+                {
+                    if (prim is SvgShape shape && shape.Fill is { } fill)
+                        for (var i = 0; i + 2 < shape.Triangles.Count; i += 3)
+                            dl.AddTriangleFilled(shape.Points[shape.Triangles[i]], shape.Points[shape.Triangles[i + 1]], shape.Points[shape.Triangles[i + 2]], fill);
+                }
+                foreach (var c in layout.Callouts)
+                    foreach (var w in c.Wires)
+                        for (var i = 0; i < w.Count - 1; i++) dl.AddLine(w[i], w[i + 1], c.Action.AccentAbgr, 2f);
+                vtxCount = dl.VtxBuffer.Size - vtxBefore;
+            }
+            ImGui.End();
+            check(vtxCount > 100, $"controller diagram draws {style} SVG geometry and orthogonal leader wires into ImGui ({vtxCount} vertices)");
+            ImGui.EndFrame();
+        }
     }
     finally { ImGui.DestroyContext(context); }
 }

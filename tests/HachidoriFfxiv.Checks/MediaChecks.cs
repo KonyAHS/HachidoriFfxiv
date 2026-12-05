@@ -389,6 +389,29 @@ static class MediaChecks
         check(estWhole4.AnimationBufferMb > estFixed.AnimationBufferMb
               && estWhole20.AnimationBufferMb == estWhole4.AnimationBufferMb,
             $"PerformanceModel.Estimate accounts for whole-line RAM and raw cache byte ceiling (fixed={estFixed.AnimationBufferMb} MB, whole4={estWhole4.AnimationBufferMb} MB, whole20={estWhole20.AnimationBufferMb} MB)");
+
+        // 7. Pooled GifFrame ref-counting returns buffers to FrameBufferPool on thinning, snapshot release, and finalization.
+        var pool = new FrameBufferPool(maxBuffers: 8);
+        var returned = 0;
+        Action<byte[]> onReturn = buf => { returned++; pool.Return(buf); };
+        var pooledRecorder = new WholeLineClipRecorder(tps);
+        var t6 = 500 * tps;
+        pooledRecorder.StartLine(lineId: 6, startTicks: t6, maxSeconds: 15, nominalFps: 10);
+        var firstBuf = pool.Rent(32 * 18 * 4);
+        var f1 = GifFrame.CreatePooled(firstBuf, 32, 18, onReturn);
+        var f2 = GifFrame.CreatePooled(pool.Rent(32 * 18 * 4), 32, 18, onReturn);
+        pooledRecorder.AddFrame(t6, f1, default);
+        pooledRecorder.AddFrame(t6 + tps / 10, f2, default);
+        f1.Release(); // ring owner drops ref; recorder still holds its ref
+        f2.Release();
+        check(returned == 0, "Pooled GifFrames stay live while WholeLineClipRecorder still references them");
+        var pooledClip = pooledRecorder.PollStop(t6 + 2 * (tps / 10), new LineClipStopInfo(Ended: true, EndTicks: null));
+        check(pooledClip is { Frames.Count: 2 } && returned == 0,
+            "Finalized CapturedClip retains pooled GifFrames until the clip consumer releases them");
+        pooledClip!.Value.Release();
+        var reused = pool.Rent(32 * 18 * 4);
+        check(returned == 2 && (ReferenceEquals(reused, firstBuf) || reused.Length == 32 * 18 * 4),
+            "Releasing a CapturedClip returns its frame buffers to FrameBufferPool for zero-LOH reuse");
     }
 
     private static void CheckVoicedDialogueBlurAndNonSpokenExceptions(Action<bool, string> check)

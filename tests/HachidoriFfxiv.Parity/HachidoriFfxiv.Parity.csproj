@@ -13,8 +13,11 @@
     <Compile Include="../../HachidoriFfxiv/Hachidori/HachidoriPayloads.cs" Link="HachidoriPayloads.cs" />
     <Compile Include="../../HachidoriFfxiv/Hachidori/WordSpans.cs" Link="WordSpans.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/DiagnosticLog.cs" Link="Host/DiagnosticLog.cs" />
+    <Compile Include="../../HachidoriFfxiv/Host/JsonUtil.cs" Link="Host/JsonUtil.cs" />
+    <Compile Include="../../HachidoriFfxiv/Host/SafeIo.cs" Link="Host/SafeIo.cs" />
     <Compile Include="../../HachidoriFfxiv/Rendering/SvgImage.cs" Link="SvgImage.cs" />
-    <Compile Include="../../HachidoriFfxiv/Hachidori/ScreenshotMedia.cs" Link="ScreenshotMedia.cs" />
+    <Compile Include="../../HachidoriFfxiv/Rendering/Css/CssColor.cs" Link="CssColor.cs" />
+    <Compile Include="../../HachidoriFfxiv/Rendering/Css/CssSheet.cs" Link="CssSheet.cs" />
     <Compile Include="../../HachidoriFfxiv/Offline/*.cs" Exclude="../../HachidoriFfxiv/Offline/OfflineMode.cs;../../HachidoriFfxiv/Offline/LocalBackend.cs" Link="Offline/%(Filename)%(Extension)" />
     <Compile Include="../../HachidoriFfxiv/Anki/*.cs" Exclude="../../HachidoriFfxiv/Anki/OfflineAnkiMiner.cs" Link="Anki/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../HachidoriFfxiv/Anki/Data/*.json" LogicalName="HachidoriFfxiv.Anki.%(Filename).json" />
