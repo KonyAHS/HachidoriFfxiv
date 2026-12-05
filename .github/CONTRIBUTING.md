@@ -19,11 +19,11 @@ By participating in this project, you agree to abide by our [Code of Conduct](CO
 
 ### Documentation & FFXIV Dictionary
 - Documentation improvements (`README.md`, `docs/`) are always welcome.
-- For the optional FFXIV JP–EN dictionary, see [dictionaries/ffxiv/README.md](dictionaries/ffxiv/README.md) for sources, attribution rules, and generator tooling.
+- For the optional FFXIV JP–EN dictionary, see [dictionaries/ffxiv/README.md](../dictionaries/ffxiv/README.md) for sources, attribution rules, and generator tooling.
 
 ## Development Setup
 
-See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the full build, native engine, and release workflow.
+See [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) for the full build, native engine, and release workflow.
 
 ### Prerequisites
 - Windows with **.NET 10 SDK**
@@ -55,17 +55,17 @@ dotnet run -c Release --project tests/HachidoriFfxiv.Parity
 ### Testing in FFXIV
 Automated offline checks do not replace testing native hover, cutscenes, screenshots, voice recording, controller mode, or real Anki saves in-game:
 - Register the built `HachidoriFfxiv.dll` (with its adjacent dependency DLLs, including `hdw_native.dll`) in Dalamud's **Dev Plugin Locations** and disable any installed release copy.
-- You can use `./deploy-local.ps1 -WhatIf` to verify deployment checks locally before replacing a running dev copy, and inspect `%APPDATA%/XIVLauncher/dalamud.log` to confirm a clean reload.
+- You can use `./scripts/deploy-local.ps1 -WhatIf` to verify deployment checks locally before replacing a running dev copy, and inspect `%APPDATA%/XIVLauncher/dalamud.log` to confirm a clean reload.
 
 ## Pull Request Guidelines
 
 1. **Fork and branch** from `main` with a descriptive branch name.
 2. **Keep PRs focused** on one logical fix or feature.
 3. **Preserve existing capabilities** — avoid regressions across Anki mining, still & animated screenshots, voice recording, pronunciation audio, NPC pictures, native chat hover, controller mode, and offline mode.
-4. **Update documentation** when changing user-facing commands, settings, or platform behavior. (Release entries in `CHANGELOG.md` and `<Version>` bumps in `HachidoriFfxiv.csproj` are managed when cutting a release.)
+4. **Update documentation** when changing user-facing commands, settings, or platform behavior. (Release entries in `docs/CHANGELOG.md` and `<Version>` bumps in `HachidoriFfxiv.csproj` are managed when cutting a release.)
 5. **Keep personal data out of Git** — never commit personal plugin configs, diagnostic exports, crash dumps, debug symbols, or copyrighted FFXIV game assets. Consider configuring a GitHub no-reply commit email.
 6. **Verify CI** — GitHub Actions runs `./build.ps1 -Verify` on pull requests against official Dalamud assemblies.
 
 ## Licensing
 
-By submitting a contribution to this repository, you agree that your work will be licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** as stated in [LICENSE](LICENSE). FFXIV names, text, and images retain their original rights and are not affiliated with Square Enix.
+By submitting a contribution to this repository, you agree that your work will be licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** as stated in [LICENSE](../LICENSE). FFXIV names, text, and images retain their original rights and are not affiliated with Square Enix.

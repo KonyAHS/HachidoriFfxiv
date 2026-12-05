@@ -132,7 +132,7 @@ Want to dig into configuration, platform fallbacks, or building from source?
 - **[FFXIV Custom Dictionary](dictionaries/ffxiv/README.md)** — Dictionary contents, installation, sources, and generator code.
 - **[Performance & Resource Use](docs/PERFORMANCE.md)** — Premade presets, cache controls, memory/CPU/GPU cost of each feature, and lighter setups for low-end PCs and Steam Deck.
 - **[Troubleshooting & Limits](docs/TROUBLESHOOTING.md)** — Common fixes, diagnostics, and privacy scope.
-- **[Changelog](CHANGELOG.md)** — Feature log for every release.
+- **[Changelog](docs/CHANGELOG.md)** — Feature log for every release.
 - **[Build & Release](docs/DEVELOPMENT.md)** — Building `hdw_native.dll`, parity tests, and packaging.
 
 ---
@@ -145,6 +145,6 @@ This plugin builds on these open-source projects (separate works under their own
 - **Built on:** [hoshidicts](https://github.com/Manhhao/hoshidicts) / [bee-san/hoshidicts](https://github.com/bee-san/hoshidicts) and [Hachidori](https://github.com/bee-san/hachidori), plus [Dalamud](https://github.com/goatcorp/Dalamud) & [XIVLauncher](https://github.com/goatcorp/FFXIVQuickLauncher), [FFXIVClientStructs](https://github.com/aers/FFXIVClientStructs), [Microsoft Edge WebView2](https://developer.microsoft.com/en-us/microsoft-edge/webview2/), and [NAudio](https://github.com/naudio/NAudio) / [NVorbis](https://github.com/NVorbis/NVorbis) / [Concentus](https://github.com/lostromb/concentus) for audio.
 - **Inspired by:** [Hachidori](https://github.com/bee-san/hachidori), [GameSentenceMiner](https://github.com/bpwhelan/GameSentenceMiner), and bee-san's [Rubi](https://github.com/bee-san/Rubi_for_vita).
 
-Dictionary data has [its own attribution](dictionaries/ffxiv/README.md#sources-and-attribution) (including [XIVAPI's datamining tables](https://github.com/xivapi/ffxiv-datamining)). Bundled library licenses are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+Dictionary data has [its own attribution](dictionaries/ffxiv/README.md#sources-and-attribution) (including [XIVAPI's datamining tables](https://github.com/xivapi/ffxiv-datamining)). Bundled library licenses are in [THIRD-PARTY-NOTICES.txt](licenses/THIRD-PARTY-NOTICES.txt).
 
 Plugin source: **GPL-3.0-or-later** ([LICENSE](LICENSE)). FFXIV names, text, and images retain their original rights. Not affiliated with Square Enix.

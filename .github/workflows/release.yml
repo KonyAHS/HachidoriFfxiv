@@ -80,7 +80,7 @@ jobs:
         run: |
           notes_file="release-notes/release-notes.md"
           if [ ! -s "$notes_file" ]; then
-            echo "::error::Missing or empty release notes for $RELEASE_TAG. Add a '## $RELEASE_TAG' feature section to CHANGELOG.md."
+            echo "::error::Missing or empty release notes for $RELEASE_TAG. Add a '## $RELEASE_TAG' feature section to docs/CHANGELOG.md."
             exit 1
           fi
           if grep -Eiq '\b(TODO|TBD|WIP|FIXME)\b' "$notes_file"; then

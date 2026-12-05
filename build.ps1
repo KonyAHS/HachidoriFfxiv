@@ -39,7 +39,7 @@ if ($IfChanged -and $Verify -and $taskInputStamp -and (Test-Path -LiteralPath $t
     $taskUnchanged = $taskPrevious.inputs -eq $taskInputStamp -and
         @($taskStampOutputs | Where-Object { -not $taskOutputs[$_] -or $taskOutputs[$_] -ne $taskPrevious.outputs.$_ }).Count -eq 0
     if ($taskUnchanged) {
-        Write-Host "Build and regression checks already passed for this checkout ($($taskPrevious.verifiedAt)); skipping. Omit -IfChanged (deploy-local.ps1 -Rebuild) to force."
+        Write-Host "Build and regression checks already passed for this checkout ($($taskPrevious.verifiedAt)); skipping. Omit -IfChanged (scripts/deploy-local.ps1 -Rebuild) to force."
         return
     }
 }
@@ -70,7 +70,7 @@ try {
     $taskDeps = Get-Content -LiteralPath (Join-Path $taskOutput 'HachidoriFfxiv.deps.json') -Raw | ConvertFrom-Json
     $taskRuntime = $taskDeps.targets.PSObject.Properties[$taskDeps.runtimeTarget.name].Value
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $taskOutput
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $taskOutput
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'licenses/THIRD-PARTY-NOTICES.txt') -Destination $taskOutput
     $taskPackageFiles = @('HachidoriFfxiv.json', 'HachidoriFfxiv.deps.json', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'hdw_native.dll', 'hdw_native.json', 'WebView2Loader.dll')
     foreach ($taskLibrary in $taskRuntime.PSObject.Properties) {
         foreach ($taskAsset in $taskLibrary.Value.runtime.PSObject.Properties) {

@@ -16,7 +16,7 @@ function Get-TaskFullVersion([string]$taskValue) {
 if ($Tag -cnotmatch '^v\d+(\.\d+){1,3}$' -or (Get-TaskFullVersion $Tag.Substring(1)) -ne (Get-TaskFullVersion $taskManifest.AssemblyVersion)) {
     throw "Tag $Tag must match the plugin version $($taskManifest.AssemblyVersion), e.g. v2.0 or v2.0.0.0."
 }
-# Every release must have a curated description of features in CHANGELOG.md.
+# Every release must have a curated description of features in docs/CHANGELOG.md.
 $notesParams = @{
     Tag        = $Tag
     Repository = $Repository
