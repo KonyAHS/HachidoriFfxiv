@@ -12,6 +12,7 @@ using HachidoriFfxiv.Media;
 using HachidoriFfxiv.Offline;
 using HachidoriFfxiv.Publishing;
 using HachidoriFfxiv.Rendering.Css;
+using HachidoriFfxiv.Vocab;
 using HachidoriFfxiv.WebView;
 
 namespace HachidoriFfxiv.Ui;
@@ -63,6 +64,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private readonly Action<string?>? openSearchSample;
     private readonly WebViewPopupController? webView;
     private readonly GamepadNavigator? gamepad;
+    private readonly MiningHighlightService? highlights;
     private readonly ConnectionDoctor doctor;
     private readonly AnkiFieldMapper ankiMapper;
     private readonly KeybindsTab keybindsTab;
@@ -73,7 +75,8 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private readonly FileDialogManager fileDialog = new();
 
     private string searchQuery = string.Empty, zipPathInput = string.Empty;
-    private string? pendingSelectTab, confirmResetTab, mediaTest, exportedLog, yomitanNotice, lastYomitanJson, gsmNotice, ffmpegDownloadStatus;
+    private string? pendingSelectTab, confirmResetTab, mediaTest, jitenTest, exportedLog, yomitanNotice, lastYomitanJson, gsmNotice, ffmpegDownloadStatus;
+    private bool jitenTesting, jitenTestError;
     private YomitanSettingsImport? lastYomitanImport;
     private ExpiringNotice resetNotice, dictionaryNotice;
     private bool confirmResetSetup, confirmClearStats, yomitanImporting, yomitanNoticeIsError, gsmImporting, gsmNoticeIsError, gsmImportedCardMapping, ffmpegDownloading, confirmRemoveOffline, customPublishSources, customPublishPort, keyRecorderDrawnThisFrame, keybindsTabDrawnThisFrame;
@@ -86,13 +89,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
         Configuration config, HachidoriService service, OfflineMode? offline, Fonts fonts, NativeTextHover nativeHover,
         TextPublisher publisher, PopupThemeProvider themes, MediaMiner media, Func<string> exportLogs,
         Action? openStats = null, Action<string?>? openSearchSample = null, Action? openReader = null, Action? openPictures = null,
-        WebViewPopupController? webView = null, Action? triggerFreezeFrame = null, GamepadNavigator? gamepad = null, Action? clearStats = null)
+        WebViewPopupController? webView = null, Action? triggerFreezeFrame = null, GamepadNavigator? gamepad = null, Action? clearStats = null,
+        MiningHighlightService? highlights = null)
         : base("Hachidori Settings##hachidori-ffxiv-config")
     {
         (this.config, this.service, this.offline, this.fonts, this.nativeHover, this.publisher, this.themes, this.media, this.exportLogs) =
             (config, service, offline, fonts, nativeHover, publisher, themes, media, exportLogs);
-        (this.openStats, this.openSearchSample, this.openReader, this.openPictures, this.webView, this.triggerFreezeFrame, this.gamepad, this.clearStats) =
-            (openStats, openSearchSample, openReader, openPictures, webView, triggerFreezeFrame, gamepad, clearStats);
+        (this.openStats, this.openSearchSample, this.openReader, this.openPictures, this.webView, this.triggerFreezeFrame, this.gamepad, this.clearStats, this.highlights) =
+            (openStats, openSearchSample, openReader, openPictures, webView, triggerFreezeFrame, gamepad, clearStats, highlights);
         doctor = new ConnectionDoctor(config, service, offline, media, webView);
         ankiMapper = new AnkiFieldMapper(config, service, media, () => Changed(true), StartBrowseYomitanSettingsImport, () => ImportGsmSettings());
         keybindsTab = new KeybindsTab(config, Changed, DrawKeyboardMouseKeybinds);
@@ -130,7 +134,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
             {
                 DrawTab(SetupTab, null, DrawSetupTab, scale);
                 DrawTab(PopupTab, () => { config.ResetPopupDefaults(); config.ResetThemeDefaults(); Changed(true); }, DrawPopupTab, scale);
-                DrawTab(MiningTab, () => { config.ResetMiningDefaults(); media.RefreshFfmpegPath(); ApplyPerformanceChange(); }, DrawMiningTab, scale);
+                DrawTab(MiningTab, () => { config.ResetMiningDefaults(); media.RefreshFfmpegPath(); highlights?.NotifySettingsChanged(); ApplyPerformanceChange(); }, DrawMiningTab, scale);
                 DrawTab(ReaderTab, () => { config.ResetReaderDefaults(); config.ResetCaptureDefaults(); Changed(true); }, DrawReaderTab, scale);
                 DrawTab(PerformanceTab, () => { config.ResetPerformanceDefaults(); ApplyPerformanceChange(); }, DrawPerformanceTab, scale);
                 DrawTab(WebSocketsTab, () => { config.ResetPublishDefaults(); Changed(true); }, DrawWebSocketsTab, scale);
@@ -477,5 +481,19 @@ public sealed partial class ConfigWindow : Window, IDisposable
                 : $"TTS OK: {audio.Length / 1024} KB {ext}.";
         }
         catch (Exception ex) { mediaTest = $"TTS failed: {ex.Message}"; }
+    }
+
+    private async Task TestJitenAsync()
+    {
+        if (highlights is null || jitenTesting) return;
+        (jitenTesting, jitenTest, jitenTestError) = (true, "Testing Jiten.moe connection…", false);
+        try
+        {
+            var (ok, msg) = await highlights.Jiten.PingAsync().ConfigureAwait(false);
+            (jitenTest, jitenTestError) = (msg, !ok);
+            if (ok) highlights.NotifySettingsChanged();
+        }
+        catch (Exception ex) { (jitenTest, jitenTestError) = ($"Jiten test failed: {ex.Message}", true); }
+        finally { jitenTesting = false; }
     }
 }

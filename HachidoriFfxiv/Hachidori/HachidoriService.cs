@@ -40,6 +40,8 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
     internal HttpClient Http => http;
     public HachidoriLink Link { get; }
     public event Action? CacheCleared;
+    public event Action<string, string>? WordMined;
+    public void NotifyWordMined(string expression, string reading) { if (!string.IsNullOrWhiteSpace(expression)) WordMined?.Invoke(expression, reading ?? string.Empty); }
 
     public void AttachOffline(IOfflineDictionaryBackend? localBackend, IOfflineAnkiMiner? ankiMiner)
     {

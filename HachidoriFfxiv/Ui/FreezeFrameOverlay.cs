@@ -10,6 +10,7 @@ using HachidoriFfxiv.Capture;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Rendering;
 using HachidoriFfxiv.Rendering.Css;
+using HachidoriFfxiv.Vocab;
 
 namespace HachidoriFfxiv.Ui;
 
@@ -25,6 +26,7 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
     private readonly HachidoriService service;
     private readonly PopupManager popups;
     private readonly Action<string> openSearch;
+    private readonly MiningHighlightService? highlights;
     private readonly List<IDalamudTextureWrap> deferredTextureDisposals = new();
 
     private bool active, capturing, regionsCaptured, needViewportCapture, showRegionOutlines = true;
@@ -37,10 +39,10 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
     private VirtualKey suppressedVirtualKey = VirtualKey.NO_KEY;
     private int suppressedOsVk;
 
-    public FreezeFrameOverlay(Configuration config, NativeTextHover nativeHover, HachidoriService service, PopupManager popups, Action<string> openSearch)
+    public FreezeFrameOverlay(Configuration config, NativeTextHover nativeHover, HachidoriService service, PopupManager popups, Action<string> openSearch, MiningHighlightService? highlights = null)
         : base("##hachidori-freeze-frame-backdrop", BackdropFlags, forceMainWindow: true)
     {
-        (this.config, this.nativeHover, this.service, this.popups, this.openSearch) = (config, nativeHover, service, popups, openSearch);
+        (this.config, this.nativeHover, this.service, this.popups, this.openSearch, this.highlights) = (config, nativeHover, service, popups, openSearch, highlights);
         RespectCloseHotkey = ForceMainWindow = InhibitAtkCollision = DisableWindowSounds = DisableFadeInFadeOut = true;
         AllowPinning = AllowClickthrough = ShowCloseButton = false;
         BgAlpha = 0f;
@@ -217,6 +219,13 @@ public sealed class FreezeFrameOverlay : Window, IDisposable
             var (origin, clipMin, clipMax) = (region.Min + vp.Pos, region.ClipMin + vp.Pos, region.ClipMax + vp.Pos);
             if (showRegionOutlines && region.IsTooltip)
                 draw.AddRect(clipMin - new Vector2(2f), clipMax + new Vector2(2f), (accent & 0x00FFFFFF) | 0x48000000, 3f, ImDrawFlags.None, 1f);
+
+            if (highlights is { Active: true } hlSvc && !GameUiHeuristics.IsHudAddon(region.Addon))
+            {
+                var wordSpans = hlSvc.GetHighlights(region.Block.ScanText);
+                if (wordSpans.Count > 0)
+                    RichText.DrawNativeHighlights(draw, region.Layout.Cells, wordSpans, origin, region.Scale, clipMin, clipMax);
+            }
 
             if (popups.HighlightFor(region.Block, 0) is { } hl)
             {

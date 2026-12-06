@@ -47,6 +47,7 @@ await PublishChecks.Run(Check);
 await OfflineChecks.Run(Check);
 await AnkiChecks.RunAsync(Check);
 StatsChecks.Run(Check);
+await VocabChecks.RunAsync(Check);
 await WebViewChecks.RunAsync(Check);
 await SecurityChecks.RunAsync(Check);
 await StressRegressionChecks.RunAsync(Check);

@@ -5,6 +5,8 @@ using Dalamud.Interface.Utility.Raii;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Media;
 using HachidoriFfxiv.Offline;
+using HachidoriFfxiv.Rendering;
+using HachidoriFfxiv.Vocab;
 
 namespace HachidoriFfxiv.Ui;
 
@@ -164,9 +166,115 @@ public sealed partial class ConfigWindow
             if (Advanced) { AdvancedDivider(); S("anki-url", "anki-key"); }
         }, ConfigStyle.Primary, ankiMapper.Connected ? "READY" : "OFFLINE", ankiMapper.Connected ? ConfigStyle.Good : ConfigStyle.Emphasis, defaultOpen: !keepGsm);
 
+        var hlPill = !config.MiningHighlightEnabled ? "OFF"
+            : config.MiningHighlightSource switch { VocabHighlightSource.Jiten => "JITEN", VocabHighlightSource.Anki => "ANKI", _ => "JITEN + ANKI" };
+        ConfigStyle.Card("mining-highlights", "Word Highlighting (i+1 & Jiten.moe)", DrawHighlightSection, ConfigStyle.Primary,
+            hlPill, !config.MiningHighlightEnabled ? ConfigStyle.Muted : highlights is { Active: true } ? ConfigStyle.Good : ConfigStyle.Emphasis,
+            defaultOpen: config.MiningHighlightEnabled,
+            subtitle: "Highlight i+1 and unknown mining targets in dialogue, backlog, reader, and menus (/hachidori highlight).");
+
         ConfigStyle.Card("mining-translation", "AI Sentence Translation", DrawTranslationSection, ConfigStyle.Primary,
             config.TranslationEnabled ? "ON" : "OFF", config.TranslationEnabled ? ConfigStyle.Good : ConfigStyle.Muted, defaultOpen: config.TranslationEnabled);
         if (mediaTest is not null) { ImGui.Spacing(); ImGui.TextColored(mediaTest.Contains("failed", StringComparison.OrdinalIgnoreCase) ? ConfigStyle.Bad : ConfigStyle.Good, mediaTest); }
+    }
+
+    private void DrawHighlightSection()
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        ConfigStyle.KeySetting(() => Toggle("Enable i+1 & unknown word highlighting", config.MiningHighlightEnabled, v => { config.MiningHighlightEnabled = v; highlights?.NotifySettingsChanged(); }));
+        if (!config.MiningHighlightEnabled) return;
+
+        using var indent = ImRaii.PushIndent();
+        S("hl-src", "hl-mode", "hl-style");
+
+        var usesJiten = config.MiningHighlightSource is VocabHighlightSource.Jiten or VocabHighlightSource.JitenAndAnki;
+        var usesAnki = config.MiningHighlightSource is VocabHighlightSource.Anki or VocabHighlightSource.JitenAndAnki;
+
+        if (usesJiten)
+        {
+            ImGui.Spacing();
+            S("jiten-key");
+            var testLabel = jitenTesting ? "Testing…" : "Test Jiten";
+            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(testLabel), 8 * scale);
+            using (ImRaii.Disabled(jitenTesting))
+                if (ImGui.SmallButton(testLabel)) _ = TestJitenAsync();
+            if (string.IsNullOrWhiteSpace(config.JitenApiKey))
+                ImGui.TextColored(ConfigStyle.Emphasis, "Paste your API key from the bottom of jiten.moe → Settings.");
+            else if (jitenTest is not null)
+                ImGui.TextColored(jitenTestError ? ConfigStyle.Bad : ConfigStyle.Good, jitenTest);
+            else if (highlights?.Jiten.LastError is { Length: > 0 } jErr)
+                ImGui.TextColored(ConfigStyle.Emphasis, jErr);
+        }
+
+        if (usesAnki && highlights is not null)
+        {
+            ImGui.Spacing();
+            var syncing = highlights.Anki.Syncing;
+            var syncLabel = syncing ? "Syncing Anki…" : "Sync Anki known words";
+            using (ImRaii.Disabled(syncing))
+                if (ImGui.SmallButton(syncLabel)) _ = highlights.Anki.StartSync();
+            UiLayout.FlowSameLine(140 * scale, 8 * scale);
+            if (highlights.Anki.LastError is { Length: > 0 } aErr) ImGui.TextColored(ConfigStyle.Bad, aErr);
+            else if (highlights.Anki.SyncedCount > 0) ImGui.TextColored(ConfigStyle.Good, $"{highlights.Anki.SyncedCount:N0} known words synced");
+            else ImGui.TextDisabled("Not synced yet (syncs automatically via AnkiConnect)");
+        }
+
+        ImGui.Spacing();
+        ConfigStyle.Grid("##hl-scope-grid", 220f,
+            () =>
+            {
+                Toggle("Highlight in menus & other UI", config.MiningHighlightMenus, v => config.MiningHighlightMenus = v);
+                HelpMarker("Also underline/highlight unknown words in open menus, quest logs, and tooltips. Controller auto-focus still ignores random menus.");
+                Toggle("Highlight in chat log", config.MiningHighlightChat, v => config.MiningHighlightChat = v);
+            },
+            () =>
+            {
+                Toggle("Auto-focus in controller mode", config.ControllerAutoFocusMiningTarget, v => config.ControllerAutoFocusMiningTarget = v);
+                HelpMarker("Automatically jumps the controller cursor to the first i+1 or unknown word when entering controller mode. Only targets dialogue, subtitles, battle talk, speech bubbles, or backlog — never random menus.");
+            });
+
+        if (!Advanced) return;
+        AdvancedDivider();
+        if (usesJiten) S("jiten-url");
+        if (usesAnki) S("anki-known-q");
+        S("hl-max-freq");
+        ConfigStyle.Grid("##hl-adv-flags", 210f,
+            () =>
+            {
+                Toggle("Highlight Due & Leeches (Jiten)", config.MiningHighlightDueAndLeeches, v => { config.MiningHighlightDueAndLeeches = v; highlights?.NotifySettingsChanged(); });
+                Toggle("Highlight Learning / Young (Jiten)", config.MiningHighlightLearning, v => { config.MiningHighlightLearning = v; highlights?.NotifySettingsChanged(); });
+            },
+            () =>
+            {
+                Toggle("Ignore proper nouns (Jiten)", config.MiningHighlightIgnoreProperNouns, v => { config.MiningHighlightIgnoreProperNouns = v; highlights?.NotifySettingsChanged(); });
+            });
+        ImGui.Spacing();
+        DrawHighlightColorPicker("i+1 target color", () => config.MiningHighlightIPlusOneColor, v => config.MiningHighlightIPlusOneColor = v, Defaults.MiningHighlightIPlusOneColor);
+        DrawHighlightColorPicker("Unknown word color", () => config.MiningHighlightUnknownColor, v => config.MiningHighlightUnknownColor = v, Defaults.MiningHighlightUnknownColor);
+        if (config.MiningHighlightDueAndLeeches) DrawHighlightColorPicker("Due / Leech color", () => config.MiningHighlightDueColor, v => config.MiningHighlightDueColor = v, Defaults.MiningHighlightDueColor);
+        if (config.MiningHighlightLearning) DrawHighlightColorPicker("Learning color", () => config.MiningHighlightLearningColor, v => config.MiningHighlightLearningColor = v, Defaults.MiningHighlightLearningColor);
+        ImGui.Spacing();
+        if (ImGui.SmallButton("Clear highlight cache")) { highlights?.ClearCache(); jitenTest = "Cleared cached Jiten/highlight parses."; jitenTestError = false; }
+        if (highlights is not null) { ImGui.SameLine(0, 8 * scale); ImGui.TextDisabled($"{highlights.CachedParseCount} cached texts · {highlights.Anki.SessionMinedCount} mined this session"); }
+    }
+
+    private void DrawHighlightColorPicker(string label, Func<uint> get, Action<uint> set, uint fallback)
+    {
+        var col = ImGui.ColorConvertU32ToFloat4(get());
+        var rgb = new Vector3(col.X, col.Y, col.Z);
+        if (ImGui.ColorEdit3(label, ref rgb, ImGuiColorEditFlags.NoInputs))
+        {
+            set(ImGui.ColorConvertFloat4ToU32(new Vector4(rgb.X, rgb.Y, rgb.Z, 1f)));
+            config.Save();
+            highlights?.NotifySettingsChanged();
+        }
+        if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
+        {
+            set(fallback);
+            config.Save();
+            highlights?.NotifySettingsChanged();
+        }
+        UiLayout.Tooltip("Right-click swatch to reset to default color.");
     }
 
     private void DrawTranslationSection()
@@ -295,7 +403,7 @@ public sealed partial class ConfigWindow
                 () => Cell("WebView2 Process", est.WebViewMb > 0 ? $"~{est.WebViewMb} MB" : "Off (0 MB)", est.WebViewMb > 0 ? ConfigStyle.Secondary : ConfigStyle.Good, est.WebViewMb > 0 ? "Separate OS process" : "Using built-in ImGui"),
                 () => Cell("Live Cached Items", $"{service.LookupCacheCount} lookups · {service.AudioCacheCount} audio", null, $"{shots} shots ({ConfigStyle.FormatBytes(shotBytes)}) · {clips} clips ({ConfigStyle.FormatBytes(clipBytes)}) · {replays} voices ({ConfigStyle.FormatBytes(replayBytes)})"));
             ImGui.Spacing();
-            if (ConfigStyle.AccentButton("Clear All Caches Now", ConfigStyle.Emphasis)) { service.ClearCache(); media.ClearCaches(); resetNotice.Set("Cleared lookup, audio, screenshot, voice replay, and clip caches."); }
+            if (ConfigStyle.AccentButton("Clear All Caches Now", ConfigStyle.Emphasis)) { service.ClearCache(); media.ClearCaches(); highlights?.ClearCache(); resetNotice.Set("Cleared lookup, audio, screenshot, voice replay, clip, and highlight caches."); }
         }, ConfigStyle.Primary, $"~{est.TotalMb} MB EST.", ConfigStyle.Secondary);
 
         ConfigStyle.Card("perf-quick", "Quick Performance Controls", () =>

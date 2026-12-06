@@ -26,6 +26,10 @@ public sealed record DictionaryImage(string Dictionary, string Path, string Labe
 public readonly record struct SizedFontRung(ImFontPtr Font, float Scale);
 public readonly record struct TextHit(RichBlock Block, int CharIndex, Vector2 Min, Vector2 Max);
 
+public enum WordHighlightKind : byte { IPlusOne = 1, Unknown = 2, DueOrLeech = 3, Learning = 4 }
+public enum HighlightDrawStyle : byte { Underline = 0, SoftFill = 1, Both = 2 }
+public readonly record struct TextHighlightSpan(int Start, int End, WordHighlightKind Kind, uint ColorAbgr, HighlightDrawStyle Style);
+
 public sealed class RichRun
 {
     public string Text = string.Empty;
@@ -192,7 +196,7 @@ public static unsafe class RichText
         return (best.Font, baseSize * best.Scale);
     }
 
-    public static TextHit? Draw(RichBlock block, float width, (int Start, int End)? highlight = null, bool hitTest = true)
+    public static TextHit? Draw(RichBlock block, float width, (int Start, int End)? highlight = null, bool hitTest = true, IReadOnlyList<TextHighlightSpan>? wordHighlights = null)
     {
         var (font, baseSize) = (ImGui.GetFont(), ImGui.GetFontSize());
         width = MathF.Max(width, baseSize * 2);
@@ -222,6 +226,8 @@ public static unsafe class RichText
             if (run.Background != 0) drawList.AddRectFilled(min, max, run.Background, rounding);
             if (run.ChipBorder != 0) drawList.AddRect(min, max, run.ChipBorder, rounding, ImDrawFlags.None, MathF.Max(1f, deco.Size / 14f));
         }
+
+        if (wordHighlights is { Count: > 0 }) DrawWordHighlights(drawList, layout, origin, wordHighlights);
 
         if (highlight is { } hl && hl.End > hl.Start)
         {
@@ -267,6 +273,78 @@ public static unsafe class RichText
     public static List<(int Index, Vector2 Min, Vector2 Max)> GlyphRects(RichBlock block) =>
         block.CachedLayout is not { } layout || block.LastDrawnFrame < ImGui.GetFrameCount() - 1 ? []
         : layout.Glyphs.Select(g => { var l = layout.Lines[g.Line]; return (g.CharIndex, block.LastOrigin + new Vector2(g.X, l.Top + l.RubyHeight), block.LastOrigin + new Vector2(g.X + g.W, l.Top + l.Height)); }).ToList();
+
+    private static void DrawWordHighlights(ImDrawListPtr drawList, RichBlock.Layout layout, Vector2 origin, IReadOnlyList<TextHighlightSpan> spans)
+    {
+        var glyphs = layout.Glyphs;
+        if (glyphs.Count == 0) return;
+        for (var s = 0; s < spans.Count; s++)
+        {
+            var span = spans[s];
+            if (span.End <= span.Start || span.ColorAbgr == 0) continue;
+            var hasSeg = false;
+            var segLine = -1;
+            Vector2 segMin = default, segMax = default;
+            for (var i = 0; i < glyphs.Count; i++)
+            {
+                var g = glyphs[i];
+                if (g.CharIndex < span.Start || g.CharIndex >= span.End) continue;
+                var l = layout.Lines[g.Line];
+                Vector2 gMin = new(origin.X + g.X, origin.Y + l.Top + l.RubyHeight), gMax = new(origin.X + g.X + g.W, origin.Y + l.Top + l.Height);
+                if (!hasSeg) { hasSeg = true; segLine = g.Line; (segMin, segMax) = (gMin, gMax); }
+                else if (g.Line == segLine) (segMin, segMax) = (Vector2.Min(segMin, gMin), Vector2.Max(segMax, gMax));
+                else { PaintWordHighlightSegment(drawList, segMin, segMax, span); segLine = g.Line; (segMin, segMax) = (gMin, gMax); }
+            }
+            if (hasSeg) PaintWordHighlightSegment(drawList, segMin, segMax, span);
+        }
+    }
+
+    /// <summary>Draws i+1 / vocabulary highlight spans over native FFXIV text cells, merging glyphs per visual line.</summary>
+    public static void DrawNativeHighlights(ImDrawListPtr drawList, IReadOnlyList<NativeTextLayout.Cell> cells, IReadOnlyList<TextHighlightSpan> spans,
+        Vector2 origin, Vector2 scale, Vector2 clipMin, Vector2 clipMax)
+    {
+        if (cells.Count == 0 || spans.Count == 0) return;
+        for (var s = 0; s < spans.Count; s++)
+        {
+            var span = spans[s];
+            if (span.End <= span.Start || span.ColorAbgr == 0) continue;
+            var hasSeg = false;
+            Vector2 segMin = default, segMax = default;
+            for (var i = 0; i < cells.Count; i++)
+            {
+                var c = cells[i];
+                if (c.Index < span.Start || c.Index >= span.End) continue;
+                var (gMin, gMax) = (Vector2.Max(origin + c.Min * scale, clipMin), Vector2.Min(origin + c.Max * scale, clipMax));
+                if (gMax.X <= gMin.X || gMax.Y <= gMin.Y) continue;
+                if (!hasSeg) { hasSeg = true; (segMin, segMax) = (gMin, gMax); continue; }
+                var tol = MathF.Max(4f, MathF.Max(segMax.Y - segMin.Y, gMax.Y - gMin.Y) * 0.5f);
+                if (MathF.Abs((gMin.Y + gMax.Y) * 0.5f - (segMin.Y + segMax.Y) * 0.5f) <= tol)
+                    (segMin, segMax) = (Vector2.Min(segMin, gMin), Vector2.Max(segMax, gMax));
+                else { PaintWordHighlightSegment(drawList, segMin, segMax, span); (segMin, segMax) = (gMin, gMax); }
+            }
+            if (hasSeg) PaintWordHighlightSegment(drawList, segMin, segMax, span);
+        }
+    }
+
+    private static void PaintWordHighlightSegment(ImDrawListPtr drawList, Vector2 min, Vector2 max, TextHighlightSpan span)
+    {
+        var height = max.Y - min.Y;
+        var baseColor = span.ColorAbgr;
+        if (span.Style is HighlightDrawStyle.SoftFill or HighlightDrawStyle.Both)
+        {
+            var fillAlpha = span.Kind == WordHighlightKind.IPlusOne ? (span.Style == HighlightDrawStyle.Both ? 0.22f : 0.28f) : (span.Style == HighlightDrawStyle.Both ? 0.14f : 0.20f);
+            var fillCol = (baseColor & 0x00FFFFFFu) | ((uint)Math.Clamp(MathF.Round(fillAlpha * 255f), 0f, 255f) << 24);
+            drawList.AddRectFilled(min, max, fillCol, MathF.Min(3f, height * 0.18f));
+        }
+        if (span.Style is HighlightDrawStyle.Underline or HighlightDrawStyle.Both)
+        {
+            var thickness = span.Kind == WordHighlightKind.IPlusOne ? MathF.Max(2.2f, height / 10f) : MathF.Max(1.6f, height / 13f);
+            var lineAlpha = span.Kind == WordHighlightKind.IPlusOne ? 0.95f : 0.80f;
+            var lineCol = (baseColor & 0x00FFFFFFu) | ((uint)Math.Clamp(MathF.Round(lineAlpha * 255f), 0f, 255f) << 24);
+            var y = max.Y + MathF.Max(0.5f, thickness * 0.35f);
+            drawList.AddLine(new Vector2(min.X, y), new Vector2(max.X, y), lineCol, thickness);
+        }
+    }
 
     public static float Measure(ImFontPtr font, float size, string text) => Measure(font, (nint)font.Handle, size, text);
 

@@ -7,6 +7,7 @@ using HachidoriFfxiv.Capture;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Rendering;
 using HachidoriFfxiv.Rendering.Css;
+using HachidoriFfxiv.Vocab;
 
 namespace HachidoriFfxiv.Ui;
 
@@ -15,13 +16,6 @@ public sealed class GamepadNavigator : IDisposable
 {
     private const double RepeatDelay = 0.40, RepeatRate = 0.15;
     private static readonly GamepadButtons[] AllButtons = Enum.GetValues<GamepadButtons>().Where(static b => b != GamepadButtons.None).ToArray();
-    private static readonly HashSet<string> HudAddons = new(StringComparer.Ordinal)
-    {
-        "ScenarioTree", "_ToDoList", "_NaviMap", "_Exp", "_ParameterWidget", "_MainCommand", "_Money", "_BagWidget",
-        "_Status", "_StatusCustom0", "_StatusCustom1", "_StatusCustom2", "_StatusCustom3", "ServerInfo", "MiniMap",
-        "_LocationTitle", "_ActionBar", "_ActionCross", "_ActionDoubleCrossL", "_ActionDoubleCrossR",
-        "ChatLog", "ChatLogPanel_0", "ChatLogPanel_1", "ChatLogPanel_2", "ChatLogPanel_3", "NowLoading", "FadeBack", "FadeMiddle", "EventFade",
-    };
 
     private readonly Configuration config;
     private readonly PopupManager popups;
@@ -29,6 +23,7 @@ public sealed class GamepadNavigator : IDisposable
     private readonly HachidoriService service;
     private readonly TextCapture capture;
     private readonly DialogueBacklog backlog;
+    private readonly MiningHighlightService? highlights;
     private readonly Action? toggleBlur;
 
     private readonly ControllerTriggerState triggerState = new(), quickReplayTriggerState = new(), blurToggleTriggerState = new();
@@ -43,20 +38,21 @@ public sealed class GamepadNavigator : IDisposable
     private readonly List<string> stopAddons = new();
     private readonly List<bool> stopBodies = new();
     private readonly List<IReadOnlyList<(int Index, Vector2 Min, Vector2 Max)>> stopCells = new();
+    private readonly List<AutoFocusStopCandidate> autoFocusCandidates = new(64);
 
     private GamepadButtons previous;
-    private bool toggleKeyWasDown, replayKeyWasDown, blurToggleKeyWasDown, seenText, pendingAutoBacklogCheck, unfocus, wordMode;
+    private bool toggleKeyWasDown, replayKeyWasDown, blurToggleKeyWasDown, seenText, pendingAutoBacklogCheck, pendingAutoFocusOnEnter, unfocus, wordMode;
     private DateTime? noTextSince;
-    private DateTime lastScroll = DateTime.MinValue, lastPointerMoved = DateTime.MinValue;
+    private DateTime lastScroll = DateTime.MinValue, lastPointerMoved = DateTime.MinValue, autoFocusDeadlineUtc = DateTime.MinValue;
     private Vector2 lastPointer = new(-10000), virtualPointer = new(-10000);
     private long trackedLiveLineId;
     private int trackedLiveCharIndex, level;
     private ControllerHintsPosition? lastAutoHintsSlot;
     private float lastBottomHintsReserve;
 
-    public GamepadNavigator(Configuration config, PopupManager popups, NativeTextHover nativeHover, HachidoriService service, TextCapture capture, DialogueBacklog backlog, Action? toggleBlur = null)
+    public GamepadNavigator(Configuration config, PopupManager popups, NativeTextHover nativeHover, HachidoriService service, TextCapture capture, DialogueBacklog backlog, Action? toggleBlur = null, MiningHighlightService? highlights = null)
     {
-        (this.config, this.popups, this.nativeHover, this.service, this.capture, this.backlog, this.toggleBlur) = (config, popups, nativeHover, service, capture, backlog, toggleBlur);
+        (this.config, this.popups, this.nativeHover, this.service, this.capture, this.backlog, this.toggleBlur, this.highlights) = (config, popups, nativeHover, service, capture, backlog, toggleBlur, highlights);
         wordMode = config.ControllerStartInWordMode;
     }
 
@@ -92,6 +88,8 @@ public sealed class GamepadNavigator : IDisposable
         cursor.Clear(); cursor.Add((null, -1));
         (noTextSince, seenText, lastAutoHintsSlot, lastBottomHintsReserve, Notice) = (null, false, null, 0f, null);
         pendingAutoBacklogCheck = !openBacklog && config.ControllerAutoOpenBacklog;
+        pendingAutoFocusOnEnter = config.ControllerAutoFocusMiningTarget && highlights is { Active: true };
+        autoFocusDeadlineUtc = DateTime.UtcNow.AddMilliseconds(700);
         scanState.Reset();
         nativeHover.ControllerScan = popups.ControllerActive = true;
         if (!config.ControllerAutoScan) popups.CloseAll();
@@ -99,13 +97,14 @@ public sealed class GamepadNavigator : IDisposable
         if (config.ControllerUseTouchpad) touchpad.Start();
         wordMode = config.ControllerStartInWordMode;
         if (openBacklog) backlog.OpenAtOffset(IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0);
+        if (backlog.Open && backlog.SelectedLine is { } sel) highlights?.Prewarm(sel.Text);
         SyncButtonReleaseGuards(ReadButtons());
     }
 
     public void Exit()
     {
         if (!Active) return;
-        Active = pendingAutoBacklogCheck = false;
+        Active = pendingAutoBacklogCheck = pendingAutoFocusOnEnter = false;
         backlog.Close();
         (trackedLiveLineId, trackedLiveCharIndex, lastAutoHintsSlot, lastBottomHintsReserve) = (0, 0, null, 0f);
         touchpad.Stop();
@@ -195,7 +194,7 @@ public sealed class GamepadNavigator : IDisposable
             var targets = nativeHover.Targets();
             if (ControllerBacklogState.ShouldAutoOpenOnEnter(config.ControllerAutoOpenBacklog, IsInCutscene(),
                     targets.Any(static t => IsDialogueAddon(t.Addon)),
-                    targets.Any(static t => !string.IsNullOrEmpty(t.Addon) && !HudAddons.Contains(t.Addon) && !IsDialogueAddon(t.Addon)),
+                    targets.Any(static t => !string.IsNullOrEmpty(t.Addon) && !GameUiHeuristics.IsHudAddon(t.Addon) && !IsDialogueAddon(t.Addon)),
                     backlog.LineCount) && backlog.OpenAtOffset(0, autoOpened: true))
                 ResetForBacklogSwitch();
         }
@@ -209,7 +208,7 @@ public sealed class GamepadNavigator : IDisposable
 
         if (HasBound(pressed, config.ControllerHistoryButton))
         {
-            pendingAutoBacklogCheck = false;
+            pendingAutoBacklogCheck = pendingAutoFocusOnEnter = false;
             if (backlog.Open) CloseBacklogToLive();
             else if (backlog.OpenAtOffset(IsLiveDialogueVisible() && backlog.LineCount >= 2 ? 1 : 0)) ResetForBacklogSwitch();
             else Notice = "No dialogue history yet";
@@ -241,6 +240,10 @@ public sealed class GamepadNavigator : IDisposable
         seenText = true; noTextSince = null; Notice = null;
         var current = FindCurrent(stops);
         if (level == 0 && backlog.Open && backlog.State.ConsumePendingSnap(stops) is { } snapped) current = snapped;
+        if (pendingAutoFocusOnEnter && level == 0 && (backlog.Open || nativeHover.HasControllerScanSnapshot))
+        {
+            if (TryResolveAutoFocus(stops, now) is { } autoIdx) current = autoIdx;
+        }
 
         var moved = false;
         if (Repeat("left", Has(raw, GamepadButtons.DpadLeft), now)) { current = CursorMoves.Horizontal(stops, current, -1); moved = true; }
@@ -249,20 +252,21 @@ public sealed class GamepadNavigator : IDisposable
         {
             var nextUp = CursorMoves.Vertical(stops, current, -1);
             if (nextUp != current) { current = nextUp; moved = true; }
-            else if (level == 0 && backlog.Open && backlog.StepLine(-1, stops[current].Center.X)) { OnBacklogLineChanged(); DrawHints(); return; }
+            else if (level == 0 && backlog.Open && backlog.StepLine(-1, stops[current].Center.X)) { pendingAutoFocusOnEnter = false; OnBacklogLineChanged(); DrawHints(); return; }
             else if (level == 0 && !backlog.Open && IsDialogueAddon(StopAddon(stops[current])) && backlog.LineCount >= 2
                      && backlog.OpenAtOffset(1, snap: BacklogSnapEdge.BottomNearestX, snapX: stops[current].Center.X))
-                { ResetForBacklogSwitch(); DrawHints(); return; }
+                { pendingAutoFocusOnEnter = false; ResetForBacklogSwitch(); DrawHints(); return; }
         }
         if (Repeat("down", Has(raw, GamepadButtons.DpadDown), now))
         {
             var nextDown = CursorMoves.Vertical(stops, current, 1);
             if (nextDown != current) { current = nextDown; moved = true; }
-            else if (level == 0 && backlog.Open && backlog.StepLine(1, stops[current].Center.X)) { OnBacklogLineChanged(); DrawHints(); return; }
+            else if (level == 0 && backlog.Open && backlog.StepLine(1, stops[current].Center.X)) { pendingAutoFocusOnEnter = false; OnBacklogLineChanged(); DrawHints(); return; }
         }
 
         if (!moved) { if (!UpdateVirtualPointer(now, ref stops, ref contexts, ref current, ref moved)) return; }
         else if (virtualPointer.X > -5000) virtualPointer = stops[Math.Clamp(current, 0, stops.Count - 1)].Center;
+        if (moved) pendingAutoFocusOnEnter = false;
 
         var stop = stops[Math.Clamp(current, 0, stops.Count - 1)];
         var block = StopBlock(stop);
@@ -282,6 +286,7 @@ public sealed class GamepadNavigator : IDisposable
 
         if (HasBound(pressed, config.ControllerWordModeButton))
         {
+            pendingAutoFocusOnEnter = false;
             wordMode = !wordMode;
             stops = Stops(level, out contexts);
             if (stops.Count == 0) { if (level > 0) popups.Sustain(level - 1); DrawHints(); return; }
@@ -295,6 +300,7 @@ public sealed class GamepadNavigator : IDisposable
 
         if (HasBound(pressed, config.ControllerDiveButton) && popups.VisibleCount > level && popups.HasScanTargets(level))
         {
+            pendingAutoFocusOnEnter = false;
             level++;
             while (cursor.Count <= level) cursor.Add((null, -1));
             cursor[level] = (null, -1); scanState.Reset(); popups.Sustain(level - 1); DrawHints(); return;
@@ -313,6 +319,7 @@ public sealed class GamepadNavigator : IDisposable
             if (backlog.Open) { if (nativeHover.Targets().Count > 0) { CloseBacklogToLive(); DrawHints(); return; } }
             else if (NextAddonStop(stops, current) is var nextWin && nextWin != current)
             {
+                pendingAutoFocusOnEnter = false;
                 current = nextWin; stop = stops[current]; block = StopBlock(stop);
                 cursor[level] = (block, stop.Index); virtualPointer = stop.Center;
                 if (!config.ControllerAutoScan && scanState.OnStopChanged(block, stop.Index)) popups.CloseFrom(level);
@@ -394,7 +401,42 @@ public sealed class GamepadNavigator : IDisposable
     private bool IsLiveDialogueVisible() => capture.TalkVisible || capture.BattleTalkVisible || nativeHover.SubtitleVisible;
     private bool IsCutsceneOrDialogueActive() => IsLiveDialogueVisible() || IsInCutscene();
     private static bool IsDialogueAddon(string addon) => addon is "Talk" or "TalkSubtitle" or "_BattleTalk";
-    private bool HasLiveNonHudTarget() => IsLiveDialogueVisible() || nativeHover.Targets().Any(static t => !string.IsNullOrEmpty(t.Addon) && !HudAddons.Contains(t.Addon));
+    private bool HasLiveNonHudTarget() => IsLiveDialogueVisible() || nativeHover.Targets().Any(static t => !string.IsNullOrEmpty(t.Addon) && !GameUiHeuristics.IsHudAddon(t.Addon));
+
+    private int? TryResolveAutoFocus(List<CursorStop> stops, DateTime now)
+    {
+        if (highlights is not { Active: true } || stops.Count == 0) { pendingAutoFocusOnEnter = false; return null; }
+
+        autoFocusCandidates.Clear();
+        var anyEligiblePending = false;
+        for (var i = 0; i < stops.Count; i++)
+        {
+            var s = stops[i];
+            var addon = StopAddon(s);
+            var isBody = s.Target < stopBodies.Count && stopBodies[s.Target];
+            autoFocusCandidates.Add(new AutoFocusStopCandidate(i, addon, isBody, s.Target, s.Index, s.EffectiveEnd));
+            if (!anyEligiblePending && GameUiHeuristics.TextFocusPriority(addon) >= 0 && s.Target < stopBlocks.Count)
+                anyEligiblePending = highlights.IsPending(stopBlocks[s.Target].ScanText);
+        }
+
+        var chosen = HighlightAnalysis.FindAutoFocusStop(autoFocusCandidates, targetIdx =>
+            targetIdx >= 0 && targetIdx < stopBlocks.Count ? highlights.GetHighlights(stopBlocks[targetIdx].ScanText) : []);
+        if (chosen is { } idx)
+        {
+            pendingAutoFocusOnEnter = false;
+            return idx;
+        }
+
+        // Re-check pending after GetHighlights may have queued an uncached eligible text block.
+        if (!anyEligiblePending && now < autoFocusDeadlineUtc)
+        {
+            for (var i = 0; i < stopBlocks.Count; i++)
+                if (i < stopAddons.Count && GameUiHeuristics.TextFocusPriority(stopAddons[i]) >= 0 && highlights.IsPending(stopBlocks[i].ScanText))
+                    { anyEligiblePending = true; break; }
+        }
+        if (!anyEligiblePending || now >= autoFocusDeadlineUtc) pendingAutoFocusOnEnter = false;
+        return null;
+    }
 
     private static bool IsInCutscene()
     {
@@ -473,8 +515,8 @@ public sealed class GamepadNavigator : IDisposable
         if (level == 0)
         {
             var focused = nativeHover.FocusedAddonName;
-            if (!string.IsNullOrEmpty(focused) && !HudAddons.Contains(focused) && FirstStopIn(stops, focused) is { } inFocused) return inFocused;
-            for (var i = 0; i < stops.Count; i++) if (StopAddon(stops[i]) is { Length: > 0 } a && !HudAddons.Contains(a)) return FirstStopIn(stops, a) ?? i;
+            if (!string.IsNullOrEmpty(focused) && !GameUiHeuristics.IsHudAddon(focused) && FirstStopIn(stops, focused) is { } inFocused) return inFocused;
+            for (var i = 0; i < stops.Count; i++) if (StopAddon(stops[i]) is { Length: > 0 } a && !GameUiHeuristics.IsHudAddon(a)) return FirstStopIn(stops, a) ?? i;
         }
         return 0;
     }
@@ -683,7 +725,7 @@ public sealed class GamepadNavigator : IDisposable
         for (var i = 0; i < stopCells.Count; i++)
         {
             var addon = i < stopAddons.Count ? stopAddons[i] : string.Empty;
-            if ((!string.IsNullOrEmpty(addon) && HudAddons.Contains(addon)) || stopCells[i].Count == 0) continue;
+            if ((!string.IsNullOrEmpty(addon) && GameUiHeuristics.IsHudAddon(addon)) || stopCells[i].Count == 0) continue;
             float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
             foreach (var (_, cMin, cMax) in stopCells[i]) (minX, minY, maxX, maxY) = (MathF.Min(minX, cMin.X), MathF.Min(minY, cMin.Y), MathF.Max(maxX, cMax.X), MathF.Max(maxY, cMax.Y));
             if (maxX > minX && maxY > minY) obstacles.Add(new(new UiScreenRect(minX, minY, maxX, maxY).Inflate(padDlg), 20f));

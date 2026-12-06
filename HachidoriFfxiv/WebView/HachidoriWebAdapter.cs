@@ -96,8 +96,9 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
     public void RecordMinedCard(long noteId, JsonObject miningRequest, string sentence, bool hasScreenshot)
     {
         var parsed = LookupResult.Parse((JsonObject)miningRequest.DeepClone());
-        DalamudServices.NotifyAnkiCardCreated(config.NotifyOnAnkiMine,
-            parsed.Term.Expression.Length > 0 ? parsed.Term.Expression : parsed.Matched, parsed.Term.Reading);
+        var expr = parsed.Term.Expression.Length > 0 ? parsed.Term.Expression : parsed.Matched;
+        service.NotifyWordMined(expr, parsed.Term.Reading);
+        DalamudServices.NotifyAnkiCardCreated(config.NotifyOnAnkiMine, expr, parsed.Term.Reading);
         if (getStats() is not { } stats) return;
         var media = getMedia();
         stats.RecordMinedCard(noteId, parsed, sentence, "", hasScreenshot,

@@ -71,4 +71,26 @@ internal static class GameUiHeuristics
 
     internal static bool ShouldScanSpeechBubbleOverHovered(uint bubbleDepthLayer, uint? hoveredDepthLayer, string? hoveredName = null) =>
         hoveredDepthLayer is null || bubbleDepthLayer >= hoveredDepthLayer.Value || string.Equals(hoveredName, "NamePlate", StringComparison.Ordinal);
+
+    private static readonly HashSet<string> HudAddonNames = new(StringComparer.Ordinal)
+    {
+        "ScenarioTree", "_ToDoList", "_NaviMap", "_Exp", "_ParameterWidget", "_MainCommand", "_Money", "_BagWidget",
+        "_Status", "_StatusCustom0", "_StatusCustom1", "_StatusCustom2", "_StatusCustom3", "ServerInfo", "MiniMap",
+        "_LocationTitle", "_ActionBar", "_ActionCross", "_ActionDoubleCrossL", "_ActionDoubleCrossR",
+        "ChatLog", "ChatLogPanel_0", "ChatLogPanel_1", "ChatLogPanel_2", "ChatLogPanel_3", "NowLoading", "FadeBack", "FadeMiddle", "EventFade",
+        "NamePlate", "_TargetInfo", "_TargetInfoMainTarget", "_TargetInfoBuffDebuff", "_TargetInfoCastBar", "_FocusTargetInfo",
+        "_PartyList", "_AllianceList1", "_AllianceList2", "_LimitBreak", "_EnemyList", "JobHud*",
+    };
+
+    public static bool IsHudAddon(string? name) =>
+        !string.IsNullOrEmpty(name) && (HudAddonNames.Contains(name) || name.StartsWith("JobHud", StringComparison.Ordinal) || name.StartsWith("_ActionBar", StringComparison.Ordinal));
+
+    /// <summary>Priority tier for controller auto-focus (0 = backlog, 1 = dialogue box, 2 = speech bubble, -1 = menu/HUD not eligible for auto-focus).</summary>
+    public static int TextFocusPriority(string? addon) => addon switch
+    {
+        "Backlog" => 0,
+        "Talk" or "TalkSubtitle" or "_BattleTalk" => 1,
+        _ when IsSpeechBubbleAddon(addon) => 2,
+        _ => -1,
+    };
 }

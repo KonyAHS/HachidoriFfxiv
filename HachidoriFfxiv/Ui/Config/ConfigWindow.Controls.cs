@@ -5,7 +5,9 @@ using Dalamud.Interface.Utility.Raii;
 using HachidoriFfxiv.Capture;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Media;
+using HachidoriFfxiv.Rendering;
 using HachidoriFfxiv.Rendering.Css;
+using HachidoriFfxiv.Vocab;
 
 namespace HachidoriFfxiv.Ui;
 
@@ -20,6 +22,9 @@ public sealed partial class ConfigWindow
     private static readonly string[] VoiceBgmMixChoices = ["Same as in-game (live mix)", "Clean voice + custom BGM level", "Clean voice only (no BGM)"];
     private static readonly string[] HintsPositionChoices = ["Auto (avoid dialogue & popups)", "Top center", "Bottom center", "Top right", "Bottom right", "Top left", "Bottom left"];
     private static readonly string[] ReaderAnchorChoices = ["Free", "Above the dialogue box", "Below the dialogue box"];
+    private static readonly string[] HighlightSourceChoices = ["Jiten.moe (API key)", "Anki (AnkiConnect)", "Jiten.moe + Anki"];
+    private static readonly string[] HighlightModeChoices = ["i+1 & Unknown (distinct colors)", "i+1 Only (1 unknown word per sentence)", "All Unknown (uniform)"];
+    private static readonly string[] HighlightStyleChoices = ["Underline", "Soft fill", "Underline + fill"];
 
     private void SaveWithPerf() { config.PerformancePreset = PerformancePresets.Detect(config); config.Save(); media.ApplyPerformanceSettings(); }
 
@@ -104,6 +109,18 @@ public sealed partial class ConfigWindow
         Ctrl("tl-tok", () => NumberInt("Max output tokens", () => config.TranslationMaxTokens, v => config.TranslationMaxTokens = v, 64, 65536, Defaults.TranslationMaxTokens, deferSave: config.Save));
         Reg("anki-url", "Mining", "AnkiConnect", "AnkiConnect address", "url port 8765 anki", true, () => TextInput("AnkiConnect address", () => config.AnkiConnectUrl, v => config.AnkiConnectUrl = v, 256, 260f, 120f));
         Reg("anki-key", "Mining", "AnkiConnect", "AnkiConnect API key", "anki key auth token", true, () => TextInput("AnkiConnect API key", () => config.AnkiConnectApiKey, v => config.AnkiConnectApiKey = v, 256, 240f, 120f, "blank: use Hachidori's API key", ImGuiInputTextFlags.Password));
+
+        Reg(null, "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Enable word highlighting", "jiten moe i+1 highlight unknown mining vocab known words", false, () => Toggle("Enable i+1 & unknown word highlighting", config.MiningHighlightEnabled, v => { config.MiningHighlightEnabled = v; highlights?.NotifySettingsChanged(); }));
+        Reg("hl-src", "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Known words source", "jiten moe anki ankiconnect source vocabulary", false, () => Combo("Known words source", (int)config.MiningHighlightSource, HighlightSourceChoices, i => { config.MiningHighlightSource = (VocabHighlightSource)i; config.Save(); highlights?.NotifySettingsChanged(); }, 250f, 120f, "Jiten.moe uses your Jiten profile and morphological parser. Anki uses your local AnkiConnect notes + Hachidori's tokenizer. Jiten + Anki overlays your local Anki cards on top of Jiten."));
+        Reg("hl-mode", "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Highlight mode", "i+1 unknown only all sentence target", false, () => Combo("Highlight mode", (int)config.MiningHighlightMode, HighlightModeChoices, i => { config.MiningHighlightMode = (VocabHighlightMode)i; config.Save(); highlights?.NotifySettingsChanged(); }, 260f, 120f, "i+1 sentences have exactly one unknown word — ideal mining targets."));
+        Reg("hl-style", "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Highlight style", "underline fill tint visual style color", false, () => Combo("Highlight style", (int)config.MiningHighlightStyle, HighlightStyleChoices, i => { config.MiningHighlightStyle = (HighlightDrawStyle)i; config.Save(); highlights?.NotifySettingsChanged(); }, 220f, 110f));
+        Reg("jiten-key", "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Jiten.moe API key", "jiten api key token auth", false, () => TextInput("Jiten API key", () => config.JitenApiKey, v => config.JitenApiKey = v, 256, 250f, 110f, "from jiten.moe → Settings", ImGuiInputTextFlags.Password, onCommit: () => { config.Save(); highlights?.ClearCache(); }));
+        Reg("jiten-url", "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Jiten API URL", "jiten endpoint server url self hosted", true, () => TextInput("Jiten API URL", () => config.JitenApiUrl, v => config.JitenApiUrl = v, 256, 260f, 120f, JitenClient.DefaultApiUrl, onCommit: () => { config.Save(); highlights?.ClearCache(); }));
+        Reg("anki-known-q", "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Anki known-words query", "anki filter deck query search known words", true, () => TextInput("Anki search filter", () => config.AnkiKnownWordsQuery, v => config.AnkiKnownWordsQuery = v, 256, 260f, 120f, "blank: all notes (e.g. deck:Mining)", onCommit: () => { config.Save(); if (highlights is not null) _ = highlights.Anki.StartSync(); }));
+        Reg("hl-max-freq", "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Max frequency rank", "jiten frequency filter common rare limit rank", true, () => NumberInt("Max frequency rank (0 = any)", () => config.MiningHighlightMaxFrequency, v => { config.MiningHighlightMaxFrequency = v; config.Save(); highlights?.NotifySettingsChanged(); }, 0, 100_000, Defaults.MiningHighlightMaxFrequency, "Only highlight unknown words whose Jiten frequency rank is at or below this number (e.g. 30000). Set to 0 to highlight all unknown words."));
+        Reg(null, "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Highlight in menus & other UI", "menus tooltips ui windows highlight", false, () => Toggle("Highlight in menus & other UI", config.MiningHighlightMenus, v => config.MiningHighlightMenus = v));
+        Reg(null, "Mining", "Word Highlighting (i+1 & Jiten.moe)", "Highlight in chat log", "chat log highlight unknown words", false, () => Toggle("Highlight in chat log", config.MiningHighlightChat, v => config.MiningHighlightChat = v));
+        Reg(null, KeybindsTabName, "Controller Behavior", "Auto-focus highlighted word on enter", "controller auto focus jump i+1 unknown jiten dialogue text box", false, () => Toggle("Auto-focus highlighted word on enter", config.ControllerAutoFocusMiningTarget, v => config.ControllerAutoFocusMiningTarget = v));
 
         Reg(null, WebSocketsTab, "Live Text Feed", "Publish text for GSM", "gsm gamesentenceminer websocket texthooker feed 6677", false, () => Checkbox("Publish text to GSM", () => config.PublishEnabled, v => config.PublishEnabled = v));
         Reg("pub-port", WebSocketsTab, "Live Text Feed", "GSM WebSocket port", "gsm gamesentenceminer textractor lunatranslator agent 6677 websocket", false, () => PortInput("GSM WebSocket port", () => config.PublishPort, v => { config.PublishPort = v; Changed(true); }, Defaults.PublishPort));

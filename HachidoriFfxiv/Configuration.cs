@@ -3,7 +3,9 @@ using Dalamud.Configuration;
 using Dalamud.Game.ClientState.GamePad;
 using Dalamud.Game.Text;
 using HachidoriFfxiv.Media;
+using HachidoriFfxiv.Rendering;
 using HachidoriFfxiv.Ui;
+using HachidoriFfxiv.Vocab;
 
 namespace HachidoriFfxiv;
 
@@ -159,6 +161,26 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Controller)] public bool ControllerPinOnAdvance { get; set; } = true;
     [ConfigSection(ConfigSection.Controller)] public bool ControllerBacklogIncludeChat { get; set; }
     [ConfigSection(ConfigSection.Controller)] public bool ControllerHideScreenTint { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public bool ControllerAutoFocusMiningTarget { get; set; } = true;
+
+    // Vocabulary highlighting (i+1 & Jiten.moe)
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightEnabled { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public VocabHighlightSource MiningHighlightSource { get; set; } = VocabHighlightSource.Jiten;
+    [ConfigSection(ConfigSection.Mining)] public string JitenApiUrl { get; set; } = "https://api.jiten.moe";
+    [ConfigSection(ConfigSection.Mining)] public string JitenApiKey { get; set; } = string.Empty;
+    [ConfigSection(ConfigSection.Mining)] public VocabHighlightMode MiningHighlightMode { get; set; } = VocabHighlightMode.IPlusOneAndUnknown;
+    [ConfigSection(ConfigSection.Mining)] public HighlightDrawStyle MiningHighlightStyle { get; set; } = HighlightDrawStyle.Underline;
+    [ConfigSection(ConfigSection.Mining)] public uint MiningHighlightIPlusOneColor { get; set; } = 0xFF38D4FFu;
+    [ConfigSection(ConfigSection.Mining)] public uint MiningHighlightUnknownColor { get; set; } = 0xFF7B6BFFu;
+    [ConfigSection(ConfigSection.Mining)] public uint MiningHighlightDueColor { get; set; } = 0xFF4BA8FFu;
+    [ConfigSection(ConfigSection.Mining)] public uint MiningHighlightLearningColor { get; set; } = 0xFFE8C456u;
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightDueAndLeeches { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightLearning { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightIgnoreProperNouns { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public int MiningHighlightMaxFrequency { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightMenus { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightChat { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public string AnkiKnownWordsQuery { get; set; } = string.Empty;
 
     // Settings UI & Performance
     public bool AdvancedSettings { get; set; }

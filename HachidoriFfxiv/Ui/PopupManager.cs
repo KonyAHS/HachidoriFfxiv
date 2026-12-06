@@ -505,6 +505,7 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
                 entry.Anki = AnkiState.Added;
                 RecordMinedStats(noteId, entry.Result, state.Context, screenshot is not null, attachedText);
                 var expr = entry.Result.Term.Expression.Length > 0 ? entry.Result.Term.Expression : entry.Result.Matched;
+                service.NotifyWordMined(expr, entry.Result.Term.Reading);
                 DalamudServices.NotifyAnkiCardCreated(config.NotifyOnAnkiMine, expr, entry.Result.Term.Reading, updated: result.State == "updated");
             }
             else if (result.State == "duplicate") (entry.Anki, entry.Decision, entry.AnkiMessage) = (AnkiState.Duplicate, result, "Already in Anki.");

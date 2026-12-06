@@ -123,4 +123,28 @@ public static class Japanese
         if (joinLines) text = string.Join("\n", text.Split("\n\n").Select(p => p.Replace("\n", "")));
         return text.Trim();
     }
+
+    /// <summary>Strips single line wraps while keeping paragraph breaks (\n\n) as <paramref name="paragraphSeparator"/>, returning collapsed text and a char-to-source index map.</summary>
+    public static (string Collapsed, int[] ToSource) CollapseSingleWraps(string text, char paragraphSeparator)
+    {
+        var sb = new StringBuilder(text.Length);
+        var toSource = new int[text.Length];
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is '\r' or '\n')
+            {
+                var next = i + 1 + (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n' ? 1 : 0);
+                if (next < text.Length && text[next] is '\r' or '\n')
+                {
+                    toSource[sb.Length] = i; sb.Append(paragraphSeparator);
+                    while (next < text.Length && text[next] is '\r' or '\n') next++;
+                }
+                i = next - 1;
+                continue;
+            }
+            toSource[sb.Length] = i; sb.Append(c);
+        }
+        return (sb.ToString(), toSource);
+    }
 }

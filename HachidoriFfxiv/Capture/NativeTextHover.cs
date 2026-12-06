@@ -37,7 +37,7 @@ public sealed unsafe class NativeTextHover : IDisposable
 
     private static readonly string[] DialogueAddons = ["Talk", "_BattleTalk"];
     private static readonly long CacheTtlTicks = Stopwatch.Frequency * 10;
-    private const int MaxCacheEntries = 64;
+    private const int MaxCacheEntries = 192;
 
     private readonly Configuration config;
     private readonly Dictionary<nint, Cached> cache = new();
@@ -60,6 +60,8 @@ public sealed unsafe class NativeTextHover : IDisposable
 
     public event Action<IReadOnlyList<string>>? ChatLinesChanged;
     public Func<string, bool>? SuppressAddonHover { get; set; }
+    public Func<string, IReadOnlyList<TextHighlightSpan>>? MiningHighlights { get; set; }
+    public Func<bool>? MiningHighlightsActive { get; set; }
     public bool HasControllerScanSnapshot { get; private set; }
     public string? LastError { get; private set; }
     public int RegionCount => regions.Length;
@@ -92,7 +94,8 @@ public sealed unsafe class NativeTextHover : IDisposable
                 catch (Exception ex) { DiagnosticLog.Write("freeze-frame", $"Snapshot capture failed: {ex.Message}"); freezeCb([]); }
             }
 
-            if (!config.NativeTextHover && !ControllerScan)
+            var highlightActive = config.MiningHighlightEnabled && MiningHighlights is not null && (MiningHighlightsActive?.Invoke() ?? true);
+            if (!config.NativeTextHover && !ControllerScan && !highlightActive)
             {
                 (SubtitleVisible, HasControllerScanSnapshot, LastHoveredAddon, FocusedAddonName, regions) = (false, false, string.Empty, string.Empty, []);
                 cache.Clear();
@@ -107,7 +110,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                 var subtitleVisible = config.CaptureTalk && !subtitle.IsNull && subtitle.IsVisible;
                 if (subtitleVisible != SubtitleVisible) DiagnosticLog.Write("capture", $"Floating subtitle visible={subtitleVisible}");
                 SubtitleVisible = subtitleVisible;
-                if (subtitleVisible) ReadAddon((AtkUnitBase*)subtitle.Address, "TalkSubtitle", frameRegions, frameVisited, frameSeen, ControllerScan);
+                if (subtitleVisible) ReadAddon((AtkUnitBase*)subtitle.Address, "TalkSubtitle", frameRegions, frameVisited, frameSeen, ControllerScan || highlightActive);
 
                 var stage = AtkStage.Instance();
                 var hovered = stage == null || stage->AtkCollisionManager == null ? null : stage->AtkCollisionManager->IntersectingAddon;
@@ -128,6 +131,38 @@ public sealed unsafe class NativeTextHover : IDisposable
                         }
                         ReadChat(null, frameRegions, frameVisited, frameSeen, ignoreMouse: true);
                     }
+                }
+                else if (highlightActive)
+                {
+                    ScanDialogueAddons(frameRegions, frameVisited, frameSeen, ignoreMouse: true);
+                    string? hoveredName = null;
+                    uint? hoveredDepth = null;
+                    if (hovered != null && hovered->IsVisible)
+                    {
+                        hoveredName = LastHoveredAddon = GameUiInterop.ReadUnitNameCached(hovered, ref cachedHoveredPtr, ref cachedHoveredName);
+                        hoveredDepth = hovered->DepthLayer;
+                        if (IsChat(hoveredName)) ReadChat(hovered, frameRegions, frameVisited, frameSeen, ignoreMouse: config.MiningHighlightChat, forceAllow: config.MiningHighlightChat);
+                        else if (hoveredName != "TalkSubtitle" && (Allowed(hoveredName) || (config.MiningHighlightMenus && !GameUiHeuristics.IsHudAddon(hoveredName))))
+                            ReadAddon(hovered, hoveredName, frameRegions, frameVisited, frameSeen, ignoreMouse: config.MiningHighlightMenus);
+                    }
+                    else LastHoveredAddon = string.Empty;
+
+                    ReadSpeechBubbles(hoveredDepth, hoveredName, frameRegions, frameVisited, frameSeen, ignoreMouse: true);
+                    if (config.MiningHighlightMenus && stage != null && stage->RaptureAtkUnitManager != null)
+                    {
+                        ref var all = ref stage->RaptureAtkUnitManager->AllLoadedUnitsList;
+                        for (var i = (int)all.Count - 1; i >= 0; i--)
+                        {
+                            var unit = all.Entries[i].Value;
+                            if (unit == null || !unit->IsVisible) continue;
+                            var name = unit->NameString;
+                            if (string.IsNullOrEmpty(name) || IsChat(name) || name is "Talk" or "TalkSubtitle" or "_BattleTalk"
+                                || GameUiHeuristics.IsHudAddon(name) || GameUiHeuristics.IsSpeechBubbleAddon(name)) continue;
+                            ReadAddon(unit, name, frameRegions, frameVisited, frameSeen, ignoreMouse: true);
+                        }
+                    }
+                    if (config.MiningHighlightChat && config.CaptureChat) ReadChat(null, frameRegions, frameVisited, frameSeen, ignoreMouse: true, forceAllow: true);
+                    else if (hovered == null) ReadChat(null, frameRegions, frameVisited, frameSeen, ignoreMouse: false);
                 }
                 else if (hovered != null && hovered->IsVisible)
                 {
@@ -391,18 +426,38 @@ public sealed unsafe class NativeTextHover : IDisposable
         return list;
     }
 
+    private bool ShouldHighlightAddon(string name) => name switch
+    {
+        "Talk" or "TalkSubtitle" => config.CaptureTalk,
+        "_BattleTalk" => config.CaptureBattleTalk,
+        _ when GameUiHeuristics.IsSpeechBubbleAddon(name) => config.NativeSpeechBubbleHover,
+        _ when IsChat(name) => config.MiningHighlightChat && config.CaptureChat,
+        _ => config.MiningHighlightMenus && !GameUiHeuristics.IsHudAddon(name),
+    };
+
     public void Draw(INativeHoverSink popups)
     {
         var (vpPos, mouse) = (ImGui.GetMainViewport().Pos, ImGui.GetMousePos());
         lastMouse = mouse - vpPos;
-        if (!config.NativeTextHover || !ImGui.IsMousePosValid() || ImGui.GetIO().AppFocusLost) return;
-        var (blocked, snapshot) = (ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow) || popups.ContainsMouse(mouse), regions);
+        var highlightActive = config.MiningHighlightEnabled && MiningHighlights is not null && (MiningHighlightsActive?.Invoke() ?? true);
+        var hoverActive = config.NativeTextHover && ImGui.IsMousePosValid() && !ImGui.GetIO().AppFocusLost;
+        if (!hoverActive && !highlightActive) return;
+
+        var blocked = !hoverActive || ImGui.IsWindowHovered(ImGuiHoveredFlags.AnyWindow) || popups.ContainsMouse(mouse);
+        var snapshot = regions;
+        var draw = ImGui.GetBackgroundDrawList();
+        var reported = false;
         for (var i = 0; i < snapshot.Length; i++)
         {
             var r = snapshot[i];
             if (SuppressAddonHover?.Invoke(r.Addon) == true) continue;
             Vector2 origin = r.Min + vpPos, clipMin = r.ClipMin + vpPos, clipMax = r.ClipMax + vpPos;
-            var draw = ImGui.GetBackgroundDrawList();
+            if (highlightActive && ShouldHighlightAddon(r.Addon))
+            {
+                var wordSpans = MiningHighlights!(r.Text.Block.ScanText);
+                if (wordSpans.Count > 0)
+                    RichText.DrawNativeHighlights(draw, r.Text.Layout.Cells, wordSpans, origin, r.Scale, clipMin, clipMax);
+            }
             if (popups.HighlightFor(r.Text.Block, 0) is { } hl)
             {
                 var theme = Rendering.Css.PopupTheme.Current;
@@ -417,11 +472,12 @@ public sealed unsafe class NativeTextHover : IDisposable
                 }
             }
             if (config.NativeHoverDebug) draw.AddRect(origin, r.Max + vpPos, 0xFF00FFFF);
+            if (reported || !hoverActive || !Allowed(r.Addon)) continue;
             if (r.Text.Layout.HitScreen(mouse, origin, r.Scale, clipMin, clipMax) is not { } cell) continue;
             if (config.NativeHoverDebug) draw.AddRectFilled(cell.Min, cell.Max, 0x6000FFFF);
             if (blocked) continue;
             popups.Report(new TextHit(r.Text.Block, cell.Index, cell.Min, cell.Max), 0, MakeContext(r.Addon), keepPrevious: !IsChat(r.Addon));
-            return;
+            reported = true;
         }
     }
 

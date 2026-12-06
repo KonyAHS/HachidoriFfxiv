@@ -5,6 +5,7 @@ using Dalamud.Interface.Windowing;
 using HachidoriFfxiv.Capture;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Rendering;
+using HachidoriFfxiv.Vocab;
 
 namespace HachidoriFfxiv.Ui;
 
@@ -18,15 +19,16 @@ public sealed class ReaderWindow : Window
     private readonly PopupManager popups;
     private readonly Fonts fonts;
     private readonly Func<GameLine, bool>? shouldBlurLine;
+    private readonly MiningHighlightService? highlights;
     private GameLine? scrolledTo, browsing;
     private Vector2 windowMin, windowMax;
     private bool revealed, hiddenStyle, following = true;
     private DateTime lastAttended = DateTime.UtcNow;
 
-    public ReaderWindow(Configuration config, TextCapture capture, PopupManager popups, Fonts fonts, Func<GameLine, bool>? shouldBlurLine = null)
+    public ReaderWindow(Configuration config, TextCapture capture, PopupManager popups, Fonts fonts, Func<GameLine, bool>? shouldBlurLine = null, MiningHighlightService? highlights = null)
         : base("Hachidori Reader##hachidori-ffxiv-reader", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoCollapse)
     {
-        (this.config, this.capture, this.popups, this.fonts, this.shouldBlurLine) = (config, capture, popups, fonts, shouldBlurLine);
+        (this.config, this.capture, this.popups, this.fonts, this.shouldBlurLine, this.highlights) = (config, capture, popups, fonts, shouldBlurLine, highlights);
         (Size, SizeCondition, RespectCloseHotkey, IsOpen) = (new Vector2(720, 140), ImGuiCond.FirstUseEver, false, config.ReaderEnabled);
     }
 
@@ -127,7 +129,7 @@ public sealed class ReaderWindow : Window
             ImGui.Dummy(sz); ImGuiHelpers.ScaledDummy(2);
             return;
         }
-        popups.Report(RichText.Draw(line.Block, width, popups.HighlightFor(line.Block, 0)), 0,
+        popups.Report(RichText.Draw(line.Block, width, popups.HighlightFor(line.Block, 0), wordHighlights: highlights?.GetHighlights(line.Text)), 0,
             (_, i) => new ScanContext(line.Text, i, line.Speaker.Length > 0 ? $"{config.DocumentTitle} — {line.Speaker}" : config.DocumentTitle, line.Id));
         ImGuiHelpers.ScaledDummy(2);
     }
@@ -141,12 +143,13 @@ public sealed class SearchWindow : Window
     private readonly Configuration config;
     private readonly PopupManager popups;
     private readonly Fonts fonts;
+    private readonly MiningHighlightService? highlights;
     private string input = string.Empty;
     private RichBlock block = new();
 
-    public SearchWindow(Configuration config, PopupManager popups, Fonts fonts) : base("Hachidori Search##hachidori-ffxiv-search")
+    public SearchWindow(Configuration config, PopupManager popups, Fonts fonts, MiningHighlightService? highlights = null) : base("Hachidori Search##hachidori-ffxiv-search")
     {
-        (this.config, this.popups, this.fonts) = (config, popups, fonts);
+        (this.config, this.popups, this.fonts, this.highlights) = (config, popups, fonts, highlights);
         (Size, SizeCondition) = (new Vector2(540, 240), ImGuiCond.FirstUseEver);
     }
 
@@ -170,6 +173,6 @@ public sealed class SearchWindow : Window
             return;
         }
         using (fonts.Reader.Push())
-            popups.Report(RichText.Draw(block, ImGui.GetContentRegionAvail().X, popups.HighlightFor(block, 0)), 0, (_, i) => new ScanContext(input, i, config.DocumentTitle));
+            popups.Report(RichText.Draw(block, ImGui.GetContentRegionAvail().X, popups.HighlightFor(block, 0), wordHighlights: highlights?.GetHighlights(input)), 0, (_, i) => new ScanContext(input, i, config.DocumentTitle));
     }
 }

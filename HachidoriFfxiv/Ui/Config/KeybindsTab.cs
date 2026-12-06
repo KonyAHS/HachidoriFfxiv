@@ -583,6 +583,9 @@ public sealed class KeybindsTab
                         var auto = config.ControllerAutoScan;
                         if (ImGui.Checkbox("Auto-scan under cursor", ref auto)) { config.ControllerAutoScan = auto; onChanged(true); }
                         UiLayout.Tooltip("When off, press the Look up word button to open the popup for the selected word.");
+                        var autoFocus = config.ControllerAutoFocusMiningTarget;
+                        if (ImGui.Checkbox("Auto-focus highlighted word", ref autoFocus)) { config.ControllerAutoFocusMiningTarget = autoFocus; onChanged(true); }
+                        UiLayout.Tooltip("When word highlighting (i+1 / Jiten.moe) is enabled, entering controller mode jumps directly to the first i+1 or unknown word in dialogue, subtitles, battle talk, speech bubbles, or backlog — never random UI menus.");
                         var hints = config.ControllerShowHints;
                         if (ImGui.Checkbox("Show button hints", ref hints)) { config.ControllerShowHints = hints; onChanged(true); }
                     },

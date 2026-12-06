@@ -9,6 +9,7 @@ using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Media;
 using HachidoriFfxiv.Rendering;
 using HachidoriFfxiv.Rendering.Css;
+using HachidoriFfxiv.Vocab;
 
 namespace HachidoriFfxiv.Ui;
 
@@ -24,6 +25,7 @@ public sealed class DialogueBacklog : IDisposable
     private readonly HachidoriService service;
     private readonly AudioPlayer audio;
     private readonly Fonts fonts;
+    private readonly MiningHighlightService? highlights;
 
     private readonly List<GameLine> filteredLines = new();
     private readonly List<long> filteredIds = new();
@@ -40,8 +42,8 @@ public sealed class DialogueBacklog : IDisposable
     private ExpiringNotice replayNotice;
     private volatile bool disposed;
 
-    public DialogueBacklog(Configuration config, TextCapture capture, MediaMiner media, PopupManager popups, HachidoriService service, AudioPlayer audio, Fonts fonts) =>
-        (this.config, this.capture, this.media, this.popups, this.service, this.audio, this.fonts) = (config, capture, media, popups, service, audio, fonts);
+    public DialogueBacklog(Configuration config, TextCapture capture, MediaMiner media, PopupManager popups, HachidoriService service, AudioPlayer audio, Fonts fonts, MiningHighlightService? highlights = null) =>
+        (this.config, this.capture, this.media, this.popups, this.service, this.audio, this.fonts, this.highlights) = (config, capture, media, popups, service, audio, fonts, highlights);
 
     public ControllerBacklogState State { get; } = new();
     public bool Open => State.Open;
@@ -278,7 +280,7 @@ public sealed class DialogueBacklog : IDisposable
                 TextHit? mouseHit;
                 using (fonts.Reader.Push())
                 using (ImRaii.PushColor(ImGuiCol.Text, isSelected ? new Vector4(0.97f, 0.98f, 1f, 1f) : new Vector4(0.75f, 0.78f, 0.84f, 0.82f)))
-                    mouseHit = RichText.Draw(line.Block, MathF.Max(60f, innerW - cardPadX * 2f), popups.HighlightFor(line.Block, 0), hitTest: true);
+                    mouseHit = RichText.Draw(line.Block, MathF.Max(60f, innerW - cardPadX * 2f), popups.HighlightFor(line.Block, 0), hitTest: true, wordHighlights: highlights?.GetHighlights(line.Text));
                 if (mouseHit is { } hit) { if (!controllerActive) State.SelectLine(filteredIds, line.Id); popups.Report(hit, 0, (_, idx) => ContextFor(line, idx)); }
 
                 Vector2 cardMin = cardTop, cardMax = new(cardTop.X + innerW, ImGui.GetCursorScreenPos().Y + cardPadY);

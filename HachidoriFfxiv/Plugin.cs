@@ -10,6 +10,7 @@ using HachidoriFfxiv.Offline;
 using HachidoriFfxiv.Publishing;
 using HachidoriFfxiv.Stats;
 using HachidoriFfxiv.Ui;
+using HachidoriFfxiv.Vocab;
 using HachidoriFfxiv.WebView;
 using Newtonsoft.Json;
 
@@ -31,6 +32,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly PopupManager popups;
     private readonly WebViewPopupController webView;
     private readonly MediaMiner media;
+    private readonly MiningHighlightService highlights;
     private readonly StatsTracker stats;
     private readonly FfxivMsqResolver msqResolver;
     private readonly AnkiCardFeed ankiFeed;
@@ -72,6 +74,30 @@ public sealed class Plugin : IDalamudPlugin
         (audio, fonts, capture, nativeHover) = (new AudioPlayer(config), new Fonts(config), new TextCapture(config), new NativeTextHover(config));
         (publisher, popups) = (new TextPublisher(config, capture), new PopupManager(config, service, audio, fonts));
         media = new MediaMiner(config, capture, () => !string.IsNullOrWhiteSpace(config.AnkiConnectApiKey) ? config.AnkiConnectApiKey.Trim() : service.AnkiApiKey);
+        highlights = new MiningHighlightService(
+            new MiningHighlightSettings
+            {
+                Enabled = () => config.MiningHighlightEnabled,
+                Source = () => config.MiningHighlightSource,
+                JitenApiUrl = () => config.JitenApiUrl,
+                JitenApiKey = () => config.JitenApiKey,
+                Mode = () => config.MiningHighlightMode,
+                Style = () => config.MiningHighlightStyle,
+                IPlusOneColor = () => config.MiningHighlightIPlusOneColor,
+                UnknownColor = () => config.MiningHighlightUnknownColor,
+                DueColor = () => config.MiningHighlightDueColor,
+                LearningColor = () => config.MiningHighlightLearningColor,
+                HighlightDueAndLeeches = () => config.MiningHighlightDueAndLeeches,
+                HighlightLearning = () => config.MiningHighlightLearning,
+                IgnoreProperNouns = () => config.MiningHighlightIgnoreProperNouns,
+                MaxFrequencyRank = () => config.MiningHighlightMaxFrequency,
+                AnkiKnownWordsQuery = () => config.AnkiKnownWordsQuery,
+            },
+            media.Anki,
+            text => service.Link.Connected || offline?.Ready == true ? service.SegmentAsync(text) : Task.FromResult<IReadOnlyList<WordSpan>>([]));
+        service.WordMined += highlights.RecordMined;
+        nativeHover.MiningHighlights = highlights.GetHighlights;
+        nativeHover.MiningHighlightsActive = () => highlights.Active;
         audio.PlaybackTracker = media.PluginAudio;
         stats = new StatsTracker(Path.Combine(cfgDir, "stats"),
             text => service.Link.Connected || offline?.Ready == true ? service.SegmentAsync(text) : Task.FromResult<IReadOnlyList<WordSpan>>([]),
@@ -82,15 +108,15 @@ public sealed class Plugin : IDalamudPlugin
         popups.WebView = webView;
         nativeHover.ChatLinesChanged += OnChatLinesChanged;
 
-        (backlog, voicedBlur) = (new DialogueBacklog(config, capture, media, popups, service, audio, fonts), new VoicedDialogueBlurOverlay(config, media, popups));
-        gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog, toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8));
+        (backlog, voicedBlur) = (new DialogueBacklog(config, capture, media, popups, service, audio, fonts, highlights), new VoicedDialogueBlurOverlay(config, media, popups));
+        gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog, toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8), highlights: highlights);
         nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
-        (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred), new SearchWindow(config, popups, fonts));
-        (freezeFrame, statsWindow) = (new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text)), new StatsWindow(config, stats, ankiFeed, popups, fonts, msqResolver));
+        (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred, highlights), new SearchWindow(config, popups, fonts, highlights));
+        (freezeFrame, statsWindow) = (new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text), highlights), new StatsWindow(config, stats, ankiFeed, popups, fonts, msqResolver));
         configWindow = new ConfigWindow(config, service, offline, fonts, nativeHover, publisher, popups.Themes, media, ExportLogs,
             openStats: statsWindow.Toggle, openSearchSample: sample => { if (sample is not null) search.SetText(sample); else search.Toggle(); },
             openReader: () => { reader.Pinned = true; config.ReaderEnabled = true; reader.IsOpen = true; config.Save(); },
-            openPictures: popups.NpcImages.Open, webView: webView, triggerFreezeFrame: freezeFrame.Toggle, gamepad: gamepad, clearStats: stats.ClearAll);
+            openPictures: popups.NpcImages.Open, webView: webView, triggerFreezeFrame: freezeFrame.Toggle, gamepad: gamepad, clearStats: stats.ClearAll, highlights: highlights);
 
         foreach (Window w in new Window[] { reader, search, statsWindow, configWindow, popups.NpcImages, freezeFrame }) windows.AddWindow(w);
         DalamudServices.CommandManager.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open Hachidori for FFXIV settings. /hachidori help lists more commands." });
@@ -120,7 +146,11 @@ public sealed class Plugin : IDalamudPlugin
         return new Configuration();
     }
 
-    private void OnLineCapturedForStats(GameLine line) => stats.RecordLine(line.Source.ToString(), line.Speaker, line.Text, line.Time);
+    private void OnLineCapturedForStats(GameLine line)
+    {
+        stats.RecordLine(line.Source.ToString(), line.Speaker, line.Text, line.Time);
+        if (line.Source is LineSource.Talk or LineSource.BattleTalk or LineSource.Manual) highlights.Prewarm(line.Text);
+    }
     private void OnChatLinesChanged(IReadOnlyList<string> lines) { if (config.TokenizedHover) foreach (var line in lines) _ = service.SegmentAsync(line); }
     private void Draw()
     {
@@ -178,9 +208,10 @@ public sealed class Plugin : IDalamudPlugin
             case "replay" or "repeat": gamepad.ReplayCurrentOrLatestLine(); return;
             case "freeze" or "tooltip" or "tooltips": freezeFrame.Toggle(); return;
             case "blur": config.BlurVoicedDialogue = !config.BlurVoicedDialogue; config.Save(); DalamudServices.ChatGui.Print($"Hachidori for FFXIV: Voiced dialogue blur {(config.BlurVoicedDialogue ? "enabled" : "disabled")}."); return;
+            case "highlight" or "jiten": config.MiningHighlightEnabled = !config.MiningHighlightEnabled; config.Save(); highlights.NotifySettingsChanged(); DalamudServices.ChatGui.Print($"Hachidori for FFXIV: Word highlighting {(config.MiningHighlightEnabled ? "enabled" : "disabled")}."); return;
             case "reconnect": service.Link.Reconnect(); return;
             case "diag" or "health": foreach (var line in DiagnosticReport.BuildSummaryLines(service, nativeHover, webView, media, msqResolver)) { DalamudServices.ChatGui.Print(line); DiagnosticLog.Write("diag", line); } return;
-            case "help": DalamudServices.ChatGui.Print("Hachidori for FFXIV: /hachidori (settings) · /hachidori <text> · /hachidori blur (voiced blur) · /hachidori freeze (tooltips) · /hachidori stats · /hachidori reader · /hachidori search · /hachidori pictures · /hachidori pad (controller) · /hachidori backlog (history) · /hachidori replay (repeat line voice) · /hachidori diag · /hachidori logs"); return;
+            case "help": DalamudServices.ChatGui.Print("Hachidori for FFXIV: /hachidori (settings) · /hachidori <text> · /hachidori highlight (i+1/Jiten) · /hachidori blur (voiced blur) · /hachidori freeze (tooltips) · /hachidori stats · /hachidori reader · /hachidori search · /hachidori pictures · /hachidori pad (controller) · /hachidori backlog (history) · /hachidori replay (repeat line voice) · /hachidori diag · /hachidori logs"); return;
             case "logs":
                 try { DalamudServices.ChatGui.Print($"Hachidori for FFXIV debug log: {ExportLogs()}"); if (DiagnosticLog.SessionFile is { } s) DalamudServices.ChatGui.Print($"Hachidori for FFXIV session log (survives crashes): {s}"); }
                 catch (Exception ex) { DalamudServices.ChatGui.PrintError($"Hachidori for FFXIV log export failed: {ex.Message}"); }
@@ -197,8 +228,9 @@ public sealed class Plugin : IDalamudPlugin
         DalamudServices.CommandManager.RemoveHandler(LegacyCommand);
         windows.RemoveAllWindows();
         capture.LineCaptured -= OnLineCapturedForStats;
+        service.WordMined -= highlights.RecordMined;
         nativeHover.ChatLinesChanged -= OnChatLinesChanged;
-        foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, stats, publisher, capture, nativeHover, gamepad, backlog, popups, media, audio, fonts, service, offline }) d?.Dispose();
+        foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, stats, publisher, capture, nativeHover, gamepad, backlog, popups, highlights, media, audio, fonts, service, offline }) d?.Dispose();
         DiagnosticLog.Milestone("plugin", "Plugin stopped.");
         DiagnosticLog.CaptureUnobservedTasks(false);
         DiagnosticLog.Forward = null;

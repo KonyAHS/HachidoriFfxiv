@@ -62,6 +62,7 @@
     <Compile Include="../../HachidoriFfxiv/Media/AnkiConnect.cs" Link="Media/AnkiConnect.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/GameAudioRecorder.cs" Link="Media/Voice/GameAudioRecorder.cs" />
     <Compile Include="../../HachidoriFfxiv/Stats/*.cs" Exclude="../../HachidoriFfxiv/Stats/FfxivMsqResolver.cs" Link="Stats/%(Filename)%(Extension)" />
+    <Compile Include="../../HachidoriFfxiv/Vocab/*.cs" Link="Vocab/%(Filename)%(Extension)" />
     <Compile Include="../../HachidoriFfxiv/WebView/HachidoriBundleManager.cs" Link="WebView/HachidoriBundleManager.cs" />
     <Compile Include="../../HachidoriFfxiv/WebView/HachidoriWebBridge.cs" Link="WebView/HachidoriWebBridge.cs" />
     <Compile Include="../../HachidoriFfxiv/WebView/WebViewPopupHost.cs" Link="WebView/WebViewPopupHost.cs" />
