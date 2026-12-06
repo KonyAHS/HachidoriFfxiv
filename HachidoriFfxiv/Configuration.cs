@@ -177,10 +177,14 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightDueAndLeeches { get; set; }
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightLearning { get; set; }
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightIgnoreProperNouns { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightIgnoreKatakana { get; set; }
     [ConfigSection(ConfigSection.Mining)] public int MiningHighlightMaxFrequency { get; set; }
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightMenus { get; set; } = true;
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightChat { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightOnlyInMiningMode { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightSyncIgnoreToJiten { get; set; }
     [ConfigSection(ConfigSection.Mining)] public string AnkiKnownWordsQuery { get; set; } = string.Empty;
+    public List<string> MiningHighlightIgnoredWords { get; set; } = new();
 
     // Settings UI & Performance
     public bool AdvancedSettings { get; set; }
@@ -284,6 +288,7 @@ public sealed class Configuration : IPluginConfiguration
         if (Version < 3) { FirstRunCompleted = true; Version = 3; changed = true; }
         StandaloneAnki ??= new StandaloneAnkiConfig();
         YomitanDictionaries ??= new List<YomitanDictionaryHint>();
+        MiningHighlightIgnoredWords ??= new List<string>();
         return changed;
     }
 

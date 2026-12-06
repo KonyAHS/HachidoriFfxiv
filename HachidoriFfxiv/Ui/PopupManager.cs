@@ -49,6 +49,7 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
     public PopupThemeProvider Themes { get; }
     public Media.MediaMiner? Media { get; set; }
     public Stats.StatsTracker? Stats { get; set; }
+    public Vocab.MiningHighlightService? Highlights { get; set; }
 
     public bool ContainsMouse(Vector2 mouse) => UsingWebView ? WebView!.ContainsScreenPoint(mouse) : layers.Any(l => l.Visible && l.Contains(mouse));
     public void QueueNpcCapture(string expression, string reading) { if (!string.IsNullOrWhiteSpace(expression)) pendingNpcCaptures.Enqueue((expression, reading)); }

@@ -13,7 +13,7 @@ public sealed class WebViewPopupController : IDisposable
     private readonly record struct ConfigWatch(
         WebBridgeOptions Options, DictionarySource DictSource, bool PreferStandalone,
         string StandaloneDeck, string StandaloneModel, string StandaloneDup, int StandaloneFieldsCount,
-        bool UsingOffline, bool UseOfflineAnki, bool NpcAvailable);
+        bool UsingOffline, bool UseOfflineAnki, bool NpcAvailable, bool VocabIgnoreAvailable, bool SyncIgnoreToJiten);
 
     private static readonly string[] HitboxWindowIds = Enumerable.Range(0, 8).Select(static i => $"##hachidori-webview-hit-{i}").ToArray();
     private static readonly string[] HitboxButtonIds = Enumerable.Range(0, 8).Select(static i => $"##wv-btn-{i}").ToArray();
@@ -118,6 +118,23 @@ public sealed class WebViewPopupController : IDisposable
     }
 
     public void TrimCaches() => adapter.TrimCaches();
+
+    public void AttachVocabIgnore(Func<bool> available, Func<bool> syncToJiten, Func<IReadOnlyList<string>> getIgnoredWords, Action<string, string> onToggleIgnore)
+    {
+        bridge.VocabIgnoreAvailable = available;
+        bridge.SyncIgnoreToJiten = syncToJiten;
+        bridge.GetIgnoredWords = getIgnoredWords;
+        bridge.OnIgnoreWordRequested = onToggleIgnore;
+        NotifyIgnoredWordsChanged();
+    }
+
+    public void NotifyIgnoredWordsChanged()
+    {
+        host?.PushIgnoredWordsUpdate(
+            bridge.VocabIgnoreAvailable?.Invoke() ?? false,
+            bridge.GetIgnoredWords?.Invoke(),
+            bridge.SyncIgnoreToJiten?.Invoke() ?? false);
+    }
 
     private void DisposeHostAsync(WebViewPopupHost stale, string? folder)
     {
@@ -291,7 +308,10 @@ public sealed class WebViewPopupController : IDisposable
                     var currentHost = host ?? targetHost;
                     if (currentHost is not { IsReady: true }) break;
                     var projected = bridge.BuildProjectedSnapshot();
-                    currentHost.PushStorageUpdate(projected, config.AudioVolume, adapter.NpcPicturesAvailable);
+                    currentHost.PushStorageUpdate(projected, config.AudioVolume, adapter.NpcPicturesAvailable,
+                        bridge.VocabIgnoreAvailable?.Invoke() ?? false,
+                        bridge.GetIgnoredWords?.Invoke(),
+                        bridge.SyncIgnoreToJiten?.Invoke() ?? false);
                 }
             }
             catch (Exception ex) { DiagnosticLog.Fault("webview", ex, "Background storage projection push failed", DiagLevel.Info); }
@@ -500,7 +520,8 @@ public sealed class WebViewPopupController : IDisposable
     {
         var sa = config.StandaloneAnki;
         var cur = new ConfigWatch(HachidoriWebAdapter.OptionsFrom(config), config.DictionarySource, sa.PreferStandalone,
-            sa.Deck, sa.Model, sa.DuplicateBehavior, sa.Fields.Count, service.UsingOffline, service.UseOfflineAnki, adapter.NpcPicturesAvailable);
+            sa.Deck, sa.Model, sa.DuplicateBehavior, sa.Fields.Count, service.UsingOffline, service.UseOfflineAnki, adapter.NpcPicturesAvailable,
+            bridge.VocabIgnoreAvailable?.Invoke() ?? false, bridge.SyncIgnoreToJiten?.Invoke() ?? false);
         if (lastConfigWatch == cur) return false;
         lastConfigWatch = cur;
         return true;

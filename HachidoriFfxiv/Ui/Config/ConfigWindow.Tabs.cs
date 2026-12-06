@@ -223,15 +223,34 @@ public sealed partial class ConfigWindow
         ConfigStyle.Grid("##hl-scope-grid", 220f,
             () =>
             {
+                Toggle("Only show in mining mode", config.MiningHighlightOnlyInMiningMode, v => config.MiningHighlightOnlyInMiningMode = v);
+                HelpMarker("Hides highlights during normal gameplay and shows them only while in controller reading mode, freeze-frame, dialogue backlog, or while holding your Scan key (Shift/Ctrl/Alt). Dialogue lines still prewarm in the background so highlights appear immediately.");
+                Toggle("Ignore katakana words", config.MiningHighlightIgnoreKatakana, v => { config.MiningHighlightIgnoreKatakana = v; highlights?.NotifySettingsChanged(); });
+                HelpMarker("Disregards katakana-only words in highlighting/i+1 analysis and skips sending katakana-only UI labels or names to Jiten.");
                 Toggle("Highlight in menus & other UI", config.MiningHighlightMenus, v => config.MiningHighlightMenus = v);
                 HelpMarker("Also underline/highlight unknown words in open menus, quest logs, and tooltips. Controller auto-focus still ignores random menus.");
-                Toggle("Highlight in chat log", config.MiningHighlightChat, v => config.MiningHighlightChat = v);
             },
             () =>
             {
                 Toggle("Auto-focus in controller mode", config.ControllerAutoFocusMiningTarget, v => config.ControllerAutoFocusMiningTarget = v);
                 HelpMarker("Automatically jumps the controller cursor to the first i+1 or unknown word when entering controller mode. Only targets dialogue, subtitles, battle talk, speech bubbles, or backlog — never random menus.");
+                Toggle("Highlight in chat log", config.MiningHighlightChat, v => config.MiningHighlightChat = v);
             });
+
+        if (highlights is { IgnoredWordCount: > 0 } && Section("hl-ignored", $"Ignored words ({highlights.IgnoredWordCount})", defaultOpen: false))
+        {
+            ImGui.TextDisabled("Click any word to un-ignore it, or use the ignore button inside popups.");
+            var ignoredWords = highlights.GetIgnoredWords();
+            for (var i = 0; i < ignoredWords.Count; i++)
+            {
+                var word = ignoredWords[i];
+                var label = $"× {word}";
+                if (i > 0) UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(label), 6 * scale);
+                if (ImGui.SmallButton($"{label}##hl-ign-{i}")) highlights.UnignoreWord(word);
+            }
+            ImGui.Spacing();
+            if (ImGui.SmallButton("Clear all ignored words##hl-clear-ign")) highlights.ClearIgnoredWords();
+        }
 
         if (!Advanced) return;
         AdvancedDivider();
@@ -247,6 +266,11 @@ public sealed partial class ConfigWindow
             () =>
             {
                 Toggle("Ignore proper nouns (Jiten)", config.MiningHighlightIgnoreProperNouns, v => { config.MiningHighlightIgnoreProperNouns = v; highlights?.NotifySettingsChanged(); });
+                if (usesJiten)
+                {
+                    Toggle("Sync ignored words to Jiten blacklist", config.MiningHighlightSyncIgnoreToJiten, v => { config.MiningHighlightSyncIgnoreToJiten = v; webView?.NotifyIgnoredWordsChanged(); });
+                    HelpMarker("When clicking the Ignore button in a popup, also blacklist the word on your Jiten.moe account (clicking again removes it). Leave off to keep ignores local to FFXIV.");
+                }
             });
         ImGui.Spacing();
         DrawHighlightColorPicker("i+1 target color", () => config.MiningHighlightIPlusOneColor, v => config.MiningHighlightIPlusOneColor = v, Defaults.MiningHighlightIPlusOneColor);
@@ -255,7 +279,7 @@ public sealed partial class ConfigWindow
         if (config.MiningHighlightLearning) DrawHighlightColorPicker("Learning color", () => config.MiningHighlightLearningColor, v => config.MiningHighlightLearningColor = v, Defaults.MiningHighlightLearningColor);
         ImGui.Spacing();
         if (ImGui.SmallButton("Clear highlight cache")) { highlights?.ClearCache(); jitenTest = "Cleared cached Jiten/highlight parses."; jitenTestError = false; }
-        if (highlights is not null) { ImGui.SameLine(0, 8 * scale); ImGui.TextDisabled($"{highlights.CachedParseCount} cached texts · {highlights.Anki.SessionMinedCount} mined this session"); }
+        if (highlights is not null) { ImGui.SameLine(0, 8 * scale); ImGui.TextDisabled($"{highlights.CachedParseCount} cached texts · {highlights.Anki.SessionMinedCount} mined · {highlights.IgnoredWordCount} ignored"); }
     }
 
     private void DrawHighlightColorPicker(string label, Func<uint> get, Action<uint> set, uint fallback)

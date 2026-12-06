@@ -20,15 +20,16 @@ public sealed class ReaderWindow : Window
     private readonly Fonts fonts;
     private readonly Func<GameLine, bool>? shouldBlurLine;
     private readonly MiningHighlightService? highlights;
+    private readonly Func<bool>? showHighlights;
     private GameLine? scrolledTo, browsing;
     private Vector2 windowMin, windowMax;
     private bool revealed, hiddenStyle, following = true;
     private DateTime lastAttended = DateTime.UtcNow;
 
-    public ReaderWindow(Configuration config, TextCapture capture, PopupManager popups, Fonts fonts, Func<GameLine, bool>? shouldBlurLine = null, MiningHighlightService? highlights = null)
+    public ReaderWindow(Configuration config, TextCapture capture, PopupManager popups, Fonts fonts, Func<GameLine, bool>? shouldBlurLine = null, MiningHighlightService? highlights = null, Func<bool>? showHighlights = null)
         : base("Hachidori Reader##hachidori-ffxiv-reader", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoCollapse)
     {
-        (this.config, this.capture, this.popups, this.fonts, this.shouldBlurLine, this.highlights) = (config, capture, popups, fonts, shouldBlurLine, highlights);
+        (this.config, this.capture, this.popups, this.fonts, this.shouldBlurLine, this.highlights, this.showHighlights) = (config, capture, popups, fonts, shouldBlurLine, highlights, showHighlights);
         (Size, SizeCondition, RespectCloseHotkey, IsOpen) = (new Vector2(720, 140), ImGuiCond.FirstUseEver, false, config.ReaderEnabled);
     }
 
@@ -129,7 +130,8 @@ public sealed class ReaderWindow : Window
             ImGui.Dummy(sz); ImGuiHelpers.ScaledDummy(2);
             return;
         }
-        popups.Report(RichText.Draw(line.Block, width, popups.HighlightFor(line.Block, 0), wordHighlights: highlights?.GetHighlights(line.Text)), 0,
+        var wordSpans = (showHighlights?.Invoke() ?? true) ? highlights?.GetHighlights(line.Text) : null;
+        popups.Report(RichText.Draw(line.Block, width, popups.HighlightFor(line.Block, 0), wordHighlights: wordSpans), 0,
             (_, i) => new ScanContext(line.Text, i, line.Speaker.Length > 0 ? $"{config.DocumentTitle} — {line.Speaker}" : config.DocumentTitle, line.Id));
         ImGuiHelpers.ScaledDummy(2);
     }

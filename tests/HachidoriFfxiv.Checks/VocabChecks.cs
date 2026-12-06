@@ -74,6 +74,21 @@ static class VocabChecks
               && ignoreProper.Spans.Count == 1 && ignoreProper.Spans[0].Kind == WordHighlightKind.IPlusOne && ignoreProper.Spans[0].Start == 6,
             "ignoring proper nouns promotes the remaining unknown word to i+1");
 
+        // IgnoreKatakana disregards katakana-only tokens, promotes remaining unknown word to i+1,
+        // and skips katakana-only text blocks entirely (even with full-width digits/letters).
+        var ignoreKata = HighlightAnalysis.Analyze(properSentence, properWords, opts with { IgnoreKatakana = true });
+        check(ignoreKata.Spans.Count == 1 && ignoreKata.Spans[0].Kind == WordHighlightKind.IPlusOne && ignoreKata.Spans[0].Start == 6
+              && HighlightAnalysis.IsKatakanaOnly("ドラヴァニア")
+              && HighlightAnalysis.IsKatakanaOnly("リムサ・ロミンサ")
+              && HighlightAnalysis.IsKatakanaOnly("パーティー")
+              && !HighlightAnalysis.IsKatakanaOnly("ドラ焼き")
+              && !HighlightAnalysis.IsKatakanaOnly("ググる")
+              && !HighlightAnalysis.HasHighlightableJapanese("ドラヴァニア", ignoreKatakana: true)
+              && !HighlightAnalysis.HasHighlightableJapanese("ドラヴァニア Ｌｖ５０", ignoreKatakana: true)
+              && HighlightAnalysis.HasHighlightableJapanese("高地ドラヴァニア", ignoreKatakana: true)
+              && HighlightAnalysis.HasHighlightableJapanese("ドラヴァニア", ignoreKatakana: false),
+            "IgnoreKatakana skips katakana tokens, promotes remaining word to i+1, and skips katakana-only texts before parsing");
+
         // MaxFrequencyRank filter + optional Due/Leech & Learning highlights.
         ParsedWord[] stateWords =
         [
@@ -194,6 +209,7 @@ static class VocabChecks
         var parseCalls = 0;
         var lastApiKey = string.Empty;
         var force429 = false;
+        var stateUpdates = new List<(int WordId, int ReadingIndex, string State)>();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
@@ -203,6 +219,21 @@ static class VocabChecks
         {
             lastApiKey = req.Headers["X-Api-Key"].ToString();
             if (lastApiKey != "valid-jiten-key") return Results.StatusCode(401);
+            return Results.Ok(new { success = true });
+        });
+
+        app.MapPost("/api/srs/set-vocabulary-state", async (HttpRequest req) =>
+        {
+            lastApiKey = req.Headers["X-Api-Key"].ToString();
+            if (lastApiKey != "valid-jiten-key") return Results.StatusCode(401);
+            var body = await JsonNode.ParseAsync(req.Body);
+            lock (stateUpdates)
+            {
+                stateUpdates.Add((
+                    JsonUtil.Int(body?["wordId"]),
+                    JsonUtil.Int(body?["readingIndex"]),
+                    JsonUtil.Str(body?["state"])));
+            }
             return Results.Ok(new { success = true });
         });
 
@@ -241,6 +272,16 @@ static class VocabChecks
                     ["knownState"] = new JsonArray(2), // Mature (known)
                     ["partsOfSpeech"] = new JsonArray("Noun"),
                 },
+                new JsonObject
+                {
+                    ["wordId"] = 503,
+                    ["readingIndex"] = 0,
+                    ["spelling"] = "ドラ",
+                    ["reading"] = "どら",
+                    ["frequencyRank"] = 13442,
+                    ["knownState"] = new JsonArray(0), // New
+                    ["partsOfSpeech"] = new JsonArray("Noun"),
+                },
             };
 
             foreach (var t in texts)
@@ -252,6 +293,9 @@ static class VocabChecks
                 var idx2 = t.IndexOf("世界", StringComparison.Ordinal);
                 if (idx2 >= 0)
                     row.Add(new JsonObject { ["wordId"] = 502, ["readingIndex"] = 0, ["start"] = idx2, ["end"] = idx2 + 2, ["length"] = 2 });
+                var idx3 = t.IndexOf("ドラ", StringComparison.Ordinal);
+                if (idx3 >= 0)
+                    row.Add(new JsonObject { ["wordId"] = 503, ["readingIndex"] = 0, ["start"] = idx3, ["end"] = idx3 + 2, ["length"] = 2 });
                 allTokens.Add(row);
             }
 
@@ -263,12 +307,19 @@ static class VocabChecks
         {
             var baseUrl = app.Urls.First();
             var apiKey = "bad-key";
+            var syncIgnoreToJiten = false;
+            var ignoreKatakana = false;
+            var persistedIgnored = new List<string>();
             var settings = new MiningHighlightSettings
             {
                 Enabled = () => true,
                 Source = () => VocabHighlightSource.Jiten,
                 JitenApiUrl = () => baseUrl,
                 JitenApiKey = () => apiKey,
+                IgnoreKatakana = () => ignoreKatakana,
+                SyncIgnoreToJiten = () => syncIgnoreToJiten,
+                InitialIgnoredWords = () => ["パーティー"],
+                OnIgnoredWordsChanged = words => { persistedIgnored = words.ToList(); },
             };
             using var anki = new AnkiConnect(() => "http://127.0.0.1:1");
             using var svc = new MiningHighlightService(settings, anki, _ => Task.FromResult<IReadOnlyList<WordSpan>>([]));
@@ -307,6 +358,78 @@ static class VocabChecks
             var afterMine = svc.GetHighlights(line1);
             check(afterMine.Count == 0 && parseCalls == 1,
                 "mining a word immediately clears its highlight locally without re-querying Jiten");
+
+            // Initial ignored katakana word preserves prolonged sound mark (ー).
+            check(svc.IsWordIgnored("パーティー") && !svc.IsWordIgnored("パーティ"),
+                "ignored-word normalization preserves katakana prolonged sound marks (ー)");
+
+            // Katakana compound ignore (e.g. ドラヴァニア) suppresses Jiten sub-token ドラ inside ドラヴァニア without suppressing real ドラ elsewhere!
+            var dravania = "ドラヴァニアの空";
+            var dravaniaWrapped = "ドラ\nヴァニアの空";
+            var mahjongDora = "ドラをめくる";
+            _ = svc.GetHighlights(dravania);
+            _ = svc.GetHighlights(dravaniaWrapped);
+            _ = svc.GetHighlights(mahjongDora);
+            using (var dl2 = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            {
+                while (svc.GetHighlights(dravania).Count == 0 || svc.GetHighlights(dravaniaWrapped).Count == 0 || svc.GetHighlights(mahjongDora).Count == 0)
+                    await Task.Delay(20, dl2.Token);
+            }
+
+            svc.IgnoreWord("ドラヴァニア");
+            check(svc.GetHighlights(dravania).Count == 0
+                  && svc.GetHighlights(dravaniaWrapped).Count == 0
+                  && svc.GetHighlights(mahjongDora).Count == 1
+                  && persistedIgnored.Contains("ドラヴァニア"),
+                "ignoring a katakana compound (ドラヴァニア) suppresses its mis-split sub-token (ドラ) even across line wraps without suppressing standalone ドラ");
+
+            // Direct ignore with Jiten blacklist sync enabled clears standalone ドラ and calls /api/srs/set-vocabulary-state.
+            syncIgnoreToJiten = true;
+            var toggledOn = svc.ToggleIgnoreWord("ドラ", "どら");
+            check(toggledOn && svc.GetHighlights(mahjongDora).Count == 0,
+                "toggling ignore on a word immediately suppresses its highlight locally");
+
+            using (var dl3 = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            {
+                while (true)
+                {
+                    lock (stateUpdates) { if (stateUpdates.Count >= 1) break; }
+                    await Task.Delay(20, dl3.Token);
+                }
+            }
+            var toggledOff = svc.ToggleIgnoreWord("ドラ", "どら");
+            check(!toggledOff && svc.GetHighlights(mahjongDora).Count == 1,
+                "toggling ignore off restores the word highlight immediately");
+
+            using (var dl4 = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            {
+                while (true)
+                {
+                    lock (stateUpdates) { if (stateUpdates.Count >= 2) break; }
+                    await Task.Delay(20, dl4.Token);
+                }
+            }
+            lock (stateUpdates)
+            {
+                check(stateUpdates.Count == 2
+                      && stateUpdates[0] == (503, 0, "blacklist-add")
+                      && stateUpdates[1] == (503, 0, "blacklist-remove"),
+                    "optional Jiten blacklist sync posts blacklist-add and blacklist-remove to /api/srs/set-vocabulary-state");
+            }
+
+            // With IgnoreKatakana enabled, katakana-only UI text is never queued or sent to Jiten at all!
+            ignoreKatakana = true;
+            svc.NotifySettingsChanged();
+            var callsBeforeKata = parseCalls;
+            var kataOnlySpans = svc.GetHighlights("イシュガルド");
+            svc.Prewarm("リムサ・ロミンサ");
+            await Task.Delay(150);
+            check(kataOnlySpans.Count == 0 && !svc.IsPending("イシュガルド") && !svc.IsPending("リムサ・ロミンサ") && parseCalls == callsBeforeKata,
+                "IgnoreKatakana completely skips queueing or sending katakana-only text blocks to Jiten");
+            check(svc.GetHighlights(mahjongDora).Count == 0,
+                "IgnoreKatakana also suppresses katakana tokens inside mixed-script sentences");
+            ignoreKatakana = false;
+            svc.NotifySettingsChanged();
 
             // 429 Retry-After sets rate-limit backoff cleanly.
             force429 = true;

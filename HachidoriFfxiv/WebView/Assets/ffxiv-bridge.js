@@ -115,6 +115,9 @@
   let manifest = { manifest_version: 3, name: "Hachidori", version: "0.0.0", content_scripts: [] };
   let storageState = { options: {}, dictionaryState: null, lookupStats: null, wordStatusOverrides: null };
   let npcPicturesAvailable = false;
+  let vocabIgnoreAvailable = false;
+  let syncIgnoreToJiten = false;
+  let ignoredWordSet = new Set();
   let bundleCacheKey = "";
   let readerApi = null;
   let audioService = null;
@@ -648,7 +651,7 @@
           }
         }
       }
-      injectNpcCameraButtons();
+      injectCustomActionButtons();
     }
     const state = computeRects(popups);
     lastVisibleCount = state.visibleCount;
@@ -721,19 +724,67 @@
     return svg;
   }
 
-  function injectNpcCameraButtons() {
+  function setIgnoredWords(words) {
+    ignoredWordSet = new Set(Array.isArray(words) ? words.map((w) => String(w ?? "").trim()).filter(Boolean) : []);
+  }
+
+  function createIgnoreIconSvg() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.6");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.display = "block";
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("cx", "10");
+    circle.setAttribute("cy", "10");
+    circle.setAttribute("r", "6.5");
+    const slash = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    slash.setAttribute("x1", "5.4");
+    slash.setAttribute("y1", "5.4");
+    slash.setAttribute("x2", "14.6");
+    slash.setAttribute("y2", "14.6");
+    svg.append(circle, slash);
+    return svg;
+  }
+
+  function updateIgnoreButtonVisual(btn, expression) {
+    const ignored = ignoredWordSet.has(expression);
+    if (ignored) {
+      btn.dataset.ignored = "true";
+      btn.style.opacity = "0.45";
+      btn.title = syncIgnoreToJiten
+        ? "Ignored for highlighting & Jiten.moe (click to un-ignore)"
+        : "Ignored for highlighting (click to un-ignore)";
+    } else {
+      delete btn.dataset.ignored;
+      btn.style.opacity = "";
+      btn.title = syncIgnoreToJiten
+        ? "Ignore word in highlighting & blacklist on Jiten.moe"
+        : "Ignore word in highlighting";
+    }
+    btn.setAttribute("aria-label", btn.title);
+    btn.setAttribute("aria-pressed", ignored ? "true" : "false");
+  }
+
+  function injectCustomActionButtons() {
     if (!hachidoriShadow) return;
     const actionBars = hachidoriShadow.querySelectorAll(".gsm-hoshidicts-entry-actions");
     for (const bar of actionBars) {
       // Skip nested .gsm-hoshidicts-entry-actions containers (render/popup.js nests a child row).
       if (bar.parentElement?.closest(".gsm-hoshidicts-entry-actions")) continue;
-      const existing = bar.querySelector(".ffxiv-npc-camera-btn");
-      if (!npcPicturesAvailable) {
-        if (existing) existing.remove();
-        continue;
-      }
-      if (existing) continue;
-      // Avoid adding camera button inside kanji view (no term expression/reading pair).
+      const existingCam = bar.querySelector(".ffxiv-npc-camera-btn");
+      const existingIgn = bar.querySelector(".ffxiv-ignore-word-btn");
+      if (!npcPicturesAvailable && existingCam) existingCam.remove();
+      if (!vocabIgnoreAvailable && existingIgn) existingIgn.remove();
+      if (!npcPicturesAvailable && !vocabIgnoreAvailable) continue;
+
+      // Avoid adding term action buttons inside kanji view (no term expression/reading pair).
       const entry = bar.closest(".gsm-hoshidicts-entry, .jl-entry, .crystal-result, .crystal-block, .gsm-hoshidicts-popup");
       if (!entry || entry.querySelector(".gsm-hoshidicts-kanji-back")) continue;
       const exprEl = entry.querySelector(".gsm-hoshidicts-expression, .jl-spelling, .nazeka-word, .crystal-spelling")
@@ -744,21 +795,53 @@
       if (!expression) continue;
       const reading = (readEl?.textContent || "").trim();
 
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "gsm-hoshidicts-text-action-button ffxiv-npc-camera-btn";
-      btn.title = "Attach an NPC picture in Hachidori (FFXIV)";
-      btn.setAttribute("aria-label", btn.title);
-      btn.style.display = "inline-flex";
-      btn.style.alignItems = "center";
-      btn.style.justifyContent = "center";
-      btn.append(createCameraIconSvg());
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        postToHost({ kind: "npcCapture", expression, reading });
-      });
-      bar.append(btn);
+      if (npcPicturesAvailable && !existingCam) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "gsm-hoshidicts-text-action-button ffxiv-npc-camera-btn";
+        btn.title = "Attach an NPC picture in Hachidori (FFXIV)";
+        btn.setAttribute("aria-label", btn.title);
+        btn.style.display = "inline-flex";
+        btn.style.alignItems = "center";
+        btn.style.justifyContent = "center";
+        btn.append(createCameraIconSvg());
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          postToHost({ kind: "npcCapture", expression, reading });
+        });
+        bar.append(btn);
+      }
+
+      if (vocabIgnoreAvailable) {
+        if (existingIgn) {
+          existingIgn.dataset.expression = expression;
+          existingIgn.dataset.reading = reading;
+          updateIgnoreButtonVisual(existingIgn, expression);
+        } else {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "gsm-hoshidicts-text-action-button ffxiv-ignore-word-btn";
+          btn.dataset.expression = expression;
+          btn.dataset.reading = reading;
+          btn.style.display = "inline-flex";
+          btn.style.alignItems = "center";
+          btn.style.justifyContent = "center";
+          btn.append(createIgnoreIconSvg());
+          updateIgnoreButtonVisual(btn, expression);
+          btn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const expr = btn.dataset.expression || expression;
+            const rd = btn.dataset.reading || reading;
+            if (ignoredWordSet.has(expr)) ignoredWordSet.delete(expr);
+            else ignoredWordSet.add(expr);
+            updateIgnoreButtonVisual(btn, expr);
+            postToHost({ kind: "ignoreWord", expression: expr, reading: rd });
+          });
+          bar.append(btn);
+        }
+      }
     }
   }
 
@@ -915,6 +998,9 @@
       case "init": {
         if (typeof msg.audioVolume === "number") audioVolume = msg.audioVolume;
         if (typeof msg.npcPicturesAvailable === "boolean") npcPicturesAvailable = msg.npcPicturesAvailable;
+        if (typeof msg.vocabIgnoreAvailable === "boolean") vocabIgnoreAvailable = msg.vocabIgnoreAvailable;
+        if (typeof msg.syncIgnoreToJiten === "boolean") syncIgnoreToJiten = msg.syncIgnoreToJiten;
+        if (Array.isArray(msg.ignoredWords)) setIgnoredWords(msg.ignoredWords);
         if (typeof msg.bundleKey === "string") bundleCacheKey = msg.bundleKey;
         applySnapshot(msg.snapshot, booted);
         if (!booted) void bootHachidori();
@@ -923,7 +1009,18 @@
       case "storageUpdate": {
         if (typeof msg.audioVolume === "number") audioVolume = msg.audioVolume;
         if (typeof msg.npcPicturesAvailable === "boolean") npcPicturesAvailable = msg.npcPicturesAvailable;
+        if (typeof msg.vocabIgnoreAvailable === "boolean") vocabIgnoreAvailable = msg.vocabIgnoreAvailable;
+        if (typeof msg.syncIgnoreToJiten === "boolean") syncIgnoreToJiten = msg.syncIgnoreToJiten;
+        if (Array.isArray(msg.ignoredWords)) setIgnoredWords(msg.ignoredWords);
         applySnapshot(msg.snapshot, true);
+        injectCustomActionButtons();
+        return;
+      }
+      case "ignoredWordsUpdate": {
+        if (typeof msg.vocabIgnoreAvailable === "boolean") vocabIgnoreAvailable = msg.vocabIgnoreAvailable;
+        if (typeof msg.syncIgnoreToJiten === "boolean") syncIgnoreToJiten = msg.syncIgnoreToJiten;
+        if (Array.isArray(msg.ignoredWords)) setIgnoredWords(msg.ignoredWords);
+        injectCustomActionButtons();
         return;
       }
       case "wordStatusChanged": {
@@ -972,11 +1069,12 @@
         return;
       }
       case "inspect": {
-        injectNpcCameraButtons();
+        injectCustomActionButtons();
         const popups = visiblePopups();
         const root = popups[0] ?? null;
         const computed = root ? window.getComputedStyle(root) : null;
         const npcButtons = root ? root.querySelectorAll(".ffxiv-npc-camera-btn") : [];
+        const ignoreButtons = root ? root.querySelectorAll(".ffxiv-ignore-word-btn") : [];
         let maxNpcPerBar = 0;
         if (root) {
           for (const bar of root.querySelectorAll(".gsm-hoshidicts-entry-actions")) {
@@ -1021,6 +1119,8 @@
           audioButtonVisible: audioVisible,
           rects: computeRects().rects,
           npcButtonRect,
+          hasIgnoreButton: ignoreButtons.length > 0,
+          ignoreButtonCount: ignoreButtons.length,
         });
         return;
       }

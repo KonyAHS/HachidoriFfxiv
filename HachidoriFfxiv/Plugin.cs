@@ -90,28 +90,34 @@ public sealed class Plugin : IDalamudPlugin
                 HighlightDueAndLeeches = () => config.MiningHighlightDueAndLeeches,
                 HighlightLearning = () => config.MiningHighlightLearning,
                 IgnoreProperNouns = () => config.MiningHighlightIgnoreProperNouns,
+                IgnoreKatakana = () => config.MiningHighlightIgnoreKatakana,
                 MaxFrequencyRank = () => config.MiningHighlightMaxFrequency,
                 AnkiKnownWordsQuery = () => config.AnkiKnownWordsQuery,
+                SyncIgnoreToJiten = () => config.MiningHighlightSyncIgnoreToJiten,
+                InitialIgnoredWords = () => config.MiningHighlightIgnoredWords,
+                OnIgnoredWordsChanged = words => { config.MiningHighlightIgnoredWords = words.ToList(); config.Save(); },
             },
             media.Anki,
             text => service.Link.Connected || offline?.Ready == true ? service.SegmentAsync(text) : Task.FromResult<IReadOnlyList<WordSpan>>([]));
         service.WordMined += highlights.RecordMined;
         nativeHover.MiningHighlights = highlights.GetHighlights;
-        nativeHover.MiningHighlightsActive = () => highlights.Active;
+        nativeHover.MiningHighlightsActive = ShouldDisplayHighlights;
         audio.PlaybackTracker = media.PluginAudio;
         stats = new StatsTracker(Path.Combine(cfgDir, "stats"),
             text => service.Link.Connected || offline?.Ready == true ? service.SegmentAsync(text) : Task.FromResult<IReadOnlyList<WordSpan>>([]),
             options: new StatsTrackerOptions { GameTitle = () => config.DocumentTitle, DayStartHour = () => config.StatsDayStartHour, UseRubiAdaptiveTime = () => config.StatsUseRubiAdaptiveTime, WriteHistoryCsv = () => config.StatsWriteHistoryCsv, WriteTidepoolSqlite = () => config.StatsWriteTidepoolSqlite });
         capture.LineCaptured += OnLineCapturedForStats;
-        (msqResolver, ankiFeed, popups.Media, popups.Stats) = (new FfxivMsqResolver(DalamudServices.DataManager), new AnkiCardFeed(media.Anki), media, stats);
+        (msqResolver, ankiFeed, popups.Media, popups.Stats, popups.Highlights) = (new FfxivMsqResolver(DalamudServices.DataManager), new AnkiCardFeed(media.Anki), media, stats, highlights);
         webView = new WebViewPopupController(config, service, offline, cfgDir, () => media, () => stats, () => popups.NpcImages.Available, (expr, reading) => popups.QueueNpcCapture(expr, reading), _ => { if (configWindow is not null) configWindow.IsOpen = true; });
+        webView.AttachVocabIgnore(() => config.MiningHighlightEnabled, () => config.MiningHighlightSyncIgnoreToJiten, highlights.GetIgnoredWords, (expr, reading) => highlights.ToggleIgnoreWord(expr, reading));
+        highlights.IgnoredWordsChanged += webView.NotifyIgnoredWordsChanged;
         popups.WebView = webView;
         nativeHover.ChatLinesChanged += OnChatLinesChanged;
 
         (backlog, voicedBlur) = (new DialogueBacklog(config, capture, media, popups, service, audio, fonts, highlights), new VoicedDialogueBlurOverlay(config, media, popups));
         gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog, toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8), highlights: highlights);
         nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
-        (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred, highlights), new SearchWindow(config, popups, fonts, highlights));
+        (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred, highlights, ShouldDisplayHighlights), new SearchWindow(config, popups, fonts, highlights));
         (freezeFrame, statsWindow) = (new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text), highlights), new StatsWindow(config, stats, ankiFeed, popups, fonts, msqResolver));
         configWindow = new ConfigWindow(config, service, offline, fonts, nativeHover, publisher, popups.Themes, media, ExportLogs,
             openStats: statsWindow.Toggle, openSearchSample: sample => { if (sample is not null) search.SetText(sample); else search.Toggle(); },
@@ -145,6 +151,20 @@ public sealed class Plugin : IDalamudPlugin
             catch (Exception ex) { DiagnosticLog.Fault("plugin", ex, "Could not migrate the previous plugin settings"); }
         return new Configuration();
     }
+
+    private bool IsMiningModeActive() =>
+        gamepad?.Active == true || freezeFrame?.Active == true || backlog?.Open == true || IsScanModifierHeld();
+
+    private bool IsScanModifierHeld() => config.ScanModifier switch
+    {
+        ScanModifier.Shift => NativeInput.IsGameForeground() && NativeInput.IsOsKeyDown(NativeInput.VkShift),
+        ScanModifier.Ctrl => NativeInput.IsGameForeground() && NativeInput.IsOsKeyDown(NativeInput.VkControl),
+        ScanModifier.Alt => NativeInput.IsGameForeground() && NativeInput.IsOsKeyDown(NativeInput.VkMenu),
+        _ => false,
+    };
+
+    private bool ShouldDisplayHighlights() =>
+        highlights.Active && (!config.MiningHighlightOnlyInMiningMode || IsMiningModeActive());
 
     private void OnLineCapturedForStats(GameLine line)
     {
@@ -229,6 +249,7 @@ public sealed class Plugin : IDalamudPlugin
         windows.RemoveAllWindows();
         capture.LineCaptured -= OnLineCapturedForStats;
         service.WordMined -= highlights.RecordMined;
+        highlights.IgnoredWordsChanged -= webView.NotifyIgnoredWordsChanged;
         nativeHover.ChatLinesChanged -= OnChatLinesChanged;
         foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, stats, publisher, capture, nativeHover, gamepad, backlog, popups, highlights, media, audio, fonts, service, offline }) d?.Dispose();
         DiagnosticLog.Milestone("plugin", "Plugin stopped.");

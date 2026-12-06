@@ -20,8 +20,12 @@ public sealed class MiningHighlightSettings
     public Func<bool> HighlightDueAndLeeches { get; init; } = static () => false;
     public Func<bool> HighlightLearning { get; init; } = static () => false;
     public Func<bool> IgnoreProperNouns { get; init; } = static () => false;
+    public Func<bool> IgnoreKatakana { get; init; } = static () => false;
     public Func<int> MaxFrequencyRank { get; init; } = static () => 0;
     public Func<string> AnkiKnownWordsQuery { get; init; } = static () => string.Empty;
+    public Func<bool> SyncIgnoreToJiten { get; init; } = static () => false;
+    public Func<IReadOnlyList<string>>? InitialIgnoredWords { get; init; }
+    public Action<IReadOnlyList<string>>? OnIgnoredWordsChanged { get; init; }
 }
 
 /// <summary>
@@ -42,12 +46,17 @@ public sealed class MiningHighlightService : IDisposable
     private readonly Func<string, Task<IReadOnlyList<WordSpan>>> segmentAsync;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object queueGate = new();
+    private readonly object ignoredGate = new();
     private readonly Queue<string> pendingQueue = new();
     private readonly HashSet<string> pendingSet = new(StringComparer.Ordinal);
+    private readonly List<string> ignoredList = new();
+    private readonly ConcurrentDictionary<string, (int WordId, byte ReadingIndex)> jitenWordIds = new(StringComparer.Ordinal);
     private readonly LruCache<string, RawParseEntry> rawCache;
     private readonly LruCache<string, RenderedEntry> renderedCache;
     private readonly HttpClient jitenHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
 
+    private volatile HashSet<string> ignoredSet = new(StringComparer.Ordinal);
+    private volatile string[] ignoredSnapshot = [];
     private int evalVersion = 1;
     private int ankiVersion = 1;
     private int batchScheduled;
@@ -62,11 +71,93 @@ public sealed class MiningHighlightService : IDisposable
         Anki.Changed += OnAnkiKnownChanged;
         rawCache = new(() => MaxRawCacheEntries, StringComparer.Ordinal);
         renderedCache = new(() => MaxRawCacheEntries, StringComparer.Ordinal);
+        LoadInitialIgnoredWords(settings.InitialIgnoredWords?.Invoke());
     }
 
     public JitenClient Jiten { get; }
     public AnkiKnownWords Anki { get; }
     public int CachedParseCount => rawCache.Count;
+    public int IgnoredWordCount => ignoredSnapshot.Length;
+    public event Action? IgnoredWordsChanged;
+
+    public IReadOnlyList<string> GetIgnoredWords() => ignoredSnapshot;
+
+    public bool IsWordIgnored(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        return norm.Length > 0 && ignoredSet.Contains(norm);
+    }
+
+    public bool IgnoreWord(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        if (norm.Length == 0) return false;
+        string[] snapshot;
+        lock (ignoredGate)
+        {
+            if (ignoredSet.Contains(norm)) return false;
+            ignoredList.Add(norm);
+            snapshot = RebuildIgnoredSnapshotsLocked();
+        }
+        OnLocalIgnoredUpdated(snapshot, norm, reading, ignored: true);
+        return true;
+    }
+
+    public bool UnignoreWord(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        if (norm.Length == 0) return false;
+        string[] snapshot;
+        lock (ignoredGate)
+        {
+            var idx = ignoredList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+            if (idx < 0) return false;
+            ignoredList.RemoveAt(idx);
+            snapshot = RebuildIgnoredSnapshotsLocked();
+        }
+        OnLocalIgnoredUpdated(snapshot, norm, reading, ignored: false);
+        return true;
+    }
+
+    public bool ToggleIgnoreWord(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        if (norm.Length == 0) return false;
+        bool nowIgnored;
+        string[] snapshot;
+        lock (ignoredGate)
+        {
+            var idx = ignoredList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+            if (idx >= 0)
+            {
+                ignoredList.RemoveAt(idx);
+                nowIgnored = false;
+            }
+            else
+            {
+                ignoredList.Add(norm);
+                nowIgnored = true;
+            }
+            snapshot = RebuildIgnoredSnapshotsLocked();
+        }
+        OnLocalIgnoredUpdated(snapshot, norm, reading, nowIgnored);
+        return nowIgnored;
+    }
+
+    public void ClearIgnoredWords()
+    {
+        string[] snapshot;
+        lock (ignoredGate)
+        {
+            if (ignoredList.Count == 0) return;
+            ignoredList.Clear();
+            snapshot = RebuildIgnoredSnapshotsLocked();
+        }
+        Interlocked.Increment(ref evalVersion);
+        renderedCache.Clear();
+        try { settings.OnIgnoredWordsChanged?.Invoke(snapshot); } catch { }
+        IgnoredWordsChanged?.Invoke();
+    }
 
     public bool Active => settings.Enabled() && settings.Source() switch
     {
@@ -88,6 +179,7 @@ public sealed class MiningHighlightService : IDisposable
         Jiten.ResetErrorState();
         rawCache.Clear();
         renderedCache.Clear();
+        jitenWordIds.Clear();
         lock (queueGate) { pendingQueue.Clear(); pendingSet.Clear(); }
         Interlocked.Increment(ref evalVersion);
     }
@@ -100,7 +192,7 @@ public sealed class MiningHighlightService : IDisposable
     public void Prewarm(string? text)
     {
         if (disposed || !Active || string.IsNullOrWhiteSpace(text)) return;
-        if (!ContainsJapanese(text)) return;
+        if (!HighlightAnalysis.HasHighlightableJapanese(text, settings.IgnoreKatakana())) return;
         EnsureQueued(text);
     }
 
@@ -108,7 +200,7 @@ public sealed class MiningHighlightService : IDisposable
     public IReadOnlyList<TextHighlightSpan> GetHighlights(string? text)
     {
         if (disposed || !Active || string.IsNullOrWhiteSpace(text) || text.Length > 2048) return [];
-        if (!ContainsJapanese(text)) return [];
+        if (!HighlightAnalysis.HasHighlightableJapanese(text, settings.IgnoreKatakana())) return [];
 
         var source = settings.Source();
         if (source is VocabHighlightSource.Anki or VocabHighlightSource.JitenAndAnki)
@@ -123,7 +215,7 @@ public sealed class MiningHighlightService : IDisposable
             var usesJiten = source is VocabHighlightSource.Jiten or VocabHighlightSource.JitenAndAnki;
             if (raw.FromJiten == (usesJiten && Jiten.HasApiKey && !Jiten.IsKeyRejected()))
             {
-                var adjusted = ApplyLocalKnownOverrides(raw.Words);
+                var adjusted = ApplyLocalKnownOverrides(text, raw.Words);
                 var analyzed = HighlightAnalysis.Analyze(text, adjusted, CurrentOptions());
                 renderedCache.Set(text, new RenderedEntry(ev, analyzed));
                 return analyzed.Spans;
@@ -157,27 +249,157 @@ public sealed class MiningHighlightService : IDisposable
         settings.HighlightDueAndLeeches(),
         settings.HighlightLearning(),
         settings.IgnoreProperNouns(),
-        settings.MaxFrequencyRank());
+        settings.MaxFrequencyRank(),
+        settings.IgnoreKatakana());
 
-    private IReadOnlyList<ParsedWord> ApplyLocalKnownOverrides(IReadOnlyList<ParsedWord> words)
+    private IReadOnlyList<ParsedWord> ApplyLocalKnownOverrides(string text, IReadOnlyList<ParsedWord> words)
     {
         var checkAnki = settings.Source() is VocabHighlightSource.Anki or VocabHighlightSource.JitenAndAnki;
         var hasSession = Anki.SessionMinedCount > 0;
-        if (!checkAnki && !hasSession) return words;
+        var ignored = ignoredSet;
+        var ignoredArr = ignoredSnapshot;
+        if (!checkAnki && !hasSession && ignored.Count == 0) return words;
 
+        List<(int Start, int End)>? ignoredSpans = null;
+        var computedSpans = false;
         List<ParsedWord>? updated = null;
         for (var i = 0; i < words.Count; i++)
         {
             var w = words[i];
-            if (w.State is ParsedWordState.Known or ParsedWordState.Ignored) continue;
+            if (w.State == ParsedWordState.Ignored) continue;
             ParsedWordState? nextState = null;
-            if (hasSession && Anki.IsSessionMined(w.Surface, w.Spelling)) nextState = ParsedWordState.Learning;
-            else if (checkAnki && Anki.IsKnownInAnki(w.Surface, w.Spelling)) nextState = ParsedWordState.Known;
+
+            if (ignored.Count > 0)
+            {
+                if (IsDirectlyIgnored(ignored, w.Surface, w.Spelling))
+                {
+                    nextState = ParsedWordState.Ignored;
+                }
+                else
+                {
+                    if (!computedSpans)
+                    {
+                        ignoredSpans = FindIgnoredPhraseSpans(text, ignoredArr);
+                        computedSpans = true;
+                    }
+                    if (ignoredSpans is { Count: > 0 } && IsCoveredBySpan(ignoredSpans, w.Start, w.End))
+                        nextState = ParsedWordState.Ignored;
+                }
+            }
+
+            if (nextState is null && w.State != ParsedWordState.Known)
+            {
+                if (hasSession && Anki.IsSessionMined(w.Surface, w.Spelling)) nextState = ParsedWordState.Learning;
+                else if (checkAnki && Anki.IsKnownInAnki(w.Surface, w.Spelling)) nextState = ParsedWordState.Known;
+            }
             if (nextState is null || nextState == w.State) continue;
             updated ??= new List<ParsedWord>(words);
             updated[i] = w with { State = nextState.Value };
         }
         return updated ?? words;
+    }
+
+    private void LoadInitialIgnoredWords(IReadOnlyList<string>? initial)
+    {
+        if (initial is null || initial.Count == 0) return;
+        lock (ignoredGate)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < initial.Count; i++)
+            {
+                var norm = NormalizeIgnoredWord(initial[i]);
+                if (norm.Length > 0 && seen.Add(norm)) ignoredList.Add(norm);
+            }
+            RebuildIgnoredSnapshotsLocked();
+        }
+    }
+
+    private string[] RebuildIgnoredSnapshotsLocked()
+    {
+        var arr = ignoredList.Count == 0 ? [] : ignoredList.ToArray();
+        ignoredSet = new HashSet<string>(arr, StringComparer.Ordinal);
+        ignoredSnapshot = arr;
+        return arr;
+    }
+
+    private void OnLocalIgnoredUpdated(string[] snapshot, string normExpr, string? reading, bool ignored)
+    {
+        Interlocked.Increment(ref evalVersion);
+        renderedCache.Clear();
+        try { settings.OnIgnoredWordsChanged?.Invoke(snapshot); } catch { }
+        IgnoredWordsChanged?.Invoke();
+
+        if (!disposed && settings.SyncIgnoreToJiten()
+            && settings.Source() is VocabHighlightSource.Jiten or VocabHighlightSource.JitenAndAnki
+            && Jiten.HasApiKey && !Jiten.IsKeyRejected() && !Jiten.IsRateLimited
+            && TryResolveJitenWordId(normExpr, reading, out var wordId, out var readingIdx))
+        {
+            var state = ignored ? "blacklist-add" : "blacklist-remove";
+            _ = Task.Run(() => Jiten.SetVocabularyStateAsync(wordId, readingIdx, state, lifetime.Token));
+        }
+    }
+
+    private bool TryResolveJitenWordId(string normExpr, string? reading, out int wordId, out byte readingIndex)
+    {
+        var normRead = NormalizeIgnoredWord(reading);
+        if (normRead.Length > 0 && jitenWordIds.TryGetValue($"{normExpr}\u0001{normRead}", out var exact))
+        {
+            (wordId, readingIndex) = exact;
+            return true;
+        }
+        if (jitenWordIds.TryGetValue(normExpr, out var bySpelling))
+        {
+            (wordId, readingIndex) = bySpelling;
+            return true;
+        }
+        (wordId, readingIndex) = (0, 0);
+        return false;
+    }
+
+    internal static string NormalizeIgnoredWord(string? raw) => string.IsNullOrWhiteSpace(raw) ? string.Empty : raw.Trim();
+
+    private static bool IsDirectlyIgnored(HashSet<string> ignored, string surface, string spelling)
+    {
+        var sp = NormalizeIgnoredWord(spelling);
+        if (sp.Length > 0 && ignored.Contains(sp)) return true;
+        var sf = NormalizeIgnoredWord(surface);
+        return sf.Length > 0 && ignored.Contains(sf);
+    }
+
+    private static List<(int Start, int End)>? FindIgnoredPhraseSpans(string text, string[] ignoredTerms)
+    {
+        if (string.IsNullOrEmpty(text) || ignoredTerms.Length == 0) return null;
+        string searchText = text;
+        int[]? toSource = null;
+        if (text.IndexOfAny(['\r', '\n']) >= 0)
+            (searchText, toSource) = Japanese.CollapseSingleWraps(text, '\n');
+
+        List<(int Start, int End)>? spans = null;
+        for (var i = 0; i < ignoredTerms.Length; i++)
+        {
+            var term = ignoredTerms[i];
+            if (term.Length < 2 || term.Length > searchText.Length) continue;
+            var pos = 0;
+            while ((pos = searchText.IndexOf(term, pos, StringComparison.Ordinal)) >= 0)
+            {
+                var start = toSource is not null ? toSource[pos] : pos;
+                var end = toSource is not null ? toSource[pos + term.Length - 1] + 1 : pos + term.Length;
+                spans ??= new List<(int, int)>(4);
+                spans.Add((start, end));
+                pos += term.Length;
+            }
+        }
+        return spans;
+    }
+
+    private static bool IsCoveredBySpan(List<(int Start, int End)> spans, int start, int end)
+    {
+        for (var i = 0; i < spans.Count; i++)
+        {
+            var (s, e) = spans[i];
+            if (s <= start && e >= end) return true;
+        }
+        return false;
     }
 
     private void EnsureQueued(string text)
@@ -296,14 +518,26 @@ public sealed class MiningHighlightService : IDisposable
                 var state = HighlightAnalysis.ClassifyJitenStates(vocab?.KnownStates);
                 var trivial = HighlightAnalysis.IsTrivialJitenToken(surface, vocab?.PartsOfSpeech);
                 var proper = HighlightAnalysis.IsProperNounPos(vocab?.PartsOfSpeech);
+                var spelling = vocab?.Spelling ?? surface;
+                var reading = vocab?.Reading ?? string.Empty;
+                var normSp = NormalizeIgnoredWord(spelling);
+                if (normSp.Length > 0 && jitenWordIds.Count < 8192)
+                {
+                    jitenWordIds[normSp] = (tok.WordId, tok.ReadingIndex);
+                    var normRd = NormalizeIgnoredWord(reading);
+                    if (normRd.Length > 0) jitenWordIds[$"{normSp}\u0001{normRd}"] = (tok.WordId, tok.ReadingIndex);
+                }
+                var normSf = NormalizeIgnoredWord(surface);
+                if (normSf.Length > 0 && jitenWordIds.Count < 8192) jitenWordIds.TryAdd(normSf, (tok.WordId, tok.ReadingIndex));
+
                 var key = $"{tok.WordId}:{tok.ReadingIndex}";
                 words.Add(new ParsedWord(
                     srcStart, srcEnd, key, surface,
-                    vocab?.Spelling ?? surface, vocab?.Reading ?? string.Empty,
+                    spelling, reading,
                     state, vocab?.FrequencyRank ?? 0, vocab?.IsLeech ?? false, proper, trivial));
             }
             rawCache.Set(orig, new RawParseEntry(words, FromJiten: true, av));
-            var analyzed = HighlightAnalysis.Analyze(orig, ApplyLocalKnownOverrides(words), opts);
+            var analyzed = HighlightAnalysis.Analyze(orig, ApplyLocalKnownOverrides(orig, words), opts);
             renderedCache.Set(orig, new RenderedEntry(ev, analyzed));
         }
     }
@@ -336,16 +570,9 @@ public sealed class MiningHighlightService : IDisposable
             }
 
             rawCache.Set(text, new RawParseEntry(words, FromJiten: false, av));
-            var analyzed = HighlightAnalysis.Analyze(text, words, opts);
+            var analyzed = HighlightAnalysis.Analyze(text, ApplyLocalKnownOverrides(text, words), opts);
             renderedCache.Set(text, new RenderedEntry(ev, analyzed));
         }
-    }
-
-    private static bool ContainsJapanese(string text)
-    {
-        foreach (var rune in text.EnumerateRunes())
-            if (Japanese.IsJapanese(rune.Value)) return true;
-        return false;
     }
 
     public void Dispose()

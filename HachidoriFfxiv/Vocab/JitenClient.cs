@@ -161,6 +161,62 @@ public sealed class JitenClient
         }
     }
 
+    public async Task<(bool Ok, string? Error)> SetVocabularyStateAsync(int wordId, byte readingIndex, string state, CancellationToken ct = default)
+    {
+        if (wordId <= 0 || string.IsNullOrWhiteSpace(state)) return (false, "Invalid vocabulary identifier.");
+        var key = getApiKey().Trim();
+        if (key.Length == 0 || IsKeyRejected() || IsRateLimited) return (false, LastError ?? "Jiten API unavailable.");
+        var url = BuildEndpoint("/api/srs/set-vocabulary-state");
+        if (url is null) return (false, "Invalid Jiten API URL.");
+
+        var payload = new JsonObject
+        {
+            ["wordId"] = wordId,
+            ["readingIndex"] = readingIndex,
+            ["state"] = state,
+        };
+        var started = DiagnosticLog.Now();
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            req.Headers.TryAddWithoutValidation("X-Api-Key", key);
+            using var resp = await http.SendAsync(req, ct).ConfigureAwait(false);
+            if (resp.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                rejectedKeyHash = HashKey(key);
+                LastError = "Jiten API key was rejected (HTTP 401). Check your key in Settings.";
+                PerfTelemetry.RecordOp("jiten.state", PerfTelemetry.ElapsedMs(started), ok: false);
+                return (false, LastError);
+            }
+            if ((int)resp.StatusCode == 429)
+            {
+                ApplyRateLimit(resp);
+                LastError = "Jiten rate limit reached — pausing requests briefly.";
+                PerfTelemetry.RecordOp("jiten.state", PerfTelemetry.ElapsedMs(started), ok: false);
+                return (false, LastError);
+            }
+            if (!resp.IsSuccessStatusCode)
+            {
+                var err = $"Jiten vocabulary state update returned HTTP {(int)resp.StatusCode}.";
+                DiagnosticLog.Write("jiten", err, DiagLevel.Debug);
+                PerfTelemetry.RecordOp("jiten.state", PerfTelemetry.ElapsedMs(started), ok: false);
+                return (false, err);
+            }
+            PerfTelemetry.RecordOp("jiten.state", PerfTelemetry.ElapsedMs(started), ok: true);
+            return (true, null);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            PerfTelemetry.RecordOp("jiten.state", PerfTelemetry.ElapsedMs(started), ok: false);
+            DiagnosticLog.Write("jiten", $"Jiten state update failed: {ex.Message}", DiagLevel.Debug);
+            return (false, ex.Message);
+        }
+    }
+
     internal static JitenParseBatchResult ParseResponse(JsonNode? root)
     {
         var tokensOut = new List<IReadOnlyList<JitenToken>>();

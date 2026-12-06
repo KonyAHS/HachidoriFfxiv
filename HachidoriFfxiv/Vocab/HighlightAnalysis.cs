@@ -49,7 +49,8 @@ public readonly record struct HighlightOptions(
     bool HighlightDueAndLeeches,
     bool HighlightLearning,
     bool IgnoreProperNouns,
-    int MaxFrequencyRank);
+    int MaxFrequencyRank,
+    bool IgnoreKatakana = false);
 
 public readonly record struct HighlightResult(
     IReadOnlyList<TextHighlightSpan> Spans,
@@ -131,6 +132,44 @@ public static class HighlightAnalysis
             }
         }
         return sawProper;
+    }
+
+    public static bool IsKatakanaChar(int cp) =>
+        cp is >= 0x30A0 and <= 0x30FF or >= 0x31F0 and <= 0x31FF or >= 0xFF66 and <= 0xFF9F;
+
+    public static bool IsKatakanaOnly(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var hasKatakanaLetter = false;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var cp = rune.Value;
+            if (cp is >= 0x30A1 and <= 0x30FA or >= 0x31F0 and <= 0x31FF or >= 0xFF66 and <= 0xFF9F)
+                hasKatakanaLetter = true;
+            else if (cp is 0x30A0 or 0x30FB or 0x30FC or 0x30FD or 0x30FE or 0x30FF)
+                continue;
+            else if (Japanese.IsJapanese(cp))
+                return false;
+        }
+        return hasKatakanaLetter;
+    }
+
+    public static bool HasHighlightableJapanese(string? text, bool ignoreKatakana)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var cp = rune.Value;
+            if (!ignoreKatakana)
+            {
+                if (Japanese.IsJapanese(cp)) return true;
+            }
+            else if (Japanese.IsKanji(cp) || cp is >= 0x3041 and <= 0x309F)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static bool IsTrivialJitenToken(string surface, IReadOnlyList<string>? partsOfSpeech)
@@ -226,6 +265,7 @@ public static class HighlightAnalysis
                 var w = sentenceWords[i];
                 if (w.IsTrivial || w.State == ParsedWordState.Ignored) continue;
                 if (options.IgnoreProperNouns && w.IsProperNoun) continue;
+                if (options.IgnoreKatakana && IsKatakanaOnly(w.Surface)) continue;
 
                 if (w.State == ParsedWordState.Unknown)
                 {
@@ -265,7 +305,10 @@ public static class HighlightAnalysis
     }
 
     private static bool IsCountedUnknown(ParsedWord w, HighlightOptions options) =>
-        w.State == ParsedWordState.Unknown && !w.IsTrivial && !(options.IgnoreProperNouns && w.IsProperNoun);
+        w.State == ParsedWordState.Unknown
+        && !w.IsTrivial
+        && !(options.IgnoreProperNouns && w.IsProperNoun)
+        && !(options.IgnoreKatakana && IsKatakanaOnly(w.Surface));
 
     private static bool PassesFrequencyFilter(ParsedWord w, HighlightOptions options) =>
         options.MaxFrequencyRank <= 0 || w.FrequencyRank <= 0 || w.FrequencyRank <= options.MaxFrequencyRank;

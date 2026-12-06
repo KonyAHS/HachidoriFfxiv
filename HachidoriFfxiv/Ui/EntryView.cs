@@ -95,7 +95,8 @@ public sealed class EntryView
         var style = ImGui.GetStyle();
         float buttonSize;
         using (DalamudServices.PluginInterface.UiBuilder.IconFontHandle.Push()) buttonSize = ImGui.GetFrameHeight();
-        var btnCount = IsKanji ? 3 : 4;
+        var showIgnore = !IsKanji && config.MiningHighlightEnabled && manager.Highlights is not null;
+        var btnCount = (IsKanji ? 3 : 4) + (showIgnore ? 1 : 0);
         var btnsW = buttonSize * btnCount + style.ItemSpacing.X * (btnCount - 1);
         var start = ImGui.GetCursorPos();
 
@@ -189,6 +190,18 @@ public sealed class EntryView
                         ? "Attach an NPC picture in Hachidori: capture, drag around the NPC, release to save. Replaces your previous picture for this name and reading. All pictures share one dictionary; /hachidori pictures lists them."
                         : "NPC pictures require a connected Hachidori host with dictionary upload support.", buttonSize))
                     manager.NpcImages.Start(term);
+
+            if (config.MiningHighlightEnabled && manager.Highlights is { } hl)
+            {
+                ImGui.SameLine();
+                var ignored = hl.IsWordIgnored(term.Expression, term.Reading);
+                var ignoreTip = ignored
+                    ? (config.MiningHighlightSyncIgnoreToJiten ? "Ignored for highlighting & Jiten.moe (click to un-ignore)" : "Ignored for highlighting (click to un-ignore)")
+                    : (config.MiningHighlightSyncIgnoreToJiten ? "Ignore word in highlighting & blacklist on Jiten.moe" : "Ignore word in highlighting");
+                using var dim = ignored ? ImRaii.PushColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.TextDisabled)) : null;
+                if (IconButton(FontAwesomeIcon.Ban, ignoreTip, buttonSize))
+                    hl.ToggleIgnoreWord(term.Expression, term.Reading);
+            }
         }
     }
 
