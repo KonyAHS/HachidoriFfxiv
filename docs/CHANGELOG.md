@@ -4,6 +4,23 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.3.0
+
+i+1 and unknown vocabulary highlighting powered by Jiten.moe and Anki, controller auto-focus targeting, one-click Known/Ignore popup actions with keybinds and Jiten sync, and aspect-aware performance memory estimates.
+
+### Vocabulary Highlighting (i+1 & Jiten.moe)
+- **i+1 & unknown word highlighting:** Highlights unknown and i+1 candidate words directly across native dialogue, subtitles, battle talk, speech bubbles, Reader, Dialogue Backlog, menus, and optionally the chat log, with customizable underline/background styles and colors for **i+1**, **Unknown**, **Due/Leech**, and **Learning** words.
+- **Jiten.moe & Anki known-word sources:** Supports **Jiten.moe** (via API key), **Anki** (via AnkiConnect query + automatic tracking of words mined this session), or both combined, alongside optional Jiten frequency-rank caps, katakana word filtering, proper-noun filtering, and an **Only show in mining mode** toggle.
+- **Controller auto-focus for mining targets:** Entering controller mode can automatically jump straight to the first highlighted i+1 or unknown word in dialogue, subtitles, battle talk, speech bubbles, or backlog without snapping to unrelated UI menus.
+
+### Popup Known & Ignore Controls
+- **One-click Known & Ignore buttons in popups:** Both native ImGui and embedded WebView2 popups can mark words as **Known** or **Ignored** (with individual toggles to show or hide each button), maintain local known and ignored word lists, and optionally sync changes directly to Jiten.moe (`neverForget` and `blacklist`).
+- **Keyboard & controller popup shortcuts:** Added configurable keyboard shortcuts (`Mark word known`, `Ignore word`) and controller button bindings in **Keybinds** that work on any open popup even when the inline buttons are hidden, with brief on-screen confirmation notices.
+
+### Performance Estimates, Diagnostics & Repo Hygiene
+- **Aspect-aware memory estimates & pooled frame diagnostics:** Scales animated clip memory ceilings to the live display aspect ratio, refines eager-encode clip RAM estimates across presets, and adds pooled frame-buffer stats to diagnostic exports.
+- **Repository organization (#30):** Moved contributor guidelines, changelog, third-party notices, and local deploy scripts into dedicated `.github/`, `docs/`, `licenses/`, and `scripts/` directories.
+
 ## v2.2.0
 
 Visual Keybinds tab, whole-line dialogue animations, responsive Settings UI, and a core module refactor with a broad performance sweep across capture, hover, popups, and diagnostics.
