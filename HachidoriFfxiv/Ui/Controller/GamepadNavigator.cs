@@ -41,7 +41,7 @@ public sealed class GamepadNavigator : IDisposable
     private readonly List<AutoFocusStopCandidate> autoFocusCandidates = new(64);
 
     private GamepadButtons previous;
-    private bool toggleKeyWasDown, replayKeyWasDown, blurToggleKeyWasDown, seenText, pendingAutoBacklogCheck, pendingAutoFocusOnEnter, unfocus, wordMode;
+    private bool toggleKeyWasDown, replayKeyWasDown, blurToggleKeyWasDown, markKnownKeyWasDown, ignoreWordKeyWasDown, seenText, pendingAutoBacklogCheck, pendingAutoFocusOnEnter, unfocus, wordMode;
     private DateTime? noTextSince;
     private DateTime lastScroll = DateTime.MinValue, lastPointerMoved = DateTime.MinValue, autoFocusDeadlineUtc = DateTime.MinValue;
     private Vector2 lastPointer = new(-10000), virtualPointer = new(-10000);
@@ -63,6 +63,8 @@ public sealed class GamepadNavigator : IDisposable
     public void NotifyToggleKeyBound() => toggleKeyWasDown = true;
     public void NotifyReplayKeyBound() => replayKeyWasDown = true;
     public void NotifyBlurToggleKeyBound() => blurToggleKeyWasDown = true;
+    public void NotifyMarkKnownKeyBound() => markKnownKeyWasDown = true;
+    public void NotifyIgnoreWordKeyBound() => ignoreWordKeyWasDown = true;
     public void Toggle() { if (Active) Exit(); else Enter(); }
 
     public void ReplayCurrentOrLatestLine() =>
@@ -152,6 +154,9 @@ public sealed class GamepadNavigator : IDisposable
     {
         if (PollKeybind(config.ReplayVoiceKey, config.ReplayVoiceKeyCtrl, config.ReplayVoiceKeyShift, config.ReplayVoiceKeyAlt, ref replayKeyWasDown)) ReplayCurrentOrLatestLine();
         if (PollKeybind(config.ToggleBlurKey, config.ToggleBlurKeyCtrl, config.ToggleBlurKeyShift, config.ToggleBlurKeyAlt, ref blurToggleKeyWasDown)) toggleBlur?.Invoke();
+        var popupDepth = popups.VisibleCount - 1;
+        if (PollKeybind(config.MarkKnownKey, config.MarkKnownKeyCtrl, config.MarkKnownKeyShift, config.MarkKnownKeyAlt, ref markKnownKeyWasDown, allowed: popupDepth >= 0)) popups.MarkKnownSelected(popupDepth);
+        if (PollKeybind(config.IgnoreWordKey, config.IgnoreWordKeyCtrl, config.IgnoreWordKeyShift, config.IgnoreWordKeyAlt, ref ignoreWordKeyWasDown, allowed: popupDepth >= 0)) popups.IgnoreSelected(popupDepth);
 
         void DrawBacklogIdle() { if (backlog.Open) backlog.Draw(controllerActive: false); else backlog.DrawReplayNoticeOverlay(); }
 
@@ -331,6 +336,8 @@ public sealed class GamepadNavigator : IDisposable
         {
             if (HasBound(pressed, config.ControllerMineButton)) popups.MineSelected(deepest);
             if (HasBound(pressed, config.ControllerAudioButton)) popups.PlaySelected(deepest);
+            if (HasBound(pressed, config.ControllerKnownButton)) popups.MarkKnownSelected(deepest);
+            if (HasBound(pressed, config.ControllerIgnoreButton)) popups.IgnoreSelected(deepest);
             if (HasBound(pressed, config.ControllerNextEntryButton)) popups.SelectEntry(deepest, 1);
             if (HasBound(pressed, config.ControllerPrevEntryButton)) popups.SelectEntry(deepest, -1);
             if (Math.Abs(right.Y) > 0.45f && (now - lastScroll).TotalSeconds > RepeatRate) { popups.Scroll(deepest, -Math.Sign(right.Y) * 110 * ImGuiHelpers.GlobalScale); lastScroll = now; }
@@ -566,6 +573,7 @@ public sealed class GamepadNavigator : IDisposable
         && (scan == config.ControllerMineButton || scan == config.ControllerAudioButton || scan == config.ControllerPrevEntryButton
             || scan == config.ControllerNextEntryButton || scan == config.ControllerDiveButton || scan == config.ControllerWordModeButton
             || scan == config.ControllerWindowButton || scan == config.ControllerHistoryButton || scan == config.ControllerReplayVoiceButton
+            || scan == config.ControllerKnownButton || scan == config.ControllerIgnoreButton
             || scan == config.ControllerBackExitButton);
 
     internal static string ButtonLabel(GamepadButtons button, bool ps) => button switch
@@ -583,13 +591,13 @@ public sealed class GamepadNavigator : IDisposable
     internal static string ButtonComboLabel(GamepadButtons mask, bool ps) =>
         mask == GamepadButtons.None ? "None" : string.Join(" + ", AllButtons.Where(b => (mask & b) == b).Select(b => ButtonLabel(b, ps)));
 
-    private bool PollKeybind(int vk, bool reqCtrl, bool reqShift, bool reqAlt, ref bool wasDown)
+    private bool PollKeybind(int vk, bool reqCtrl, bool reqShift, bool reqAlt, ref bool wasDown, bool allowed = true)
     {
         if (vk <= 0 || !NativeInput.IsGameForeground()) { wasDown = false; return false; }
         var down = NativeInput.IsOsKeyDown(vk);
         var pressed = down && !wasDown;
         wasDown = down;
-        if (!pressed || SuppressToggleKey) return false;
+        if (!pressed || !allowed || SuppressToggleKey) return false;
         bool ctrl = NativeInput.IsOsKeyDown(NativeInput.VkControl), shift = NativeInput.IsOsKeyDown(NativeInput.VkShift), alt = NativeInput.IsOsKeyDown(NativeInput.VkMenu);
         if (ctrl != reqCtrl || shift != reqShift || alt != reqAlt) return false;
         if (!Active && !KeybindFormat.IsNonTypingKey(vk, ctrl, alt) && (ImGui.GetIO().WantTextInput || NativeInput.IsGameTextInputActive())) return false;
@@ -647,6 +655,8 @@ public sealed class GamepadNavigator : IDisposable
         {
             if (!(waitingForScan && config.ControllerMineButton == config.ControllerScanButton) && config.ControllerMineButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerMineButton), "mine"));
             if (config.ControllerAudioButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerAudioButton), "audio"));
+            if (config.ControllerKnownButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerKnownButton), "known"));
+            if (config.ControllerIgnoreButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerIgnoreButton), "ignore"));
             if (config.ControllerPrevEntryButton != GamepadButtons.None || config.ControllerNextEntryButton != GamepadButtons.None) hintItems.Add(new($"{L(config.ControllerPrevEntryButton)}/{L(config.ControllerNextEntryButton)}", "entry"));
             if (!compact && popupAtLevel && popups.HasScanTargets(level) && config.ControllerDiveButton != GamepadButtons.None) hintItems.Add(new(L(config.ControllerDiveButton), "inside"));
         }

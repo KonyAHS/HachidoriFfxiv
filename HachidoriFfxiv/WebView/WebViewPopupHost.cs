@@ -16,7 +16,7 @@ public sealed record WebViewInspectResult(
     string Renderer, string Theme, string Variant, int VisibleCount, string Text, string Background, string BorderColor, string Color,
     bool HasNpcButton, int NpcButtonCount, int MaxNpcButtonsPerBar, bool HasMineButton, string MineButtonState,
     bool HasAudioButton, bool AudioButtonVisible, OverlayRect[] Rects, OverlayRect? NpcButtonRect = null,
-    bool HasIgnoreButton = false, int IgnoreButtonCount = 0);
+    bool HasIgnoreButton = false, int IgnoreButtonCount = 0, bool HasKnownButton = false, int KnownButtonCount = 0);
 
 /// <summary>Persistent, transparent, visual-only DirectComposition WebView2 overlay running on a dedicated STA thread.</summary>
 public sealed class WebViewPopupHost : IDisposable
@@ -171,25 +171,32 @@ public sealed class WebViewPopupHost : IDisposable
     }
 
     public void PushStorageUpdate(JsonObject snapshot, float audioVolume, bool npcPicturesAvailable,
-        bool vocabIgnoreAvailable = false, IReadOnlyList<string>? ignoredWords = null, bool syncIgnoreToJiten = false)
+        bool vocabIgnoreAvailable = false, IReadOnlyList<string>? ignoredWords = null, bool syncIgnoreToJiten = false,
+        bool vocabKnownAvailable = false, IReadOnlyList<string>? knownWords = null, bool syncKnownToJiten = false)
     {
         if (IsReady)
             PostJson(new()
             {
                 ["kind"] = "storageUpdate", ["snapshot"] = snapshot.Parent is null ? snapshot : snapshot.DeepClone(),
                 ["audioVolume"] = Math.Clamp(audioVolume, 0f, 1f), ["npcPicturesAvailable"] = npcPicturesAvailable,
+                ["vocabKnownAvailable"] = vocabKnownAvailable, ["syncKnownToJiten"] = syncKnownToJiten,
+                ["knownWords"] = ToJsonArray(knownWords),
                 ["vocabIgnoreAvailable"] = vocabIgnoreAvailable, ["syncIgnoreToJiten"] = syncIgnoreToJiten,
                 ["ignoredWords"] = ToJsonArray(ignoredWords),
             });
     }
 
-    public void PushIgnoredWordsUpdate(bool vocabIgnoreAvailable, IReadOnlyList<string>? ignoredWords, bool syncIgnoreToJiten)
+    public void PushIgnoredWordsUpdate(bool vocabIgnoreAvailable, IReadOnlyList<string>? ignoredWords, bool syncIgnoreToJiten,
+        bool vocabKnownAvailable = false, IReadOnlyList<string>? knownWords = null, bool syncKnownToJiten = false)
     {
         if (IsReady)
             PostJson(new()
             {
-                ["kind"] = "ignoredWordsUpdate", ["vocabIgnoreAvailable"] = vocabIgnoreAvailable,
-                ["syncIgnoreToJiten"] = syncIgnoreToJiten, ["ignoredWords"] = ToJsonArray(ignoredWords),
+                ["kind"] = "ignoredWordsUpdate",
+                ["vocabKnownAvailable"] = vocabKnownAvailable, ["syncKnownToJiten"] = syncKnownToJiten,
+                ["knownWords"] = ToJsonArray(knownWords),
+                ["vocabIgnoreAvailable"] = vocabIgnoreAvailable, ["syncIgnoreToJiten"] = syncIgnoreToJiten,
+                ["ignoredWords"] = ToJsonArray(ignoredWords),
             });
     }
 
@@ -507,6 +514,9 @@ public sealed class WebViewPopupHost : IDisposable
                 {
                     ["kind"] = "init", ["snapshot"] = bridge.BuildProjectedSnapshot(), ["audioVolume"] = bridge.AudioVolume,
                     ["npcPicturesAvailable"] = bridge.NpcPicturesAvailable?.Invoke() ?? false,
+                    ["vocabKnownAvailable"] = bridge.VocabKnownAvailable?.Invoke() ?? false,
+                    ["syncKnownToJiten"] = bridge.SyncKnownToJiten?.Invoke() ?? false,
+                    ["knownWords"] = ToJsonArray(bridge.GetKnownWords?.Invoke()),
                     ["vocabIgnoreAvailable"] = bridge.VocabIgnoreAvailable?.Invoke() ?? false,
                     ["syncIgnoreToJiten"] = bridge.SyncIgnoreToJiten?.Invoke() ?? false,
                     ["ignoredWords"] = ToJsonArray(bridge.GetIgnoredWords?.Invoke()),
@@ -554,6 +564,7 @@ public sealed class WebViewPopupHost : IDisposable
             case "lookupMiss": if (visibleCount == 0) Interlocked.Exchange(ref lookupPendingUntilUtcTicks, 0); return;
             case "match": matchedLength = JsonUtil.Int(msg["length"]); return;
             case "npcCapture": bridge.OnNpcCaptureRequested?.Invoke(JsonUtil.Str(msg["expression"]), JsonUtil.Str(msg["reading"])); return;
+            case "markKnown": bridge.OnMarkKnownRequested?.Invoke(JsonUtil.Str(msg["expression"]), JsonUtil.Str(msg["reading"])); return;
             case "ignoreWord": bridge.OnIgnoreWordRequested?.Invoke(JsonUtil.Str(msg["expression"]), JsonUtil.Str(msg["reading"])); return;
             case "openExternal": if (JsonUtil.OptStr(msg["url"]) is { } u) bridge.OnOpenExternalUrl?.Invoke(u); return;
             case "openSettings": bridge.OnOpenSettings?.Invoke(JsonUtil.Str(msg["section"])); return;
@@ -566,7 +577,8 @@ public sealed class WebViewPopupHost : IDisposable
                         JsonUtil.Bool(msg["hasMineButton"]), JsonUtil.Str(msg["mineButtonState"]),
                         JsonUtil.Bool(msg["hasAudioButton"]), JsonUtil.Bool(msg["audioButtonVisible"]),
                         ParseRects(msg["rects"]), msg["npcButtonRect"] is JsonObject nr ? ParseRect(nr) : null,
-                        JsonUtil.Bool(msg["hasIgnoreButton"]), JsonUtil.Int(msg["ignoreButtonCount"])));
+                        JsonUtil.Bool(msg["hasIgnoreButton"]), JsonUtil.Int(msg["ignoreButtonCount"]),
+                        JsonUtil.Bool(msg["hasKnownButton"]), JsonUtil.Int(msg["knownButtonCount"])));
                 return;
         }
     }

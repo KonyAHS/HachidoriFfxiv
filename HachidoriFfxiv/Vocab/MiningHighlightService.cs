@@ -23,7 +23,10 @@ public sealed class MiningHighlightSettings
     public Func<bool> IgnoreKatakana { get; init; } = static () => false;
     public Func<int> MaxFrequencyRank { get; init; } = static () => 0;
     public Func<string> AnkiKnownWordsQuery { get; init; } = static () => string.Empty;
+    public Func<bool> SyncKnownToJiten { get; init; } = static () => true;
     public Func<bool> SyncIgnoreToJiten { get; init; } = static () => false;
+    public Func<IReadOnlyList<string>>? InitialKnownWords { get; init; }
+    public Action<IReadOnlyList<string>>? OnKnownWordsChanged { get; init; }
     public Func<IReadOnlyList<string>>? InitialIgnoredWords { get; init; }
     public Action<IReadOnlyList<string>>? OnIgnoredWordsChanged { get; init; }
 }
@@ -46,10 +49,11 @@ public sealed class MiningHighlightService : IDisposable
     private readonly Func<string, Task<IReadOnlyList<WordSpan>>> segmentAsync;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object queueGate = new();
-    private readonly object ignoredGate = new();
+    private readonly object wordsGate = new();
     private readonly Queue<string> pendingQueue = new();
     private readonly HashSet<string> pendingSet = new(StringComparer.Ordinal);
     private readonly List<string> ignoredList = new();
+    private readonly List<string> knownList = new();
     private readonly ConcurrentDictionary<string, (int WordId, byte ReadingIndex)> jitenWordIds = new(StringComparer.Ordinal);
     private readonly LruCache<string, RawParseEntry> rawCache;
     private readonly LruCache<string, RenderedEntry> renderedCache;
@@ -57,6 +61,8 @@ public sealed class MiningHighlightService : IDisposable
 
     private volatile HashSet<string> ignoredSet = new(StringComparer.Ordinal);
     private volatile string[] ignoredSnapshot = [];
+    private volatile HashSet<string> knownSet = new(StringComparer.Ordinal);
+    private volatile string[] knownSnapshot = [];
     private int evalVersion = 1;
     private int ankiVersion = 1;
     private int batchScheduled;
@@ -71,16 +77,19 @@ public sealed class MiningHighlightService : IDisposable
         Anki.Changed += OnAnkiKnownChanged;
         rawCache = new(() => MaxRawCacheEntries, StringComparer.Ordinal);
         renderedCache = new(() => MaxRawCacheEntries, StringComparer.Ordinal);
-        LoadInitialIgnoredWords(settings.InitialIgnoredWords?.Invoke());
+        LoadInitialWordLists(settings.InitialKnownWords?.Invoke(), settings.InitialIgnoredWords?.Invoke());
     }
 
     public JitenClient Jiten { get; }
     public AnkiKnownWords Anki { get; }
     public int CachedParseCount => rawCache.Count;
     public int IgnoredWordCount => ignoredSnapshot.Length;
+    public int KnownWordCount => knownSnapshot.Length;
     public event Action? IgnoredWordsChanged;
+    public event Action? UserWordListsChanged;
 
     public IReadOnlyList<string> GetIgnoredWords() => ignoredSnapshot;
+    public IReadOnlyList<string> GetKnownWords() => knownSnapshot;
 
     public bool IsWordIgnored(string? expression, string? reading = null)
     {
@@ -88,18 +97,27 @@ public sealed class MiningHighlightService : IDisposable
         return norm.Length > 0 && ignoredSet.Contains(norm);
     }
 
+    public bool IsWordMarkedKnown(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        return norm.Length > 0 && knownSet.Contains(norm);
+    }
+
     public bool IgnoreWord(string? expression, string? reading = null)
     {
         var norm = NormalizeIgnoredWord(expression);
         if (norm.Length == 0) return false;
-        string[] snapshot;
-        lock (ignoredGate)
+        string[] ignSnap;
+        string[]? knownSnap = null;
+        lock (wordsGate)
         {
             if (ignoredSet.Contains(norm)) return false;
             ignoredList.Add(norm);
-            snapshot = RebuildIgnoredSnapshotsLocked();
+            var kIdx = knownList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+            if (kIdx >= 0) { knownList.RemoveAt(kIdx); knownSnap = RebuildKnownSnapshotsLocked(); }
+            ignSnap = RebuildIgnoredSnapshotsLocked();
         }
-        OnLocalIgnoredUpdated(snapshot, norm, reading, ignored: true);
+        OnWordListUpdated(knownSnap, ignSnap, norm, reading, isKnownList: false, added: true);
         return true;
     }
 
@@ -107,15 +125,15 @@ public sealed class MiningHighlightService : IDisposable
     {
         var norm = NormalizeIgnoredWord(expression);
         if (norm.Length == 0) return false;
-        string[] snapshot;
-        lock (ignoredGate)
+        string[] ignSnap;
+        lock (wordsGate)
         {
             var idx = ignoredList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
             if (idx < 0) return false;
             ignoredList.RemoveAt(idx);
-            snapshot = RebuildIgnoredSnapshotsLocked();
+            ignSnap = RebuildIgnoredSnapshotsLocked();
         }
-        OnLocalIgnoredUpdated(snapshot, norm, reading, ignored: false);
+        OnWordListUpdated(null, ignSnap, norm, reading, isKnownList: false, added: false);
         return true;
     }
 
@@ -124,8 +142,9 @@ public sealed class MiningHighlightService : IDisposable
         var norm = NormalizeIgnoredWord(expression);
         if (norm.Length == 0) return false;
         bool nowIgnored;
-        string[] snapshot;
-        lock (ignoredGate)
+        string[] ignSnap;
+        string[]? knownSnap = null;
+        lock (wordsGate)
         {
             var idx = ignoredList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
             if (idx >= 0)
@@ -137,17 +156,81 @@ public sealed class MiningHighlightService : IDisposable
             {
                 ignoredList.Add(norm);
                 nowIgnored = true;
+                var kIdx = knownList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+                if (kIdx >= 0) { knownList.RemoveAt(kIdx); knownSnap = RebuildKnownSnapshotsLocked(); }
             }
-            snapshot = RebuildIgnoredSnapshotsLocked();
+            ignSnap = RebuildIgnoredSnapshotsLocked();
         }
-        OnLocalIgnoredUpdated(snapshot, norm, reading, nowIgnored);
+        OnWordListUpdated(knownSnap, ignSnap, norm, reading, isKnownList: false, added: nowIgnored);
         return nowIgnored;
+    }
+
+    public bool MarkWordKnown(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        if (norm.Length == 0) return false;
+        string[] knownSnap;
+        string[]? ignSnap = null;
+        lock (wordsGate)
+        {
+            if (knownSet.Contains(norm)) return false;
+            knownList.Add(norm);
+            var iIdx = ignoredList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+            if (iIdx >= 0) { ignoredList.RemoveAt(iIdx); ignSnap = RebuildIgnoredSnapshotsLocked(); }
+            knownSnap = RebuildKnownSnapshotsLocked();
+        }
+        OnWordListUpdated(knownSnap, ignSnap, norm, reading, isKnownList: true, added: true);
+        return true;
+    }
+
+    public bool UnmarkWordKnown(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        if (norm.Length == 0) return false;
+        string[] knownSnap;
+        lock (wordsGate)
+        {
+            var idx = knownList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+            if (idx < 0) return false;
+            knownList.RemoveAt(idx);
+            knownSnap = RebuildKnownSnapshotsLocked();
+        }
+        OnWordListUpdated(knownSnap, null, norm, reading, isKnownList: true, added: false);
+        return true;
+    }
+
+    public bool ToggleKnownWord(string? expression, string? reading = null)
+    {
+        var norm = NormalizeIgnoredWord(expression);
+        if (norm.Length == 0) return false;
+        bool nowKnown;
+        string[] knownSnap;
+        string[]? ignSnap = null;
+        lock (wordsGate)
+        {
+            var idx = knownList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+            if (idx >= 0)
+            {
+                knownList.RemoveAt(idx);
+                nowKnown = false;
+            }
+            else
+            {
+                knownList.Add(norm);
+                nowKnown = true;
+                var iIdx = ignoredList.FindIndex(w => string.Equals(w, norm, StringComparison.Ordinal));
+                if (iIdx >= 0) { ignoredList.RemoveAt(iIdx); ignSnap = RebuildIgnoredSnapshotsLocked(); }
+            }
+            knownSnap = RebuildKnownSnapshotsLocked();
+        }
+        OnWordListUpdated(knownSnap, ignSnap, norm, reading, isKnownList: true, added: nowKnown);
+        return nowKnown;
     }
 
     public void ClearIgnoredWords()
     {
         string[] snapshot;
-        lock (ignoredGate)
+        lock (wordsGate)
         {
             if (ignoredList.Count == 0) return;
             ignoredList.Clear();
@@ -157,6 +240,23 @@ public sealed class MiningHighlightService : IDisposable
         renderedCache.Clear();
         try { settings.OnIgnoredWordsChanged?.Invoke(snapshot); } catch { }
         IgnoredWordsChanged?.Invoke();
+        UserWordListsChanged?.Invoke();
+    }
+
+    public void ClearKnownWords()
+    {
+        string[] snapshot;
+        lock (wordsGate)
+        {
+            if (knownList.Count == 0) return;
+            knownList.Clear();
+            snapshot = RebuildKnownSnapshotsLocked();
+        }
+        Interlocked.Increment(ref evalVersion);
+        renderedCache.Clear();
+        try { settings.OnKnownWordsChanged?.Invoke(snapshot); } catch { }
+        IgnoredWordsChanged?.Invoke();
+        UserWordListsChanged?.Invoke();
     }
 
     public bool Active => settings.Enabled() && settings.Source() switch
@@ -258,7 +358,8 @@ public sealed class MiningHighlightService : IDisposable
         var hasSession = Anki.SessionMinedCount > 0;
         var ignored = ignoredSet;
         var ignoredArr = ignoredSnapshot;
-        if (!checkAnki && !hasSession && ignored.Count == 0) return words;
+        var known = knownSet;
+        if (!checkAnki && !hasSession && ignored.Count == 0 && known.Count == 0) return words;
 
         List<(int Start, int End)>? ignoredSpans = null;
         var computedSpans = false;
@@ -271,7 +372,7 @@ public sealed class MiningHighlightService : IDisposable
 
             if (ignored.Count > 0)
             {
-                if (IsDirectlyIgnored(ignored, w.Surface, w.Spelling))
+                if (IsDirectlyInSet(ignored, w.Surface, w.Spelling))
                 {
                     nextState = ParsedWordState.Ignored;
                 }
@@ -287,6 +388,9 @@ public sealed class MiningHighlightService : IDisposable
                 }
             }
 
+            if (nextState is null && known.Count > 0 && IsDirectlyInSet(known, w.Surface, w.Spelling))
+                nextState = ParsedWordState.Known;
+
             if (nextState is null && w.State != ParsedWordState.Known)
             {
                 if (hasSession && Anki.IsSessionMined(w.Surface, w.Spelling)) nextState = ParsedWordState.Learning;
@@ -299,18 +403,30 @@ public sealed class MiningHighlightService : IDisposable
         return updated ?? words;
     }
 
-    private void LoadInitialIgnoredWords(IReadOnlyList<string>? initial)
+    private void LoadInitialWordLists(IReadOnlyList<string>? initialKnown, IReadOnlyList<string>? initialIgnored)
     {
-        if (initial is null || initial.Count == 0) return;
-        lock (ignoredGate)
+        lock (wordsGate)
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            for (var i = 0; i < initial.Count; i++)
+            var seenKnown = new HashSet<string>(StringComparer.Ordinal);
+            if (initialKnown is { Count: > 0 })
             {
-                var norm = NormalizeIgnoredWord(initial[i]);
-                if (norm.Length > 0 && seen.Add(norm)) ignoredList.Add(norm);
+                for (var i = 0; i < initialKnown.Count; i++)
+                {
+                    var norm = NormalizeIgnoredWord(initialKnown[i]);
+                    if (norm.Length > 0 && seenKnown.Add(norm)) knownList.Add(norm);
+                }
+                RebuildKnownSnapshotsLocked();
             }
-            RebuildIgnoredSnapshotsLocked();
+            if (initialIgnored is { Count: > 0 })
+            {
+                var seenIgn = new HashSet<string>(StringComparer.Ordinal);
+                for (var i = 0; i < initialIgnored.Count; i++)
+                {
+                    var norm = NormalizeIgnoredWord(initialIgnored[i]);
+                    if (norm.Length > 0 && !seenKnown.Contains(norm) && seenIgn.Add(norm)) ignoredList.Add(norm);
+                }
+                RebuildIgnoredSnapshotsLocked();
+            }
         }
     }
 
@@ -322,19 +438,32 @@ public sealed class MiningHighlightService : IDisposable
         return arr;
     }
 
-    private void OnLocalIgnoredUpdated(string[] snapshot, string normExpr, string? reading, bool ignored)
+    private string[] RebuildKnownSnapshotsLocked()
+    {
+        var arr = knownList.Count == 0 ? [] : knownList.ToArray();
+        knownSet = new HashSet<string>(arr, StringComparer.Ordinal);
+        knownSnapshot = arr;
+        return arr;
+    }
+
+    private void OnWordListUpdated(string[]? knownSnap, string[]? ignoredSnap, string normExpr, string? reading, bool isKnownList, bool added)
     {
         Interlocked.Increment(ref evalVersion);
         renderedCache.Clear();
-        try { settings.OnIgnoredWordsChanged?.Invoke(snapshot); } catch { }
+        if (knownSnap is not null) try { settings.OnKnownWordsChanged?.Invoke(knownSnap); } catch { }
+        if (ignoredSnap is not null) try { settings.OnIgnoredWordsChanged?.Invoke(ignoredSnap); } catch { }
         IgnoredWordsChanged?.Invoke();
+        UserWordListsChanged?.Invoke();
 
-        if (!disposed && settings.SyncIgnoreToJiten()
+        var shouldSync = isKnownList ? settings.SyncKnownToJiten() : settings.SyncIgnoreToJiten();
+        if (!disposed && shouldSync
             && settings.Source() is VocabHighlightSource.Jiten or VocabHighlightSource.JitenAndAnki
             && Jiten.HasApiKey && !Jiten.IsKeyRejected() && !Jiten.IsRateLimited
             && TryResolveJitenWordId(normExpr, reading, out var wordId, out var readingIdx))
         {
-            var state = ignored ? "blacklist-add" : "blacklist-remove";
+            var state = isKnownList
+                ? (added ? "neverForget-add" : "neverForget-remove")
+                : (added ? "blacklist-add" : "blacklist-remove");
             _ = Task.Run(() => Jiten.SetVocabularyStateAsync(wordId, readingIdx, state, lifetime.Token));
         }
     }
@@ -358,12 +487,12 @@ public sealed class MiningHighlightService : IDisposable
 
     internal static string NormalizeIgnoredWord(string? raw) => string.IsNullOrWhiteSpace(raw) ? string.Empty : raw.Trim();
 
-    private static bool IsDirectlyIgnored(HashSet<string> ignored, string surface, string spelling)
+    private static bool IsDirectlyInSet(HashSet<string> set, string surface, string spelling)
     {
         var sp = NormalizeIgnoredWord(spelling);
-        if (sp.Length > 0 && ignored.Contains(sp)) return true;
+        if (sp.Length > 0 && set.Contains(sp)) return true;
         var sf = NormalizeIgnoredWord(surface);
-        return sf.Length > 0 && ignored.Contains(sf);
+        return sf.Length > 0 && set.Contains(sf);
     }
 
     private static List<(int Start, int End)>? FindIgnoredPhraseSpans(string text, string[] ignoredTerms)

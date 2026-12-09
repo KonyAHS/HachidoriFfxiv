@@ -31,6 +31,7 @@ internal sealed class FrameBufferPool(int maxBuffers = 96)
     }
 
     public void Clear() { lock (gate) buffers.Clear(); }
+    public (int Count, long Bytes) Stats() { lock (gate) return (buffers.Count, (long)buffers.Count * currentLength); }
 }
 
 public readonly record struct CapturedClip(long StartTicks, List<GifFrame> Frames, double Fps)

@@ -93,7 +93,10 @@ public sealed class Plugin : IDalamudPlugin
                 IgnoreKatakana = () => config.MiningHighlightIgnoreKatakana,
                 MaxFrequencyRank = () => config.MiningHighlightMaxFrequency,
                 AnkiKnownWordsQuery = () => config.AnkiKnownWordsQuery,
+                SyncKnownToJiten = () => config.MiningHighlightSyncKnownToJiten,
                 SyncIgnoreToJiten = () => config.MiningHighlightSyncIgnoreToJiten,
+                InitialKnownWords = () => config.MiningHighlightKnownWords,
+                OnKnownWordsChanged = words => { config.MiningHighlightKnownWords = words.ToList(); config.Save(); },
                 InitialIgnoredWords = () => config.MiningHighlightIgnoredWords,
                 OnIgnoredWordsChanged = words => { config.MiningHighlightIgnoredWords = words.ToList(); config.Save(); },
             },
@@ -109,12 +112,21 @@ public sealed class Plugin : IDalamudPlugin
         capture.LineCaptured += OnLineCapturedForStats;
         (msqResolver, ankiFeed, popups.Media, popups.Stats, popups.Highlights) = (new FfxivMsqResolver(DalamudServices.DataManager), new AnkiCardFeed(media.Anki), media, stats, highlights);
         webView = new WebViewPopupController(config, service, offline, cfgDir, () => media, () => stats, () => popups.NpcImages.Available, (expr, reading) => popups.QueueNpcCapture(expr, reading), _ => { if (configWindow is not null) configWindow.IsOpen = true; });
-        webView.AttachVocabIgnore(() => config.MiningHighlightEnabled, () => config.MiningHighlightSyncIgnoreToJiten, highlights.GetIgnoredWords, (expr, reading) => highlights.ToggleIgnoreWord(expr, reading));
-        highlights.IgnoredWordsChanged += webView.NotifyIgnoredWordsChanged;
         popups.WebView = webView;
         nativeHover.ChatLinesChanged += OnChatLinesChanged;
 
         (backlog, voicedBlur) = (new DialogueBacklog(config, capture, media, popups, service, audio, fonts, highlights), new VoicedDialogueBlurOverlay(config, media, popups));
+        popups.OnVocabActionNotice = msg => backlog.ShowNotice(msg, 1.6);
+        webView.AttachVocabActions(
+            () => config.MiningHighlightEnabled && config.MiningHighlightShowKnownButton,
+            () => config.MiningHighlightEnabled && config.MiningHighlightShowIgnoreButton,
+            () => config.MiningHighlightSyncKnownToJiten,
+            () => config.MiningHighlightSyncIgnoreToJiten,
+            highlights.GetKnownWords,
+            highlights.GetIgnoredWords,
+            (expr, reading) => { var added = highlights.ToggleKnownWord(expr, reading); backlog.ShowNotice(added ? $"Marked {expr} as known" : $"Removed {expr} from known", 1.6); },
+            (expr, reading) => { var added = highlights.ToggleIgnoreWord(expr, reading); backlog.ShowNotice(added ? $"Ignored {expr}" : $"Un-ignored {expr}", 1.6); });
+        highlights.UserWordListsChanged += webView.NotifyVocabActionsChanged;
         gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog, toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8), highlights: highlights);
         nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
         (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred, highlights, ShouldDisplayHighlights), new SearchWindow(config, popups, fonts, highlights));
@@ -249,7 +261,7 @@ public sealed class Plugin : IDalamudPlugin
         windows.RemoveAllWindows();
         capture.LineCaptured -= OnLineCapturedForStats;
         service.WordMined -= highlights.RecordMined;
-        highlights.IgnoredWordsChanged -= webView.NotifyIgnoredWordsChanged;
+        highlights.UserWordListsChanged -= webView.NotifyVocabActionsChanged;
         nativeHover.ChatLinesChanged -= OnChatLinesChanged;
         foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, stats, publisher, capture, nativeHover, gamepad, backlog, popups, highlights, media, audio, fonts, service, offline }) d?.Dispose();
         DiagnosticLog.Milestone("plugin", "Plugin stopped.");

@@ -307,8 +307,10 @@ static class VocabChecks
         {
             var baseUrl = app.Urls.First();
             var apiKey = "bad-key";
+            var syncKnownToJiten = false;
             var syncIgnoreToJiten = false;
             var ignoreKatakana = false;
+            var persistedKnown = new List<string>();
             var persistedIgnored = new List<string>();
             var settings = new MiningHighlightSettings
             {
@@ -317,7 +319,10 @@ static class VocabChecks
                 JitenApiUrl = () => baseUrl,
                 JitenApiKey = () => apiKey,
                 IgnoreKatakana = () => ignoreKatakana,
+                SyncKnownToJiten = () => syncKnownToJiten,
                 SyncIgnoreToJiten = () => syncIgnoreToJiten,
+                InitialKnownWords = () => [],
+                OnKnownWordsChanged = words => { persistedKnown = words.ToList(); },
                 InitialIgnoredWords = () => ["パーティー"],
                 OnIgnoredWordsChanged = words => { persistedIgnored = words.ToList(); },
             };
@@ -415,6 +420,42 @@ static class VocabChecks
                       && stateUpdates[0] == (503, 0, "blacklist-add")
                       && stateUpdates[1] == (503, 0, "blacklist-remove"),
                     "optional Jiten blacklist sync posts blacklist-add and blacklist-remove to /api/srs/set-vocabulary-state");
+            }
+
+            // Marking a word as Known suppresses its highlight, syncs neverForget-add / neverForget-remove to Jiten when enabled,
+            // and mutually clears it from the Ignored list if present.
+            syncKnownToJiten = true;
+            svc.IgnoreWord("ドラ", "どら");
+            var knownOn = svc.ToggleKnownWord("ドラ", "どら");
+            check(knownOn && svc.IsWordMarkedKnown("ドラ") && !svc.IsWordIgnored("ドラ")
+                  && svc.GetHighlights(mahjongDora).Count == 0 && persistedKnown.Contains("ドラ"),
+                "marking a word as Known clears its highlight, persists it, and removes it from Ignored");
+
+            using (var dl5 = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            {
+                while (true)
+                {
+                    lock (stateUpdates) { if (stateUpdates.Any(u => u == (503, 0, "neverForget-add"))) break; }
+                    await Task.Delay(20, dl5.Token);
+                }
+            }
+            var knownOff = svc.ToggleKnownWord("ドラ", "どら");
+            check(!knownOff && !svc.IsWordMarkedKnown("ドラ") && svc.GetHighlights(mahjongDora).Count == 1,
+                "toggling Known off restores the word highlight immediately");
+
+            using (var dl6 = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            {
+                while (true)
+                {
+                    lock (stateUpdates) { if (stateUpdates.Any(u => u == (503, 0, "neverForget-remove"))) break; }
+                    await Task.Delay(20, dl6.Token);
+                }
+            }
+            lock (stateUpdates)
+            {
+                check(stateUpdates.Any(u => u == (503, 0, "neverForget-add"))
+                      && stateUpdates.Any(u => u == (503, 0, "neverForget-remove")),
+                    "optional Jiten Known sync posts neverForget-add and neverForget-remove to /api/srs/set-vocabulary-state");
             }
 
             // With IgnoreKatakana enabled, katakana-only UI text is never queued or sent to Jiten at all!

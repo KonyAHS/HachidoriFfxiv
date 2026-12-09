@@ -18,7 +18,7 @@ Figures come from the plugin's default settings and one Windows 11 session with 
 | Offline / Built-in dictionaries | Dictionary files mapped from disk, not copied into RAM | Only on lookups | Built-in mode or Chrome not linked | — |
 | Immersion stats | Small | Saves every 15 s, off the game thread | Always | — |
 
-With everything on at default (**Balanced**) settings, expect **~80–110 MB idle** up to **~257 MB at full caches** in the game process plus **~300 MB in WebView2's own processes** (open `/hachidori` → **Performance** to see your live estimated ceiling and current cache usage). On Linux, Steam Deck and macOS the WebView2 part does not exist.
+With everything on at default (**Balanced**) settings, expect **~80–110 MB idle** up to **~254 MB at full caches** in the game process plus **~300 MB in WebView2's own processes** (open `/hachidori` → **Performance** to see your live estimated ceiling scaled to your display aspect ratio and current cache usage). On Linux, Steam Deck and macOS the WebView2 part does not exist.
 
 ---
 
@@ -37,7 +37,7 @@ Open `/hachidori` → **Performance → Performance Presets** to switch hardware
 | **Cached animated clips** | 2 | 4 | 20 |
 | **Parallel FFmpeg encodes** | 1 | 1 | 2 |
 | **History size** | 50 | 100 | 250 |
-| **Est. ceiling (In-Game / Total w/ WebView2)** | **~16 MB / ~16 MB** | **~257 MB / ~557 MB** | **~489 MB / ~789 MB** |
+| **Est. ceiling (In-Game / Total w/ WebView2, 16:9)** | **~15 MB / ~15 MB** | **~254 MB / ~554 MB** | **~324 MB / ~624 MB** |
 
 Turn on **Show advanced** in **Performance** to tune any cache or buffer limit individually (setting a cache to `0` disables it), or click **Clear All Caches Now** to flush memory immediately.
 

@@ -50,6 +50,7 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
     public Media.MediaMiner? Media { get; set; }
     public Stats.StatsTracker? Stats { get; set; }
     public Vocab.MiningHighlightService? Highlights { get; set; }
+    public Action<string>? OnVocabActionNotice { get; set; }
 
     public bool ContainsMouse(Vector2 mouse) => UsingWebView ? WebView!.ContainsScreenPoint(mouse) : layers.Any(l => l.Visible && l.Contains(mouse));
     public void QueueNpcCapture(string expression, string reading) { if (!string.IsNullOrWhiteSpace(expression)) pendingNpcCaptures.Enqueue((expression, reading)); }
@@ -70,6 +71,26 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
     public void SetWebControllerCursor(IReadOnlyList<(Vector2 Min, Vector2 Max)>? segments, string? colorCss = null) { if (UsingWebView) WebView!.SetControllerCursor(segments, colorCss); }
     public void MineSelected(int depth) { if (UsingWebView) WebView!.SendCommand("addNote"); else SelectedEntry(depth)?.RequestAnki(); }
     public void PlaySelected(int depth) { if (UsingWebView) WebView!.SendCommand("playAudio"); else if (SelectedEntry(depth) is { } e) audio.PlayTerm(service, e.Result.Term.Expression, e.Result.Term.Reading); }
+    public void MarkKnownSelected(int depth)
+    {
+        if (UsingWebView) { WebView!.SendCommand("markKnown"); return; }
+        if (SelectedEntry(depth) is { IsKanji: false } e && Highlights is not null)
+        {
+            var term = e.Result.Term;
+            var known = Highlights.ToggleKnownWord(term.Expression, term.Reading);
+            OnVocabActionNotice?.Invoke(known ? $"Marked {term.Expression} as known" : $"Removed {term.Expression} from known");
+        }
+    }
+    public void IgnoreSelected(int depth)
+    {
+        if (UsingWebView) { WebView!.SendCommand("ignoreWord"); return; }
+        if (SelectedEntry(depth) is { IsKanji: false } e && Highlights is not null)
+        {
+            var term = e.Result.Term;
+            var ignored = Highlights.ToggleIgnoreWord(term.Expression, term.Reading);
+            OnVocabActionNotice?.Invoke(ignored ? $"Ignored {term.Expression}" : $"Un-ignored {term.Expression}");
+        }
+    }
     public void Scroll(int depth, float pixels) { if (UsingWebView) WebView!.ScrollPopup(depth, pixels); else if (depth < layers.Count) layers[depth].PendingScroll += pixels; }
 
     public (Vector2 Min, Vector2 Max)? LayerRect(int depth) =>

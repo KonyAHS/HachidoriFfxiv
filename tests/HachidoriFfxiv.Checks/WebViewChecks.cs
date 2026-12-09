@@ -532,17 +532,31 @@ internal static class WebViewChecks
                 $"WebView2 Anki preflight batch transitions mine button out of checking (state={crystal?.MineButtonState})");
             check(host.MatchedLength == 3, $"WebView2 reports exact matched word length ({host.MatchedLength}) for FFXIV highlight");
 
-            check(crystal is { HasIgnoreButton: false }, "WebView2 hides ignore button when word highlighting is off");
-            host.PushIgnoredWordsUpdate(vocabIgnoreAvailable: true, ["冒険者"], syncIgnoreToJiten: false);
+            check(crystal is { HasIgnoreButton: false, HasKnownButton: false }, "WebView2 hides Known and Ignore buttons when disabled");
+            string? knownCmdExpr = null, ignoreCmdExpr = null;
+            bridge.OnMarkKnownRequested = (expr, _) => knownCmdExpr = expr;
+            bridge.OnIgnoreWordRequested = (expr, _) => ignoreCmdExpr = expr;
+
+            host.PushIgnoredWordsUpdate(vocabIgnoreAvailable: true, ["冒険者"], syncIgnoreToJiten: false,
+                vocabKnownAvailable: true, [], syncKnownToJiten: true);
             await Task.Delay(120);
-            var withIgnore = await host.InspectAsync();
-            check(withIgnore is { HasIgnoreButton: true, IgnoreButtonCount: > 0 },
-                $"WebView2 injects themed ignore button into popup action bar when highlighting is enabled (count={withIgnore.IgnoreButtonCount})");
-            host.PushIgnoredWordsUpdate(vocabIgnoreAvailable: false, [], syncIgnoreToJiten: false);
+            var withVocabButtons = await host.InspectAsync();
+            check(withVocabButtons is { HasIgnoreButton: true, IgnoreButtonCount: > 0, HasKnownButton: true, KnownButtonCount: > 0 },
+                $"WebView2 injects both Known and Ignore buttons into popup action bar (known={withVocabButtons.KnownButtonCount}, ignore={withVocabButtons.IgnoreButtonCount})");
+
+            // Keybind commands work even when buttons are toggled off!
+            host.PushIgnoredWordsUpdate(vocabIgnoreAvailable: false, [], syncIgnoreToJiten: false,
+                vocabKnownAvailable: false, [], syncKnownToJiten: false);
             await Task.Delay(120);
-            var withoutIgnore = await host.InspectAsync();
-            check(withoutIgnore is { HasIgnoreButton: false },
-                "WebView2 removes ignore button when word highlighting is disabled");
+            var withoutVocabButtons = await host.InspectAsync();
+            check(withoutVocabButtons is { HasIgnoreButton: false, HasKnownButton: false },
+                "WebView2 hides Known and Ignore buttons when toggled off");
+
+            host.SendCommand("markKnown");
+            host.SendCommand("ignoreWord");
+            for (var i = 0; i < 20 && (knownCmdExpr is null || ignoreCmdExpr is null); i++) await Task.Delay(40);
+            check(knownCmdExpr == "冒険者" && ignoreCmdExpr == "冒険者",
+                $"WebView2 keybind commands markKnown/ignoreWord target the active popup entry even when buttons are hidden (known={knownCmdExpr}, ignore={ignoreCmdExpr})");
 
             // Controller dive inside WebView2 popup: extract definition scan blocks, scan a nested word, open child popup, close child.
             host.SetControllerMode(true);

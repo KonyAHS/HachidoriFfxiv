@@ -181,18 +181,17 @@ public sealed partial class ConfigWindow
     private void DrawHighlightSection()
     {
         var scale = ImGuiHelpers.GlobalScale;
-        ConfigStyle.KeySetting(() => Toggle("Enable i+1 & unknown word highlighting", config.MiningHighlightEnabled, v => { config.MiningHighlightEnabled = v; highlights?.NotifySettingsChanged(); }));
+        ConfigStyle.KeySetting(() => Toggle("Enable i+1 & unknown word highlighting", config.MiningHighlightEnabled, v => { config.MiningHighlightEnabled = v; highlights?.NotifySettingsChanged(); webView?.NotifyVocabActionsChanged(); }));
         if (!config.MiningHighlightEnabled) return;
 
         using var indent = ImRaii.PushIndent();
-        S("hl-src", "hl-mode", "hl-style");
-
         var usesJiten = config.MiningHighlightSource is VocabHighlightSource.Jiten or VocabHighlightSource.JitenAndAnki;
         var usesAnki = config.MiningHighlightSource is VocabHighlightSource.Anki or VocabHighlightSource.JitenAndAnki;
 
+        // 1. Source & Connection
+        S("hl-src");
         if (usesJiten)
         {
-            ImGui.Spacing();
             S("jiten-key");
             var testLabel = jitenTesting ? "Testing…" : "Test Jiten";
             UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(testLabel), 8 * scale);
@@ -205,10 +204,8 @@ public sealed partial class ConfigWindow
             else if (highlights?.Jiten.LastError is { Length: > 0 } jErr)
                 ImGui.TextColored(ConfigStyle.Emphasis, jErr);
         }
-
         if (usesAnki && highlights is not null)
         {
-            ImGui.Spacing();
             var syncing = highlights.Anki.Syncing;
             var syncLabel = syncing ? "Syncing Anki…" : "Sync Anki known words";
             using (ImRaii.Disabled(syncing))
@@ -219,37 +216,62 @@ public sealed partial class ConfigWindow
             else ImGui.TextDisabled("Not synced yet (syncs automatically via AnkiConnect)");
         }
 
+        // 2. Display & Filtering
+        ConfigStyle.SubHeading("Display & Filtering", ConfigStyle.Secondary);
+        S("hl-mode", "hl-style");
         ImGui.Spacing();
-        ConfigStyle.Grid("##hl-scope-grid", 220f,
+        ConfigStyle.Grid("##hl-display-grid", 220f,
             () =>
             {
                 Toggle("Only show in mining mode", config.MiningHighlightOnlyInMiningMode, v => config.MiningHighlightOnlyInMiningMode = v);
                 HelpMarker("Hides highlights during normal gameplay and shows them only while in controller reading mode, freeze-frame, dialogue backlog, or while holding your Scan key (Shift/Ctrl/Alt). Dialogue lines still prewarm in the background so highlights appear immediately.");
                 Toggle("Ignore katakana words", config.MiningHighlightIgnoreKatakana, v => { config.MiningHighlightIgnoreKatakana = v; highlights?.NotifySettingsChanged(); });
                 HelpMarker("Disregards katakana-only words in highlighting/i+1 analysis and skips sending katakana-only UI labels or names to Jiten.");
-                Toggle("Highlight in menus & other UI", config.MiningHighlightMenus, v => config.MiningHighlightMenus = v);
-                HelpMarker("Also underline/highlight unknown words in open menus, quest logs, and tooltips. Controller auto-focus still ignores random menus.");
+                if (usesJiten)
+                    Toggle("Ignore proper nouns (Jiten)", config.MiningHighlightIgnoreProperNouns, v => { config.MiningHighlightIgnoreProperNouns = v; highlights?.NotifySettingsChanged(); });
             },
             () =>
             {
+                Toggle("Highlight in menus & other UI", config.MiningHighlightMenus, v => config.MiningHighlightMenus = v);
+                HelpMarker("Also underline/highlight unknown words in open menus, quest logs, and tooltips. Controller auto-focus still ignores random menus.");
+                Toggle("Highlight in chat log", config.MiningHighlightChat, v => config.MiningHighlightChat = v);
                 Toggle("Auto-focus in controller mode", config.ControllerAutoFocusMiningTarget, v => config.ControllerAutoFocusMiningTarget = v);
                 HelpMarker("Automatically jumps the controller cursor to the first i+1 or unknown word when entering controller mode. Only targets dialogue, subtitles, battle talk, speech bubbles, or backlog — never random menus.");
-                Toggle("Highlight in chat log", config.MiningHighlightChat, v => config.MiningHighlightChat = v);
             });
 
-        if (highlights is { IgnoredWordCount: > 0 } && Section("hl-ignored", $"Ignored words ({highlights.IgnoredWordCount})", defaultOpen: false))
-        {
-            ImGui.TextDisabled("Click any word to un-ignore it, or use the ignore button inside popups.");
-            var ignoredWords = highlights.GetIgnoredWords();
-            for (var i = 0; i < ignoredWords.Count; i++)
+        // 3. Popup Buttons & Keybinds
+        ConfigStyle.SubHeading("Popup Actions & Keybinds", ConfigStyle.Secondary);
+        ConfigStyle.Grid("##hl-actions-grid", 220f,
+            () =>
             {
-                var word = ignoredWords[i];
-                var label = $"× {word}";
-                if (i > 0) UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(label), 6 * scale);
-                if (ImGui.SmallButton($"{label}##hl-ign-{i}")) highlights.UnignoreWord(word);
-            }
-            ImGui.Spacing();
-            if (ImGui.SmallButton("Clear all ignored words##hl-clear-ign")) highlights.ClearIgnoredWords();
+                Toggle("Show Known button in popups", config.MiningHighlightShowKnownButton, v => { config.MiningHighlightShowKnownButton = v; webView?.NotifyVocabActionsChanged(); });
+                HelpMarker("Adds a checkmark button to popup entries to mark words as known. Toggle off to hide the button (keybinds still work).");
+                Toggle("Show Ignore button in popups", config.MiningHighlightShowIgnoreButton, v => { config.MiningHighlightShowIgnoreButton = v; webView?.NotifyVocabActionsChanged(); });
+                HelpMarker("Adds an ignore button to popup entries to stop highlighting a word or compound. Toggle off to hide the button (keybinds still work).");
+            },
+            () =>
+            {
+                if (usesJiten)
+                {
+                    Toggle("Sync Known to Jiten.moe", config.MiningHighlightSyncKnownToJiten, v => { config.MiningHighlightSyncKnownToJiten = v; webView?.NotifyVocabActionsChanged(); });
+                    HelpMarker("When marking a word as Known, also mark it as Mastered (Never Forget) on your Jiten.moe account. Toggle off to keep known marks local to FFXIV.");
+                    Toggle("Sync Ignore to Jiten.moe (blacklist)", config.MiningHighlightSyncIgnoreToJiten, v => { config.MiningHighlightSyncIgnoreToJiten = v; webView?.NotifyVocabActionsChanged(); });
+                    HelpMarker("When ignoring a word, also add it to your Jiten.moe blacklist. Toggle off to keep ignores local to FFXIV.");
+                }
+            });
+        ImGui.Spacing();
+        S("hl-known-key", "hl-ignore-key");
+        if (ImGui.SmallButton("Configure controller buttons…##hl-ctrl-binds")) pendingSelectTab = KeybindsTabName;
+        UiLayout.Tooltip("Bind Mark word known and Ignore word to controller buttons in Keybinds → Controller Mode.");
+
+        // 4. Local Word Lists (only visible when non-empty)
+        if (highlights is { KnownWordCount: > 0 } && Section("hl-known-list", $"Marked known locally ({highlights.KnownWordCount})", defaultOpen: false))
+        {
+            DrawRemovableWordChips("hl-kn", highlights.GetKnownWords(), scale, w => highlights.UnmarkWordKnown(w), highlights.ClearKnownWords, "Clear all known words");
+        }
+        if (highlights is { IgnoredWordCount: > 0 } && Section("hl-ignored-list", $"Ignored words ({highlights.IgnoredWordCount})", defaultOpen: false))
+        {
+            DrawRemovableWordChips("hl-ign", highlights.GetIgnoredWords(), scale, w => highlights.UnignoreWord(w), highlights.ClearIgnoredWords, "Clear all ignored words");
         }
 
         if (!Advanced) return;
@@ -257,29 +279,42 @@ public sealed partial class ConfigWindow
         if (usesJiten) S("jiten-url");
         if (usesAnki) S("anki-known-q");
         S("hl-max-freq");
-        ConfigStyle.Grid("##hl-adv-flags", 210f,
+        if (usesJiten)
+        {
+            ImGui.Spacing();
+            ConfigStyle.Grid("##hl-adv-states", 210f,
+                () => Toggle("Highlight Due & Leeches (Jiten)", config.MiningHighlightDueAndLeeches, v => { config.MiningHighlightDueAndLeeches = v; highlights?.NotifySettingsChanged(); }),
+                () => Toggle("Highlight Learning / Young (Jiten)", config.MiningHighlightLearning, v => { config.MiningHighlightLearning = v; highlights?.NotifySettingsChanged(); }));
+        }
+        ImGui.Spacing();
+        ConfigStyle.Grid("##hl-colors-grid", 200f,
             () =>
             {
-                Toggle("Highlight Due & Leeches (Jiten)", config.MiningHighlightDueAndLeeches, v => { config.MiningHighlightDueAndLeeches = v; highlights?.NotifySettingsChanged(); });
-                Toggle("Highlight Learning / Young (Jiten)", config.MiningHighlightLearning, v => { config.MiningHighlightLearning = v; highlights?.NotifySettingsChanged(); });
+                DrawHighlightColorPicker("i+1 target color", () => config.MiningHighlightIPlusOneColor, v => config.MiningHighlightIPlusOneColor = v, Defaults.MiningHighlightIPlusOneColor);
+                if (config.MiningHighlightDueAndLeeches) DrawHighlightColorPicker("Due / Leech color", () => config.MiningHighlightDueColor, v => config.MiningHighlightDueColor = v, Defaults.MiningHighlightDueColor);
             },
             () =>
             {
-                Toggle("Ignore proper nouns (Jiten)", config.MiningHighlightIgnoreProperNouns, v => { config.MiningHighlightIgnoreProperNouns = v; highlights?.NotifySettingsChanged(); });
-                if (usesJiten)
-                {
-                    Toggle("Sync ignored words to Jiten blacklist", config.MiningHighlightSyncIgnoreToJiten, v => { config.MiningHighlightSyncIgnoreToJiten = v; webView?.NotifyIgnoredWordsChanged(); });
-                    HelpMarker("When clicking the Ignore button in a popup, also blacklist the word on your Jiten.moe account (clicking again removes it). Leave off to keep ignores local to FFXIV.");
-                }
+                DrawHighlightColorPicker("Unknown word color", () => config.MiningHighlightUnknownColor, v => config.MiningHighlightUnknownColor = v, Defaults.MiningHighlightUnknownColor);
+                if (config.MiningHighlightLearning) DrawHighlightColorPicker("Learning color", () => config.MiningHighlightLearningColor, v => config.MiningHighlightLearningColor = v, Defaults.MiningHighlightLearningColor);
             });
         ImGui.Spacing();
-        DrawHighlightColorPicker("i+1 target color", () => config.MiningHighlightIPlusOneColor, v => config.MiningHighlightIPlusOneColor = v, Defaults.MiningHighlightIPlusOneColor);
-        DrawHighlightColorPicker("Unknown word color", () => config.MiningHighlightUnknownColor, v => config.MiningHighlightUnknownColor = v, Defaults.MiningHighlightUnknownColor);
-        if (config.MiningHighlightDueAndLeeches) DrawHighlightColorPicker("Due / Leech color", () => config.MiningHighlightDueColor, v => config.MiningHighlightDueColor = v, Defaults.MiningHighlightDueColor);
-        if (config.MiningHighlightLearning) DrawHighlightColorPicker("Learning color", () => config.MiningHighlightLearningColor, v => config.MiningHighlightLearningColor = v, Defaults.MiningHighlightLearningColor);
-        ImGui.Spacing();
         if (ImGui.SmallButton("Clear highlight cache")) { highlights?.ClearCache(); jitenTest = "Cleared cached Jiten/highlight parses."; jitenTestError = false; }
-        if (highlights is not null) { ImGui.SameLine(0, 8 * scale); ImGui.TextDisabled($"{highlights.CachedParseCount} cached texts · {highlights.Anki.SessionMinedCount} mined · {highlights.IgnoredWordCount} ignored"); }
+        if (highlights is not null) { ImGui.SameLine(0, 8 * scale); ImGui.TextDisabled($"{highlights.CachedParseCount} cached · {highlights.Anki.SessionMinedCount} mined · {highlights.KnownWordCount} known · {highlights.IgnoredWordCount} ignored"); }
+    }
+
+    private static void DrawRemovableWordChips(string idPrefix, IReadOnlyList<string> words, float scale, Action<string> onRemove, Action onClearAll, string clearLabel)
+    {
+        ImGui.TextDisabled("Click any word to remove it.");
+        for (var i = 0; i < words.Count; i++)
+        {
+            var word = words[i];
+            var label = $"× {word}";
+            if (i > 0) UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(label), 6 * scale);
+            if (ImGui.SmallButton($"{label}##{idPrefix}-{i}")) onRemove(word);
+        }
+        ImGui.Spacing();
+        if (ImGui.SmallButton($"{clearLabel}##{idPrefix}-clear")) onClearAll();
     }
 
     private void DrawHighlightColorPicker(string label, Func<uint> get, Action<uint> set, uint fallback)
@@ -391,9 +426,12 @@ public sealed partial class ConfigWindow
         }, ConfigStyle.Primary);
     }
 
+    private double? LiveViewportAspect() =>
+        media.Frames.ViewportAspectRatio ?? (ImGui.GetMainViewport().Size is { X: > 0, Y: > 0 } vp ? vp.X / (double)vp.Y : null);
+
     private void DrawPerformancePresetTiles(bool refreshDoctor = false)
     {
-        var supportsWv = webView?.PlatformSupported ?? false;
+        var (supportsWv, aspect) = (webView?.PlatformSupported ?? false, LiveViewportAspect());
         var detected = PerformancePresets.Detect(config);
         void ApplyPerf(PerformancePreset p, string msg)
         {
@@ -403,15 +441,15 @@ public sealed partial class ConfigWindow
             resetNotice.Set(msg);
         }
         ConfigStyle.PresetTileRow(150f,
-            ("##perf-low", "Low / Steam Deck", $"Built-in UI · No anim.\nSmall caches (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.Low, supportsWv).TotalMb} MB).", detected == PerformancePreset.Low, () => ApplyPerf(PerformancePreset.Low, "Applied Low / Steam Deck performance preset.")),
-            ("##perf-bal", "Balanced", $"On-demand clips.\nBalanced (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.Balanced, supportsWv).TotalMb} MB).", detected == PerformancePreset.Balanced, () => ApplyPerf(PerformancePreset.Balanced, "Applied Balanced performance preset.")),
-            ("##perf-high", "High / Instant", $"Pre-encoded clips.\nFast mine (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.High, supportsWv).TotalMb} MB).", detected == PerformancePreset.High, () => ApplyPerf(PerformancePreset.High, "Applied High / Instant performance preset.")));
+            ("##perf-low", "Low / Steam Deck", $"Built-in UI · No anim.\nSmall caches (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.Low, supportsWv, aspect).TotalMb} MB).", detected == PerformancePreset.Low, () => ApplyPerf(PerformancePreset.Low, "Applied Low / Steam Deck performance preset.")),
+            ("##perf-bal", "Balanced", $"On-demand clips.\nBalanced (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.Balanced, supportsWv, aspect).TotalMb} MB).", detected == PerformancePreset.Balanced, () => ApplyPerf(PerformancePreset.Balanced, "Applied Balanced performance preset.")),
+            ("##perf-high", "High / Instant", $"Pre-encoded clips.\nFast mine (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.High, supportsWv, aspect).TotalMb} MB).", detected == PerformancePreset.High, () => ApplyPerf(PerformancePreset.High, "Applied High / Instant performance preset.")));
     }
 
     private void DrawPerformanceTab()
     {
-        var (scale, supportsWv) = (ImGuiHelpers.GlobalScale, webView?.PlatformSupported ?? false);
-        var (detected, est) = (PerformancePresets.Detect(config), PerformancePresets.Estimate(config, supportsWv));
+        var (scale, supportsWv, aspect) = (ImGuiHelpers.GlobalScale, webView?.PlatformSupported ?? false, LiveViewportAspect());
+        var (detected, est) = (PerformancePresets.Detect(config), PerformancePresets.Estimate(config, supportsWv, aspect));
 
         ConfigStyle.Card("perf-presets", "Performance Presets", () => DrawPerformancePresetTiles(),
             ConfigStyle.Primary, detected.ToString().ToUpperInvariant(), detected == PerformancePreset.Custom ? ConfigStyle.Emphasis : ConfigStyle.Secondary,
@@ -537,6 +575,11 @@ public sealed partial class ConfigWindow
         {
             S("ctrl-tkey", "ctrl-rkey", "ctrl-bkey");
         }, ConfigStyle.Primary, subtitle: "Single-press OS shortcuts work even outside controller mode. Ideal for extra mouse buttons or Steam Deck / controller back paddles mapped to F13–F24.");
+
+        ConfigStyle.Card("kb-km-vocab", "Popup Vocabulary Shortcuts (Jiten & Highlights)", () =>
+        {
+            S("hl-known-key", "hl-ignore-key");
+        }, ConfigStyle.Primary, subtitle: "Active only while a dictionary popup is open — never intercepts normal gameplay keys when no popup is visible.");
 
         ConfigStyle.Card("kb-km-macros", "Chat Commands & FFXIV Macros", () =>
         {

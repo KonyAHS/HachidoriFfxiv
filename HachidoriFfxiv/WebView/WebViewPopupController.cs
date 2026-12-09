@@ -13,7 +13,8 @@ public sealed class WebViewPopupController : IDisposable
     private readonly record struct ConfigWatch(
         WebBridgeOptions Options, DictionarySource DictSource, bool PreferStandalone,
         string StandaloneDeck, string StandaloneModel, string StandaloneDup, int StandaloneFieldsCount,
-        bool UsingOffline, bool UseOfflineAnki, bool NpcAvailable, bool VocabIgnoreAvailable, bool SyncIgnoreToJiten);
+        bool UsingOffline, bool UseOfflineAnki, bool NpcAvailable,
+        bool VocabKnownAvailable, bool VocabIgnoreAvailable, bool SyncKnownToJiten, bool SyncIgnoreToJiten);
 
     private static readonly string[] HitboxWindowIds = Enumerable.Range(0, 8).Select(static i => $"##hachidori-webview-hit-{i}").ToArray();
     private static readonly string[] HitboxButtonIds = Enumerable.Range(0, 8).Select(static i => $"##wv-btn-{i}").ToArray();
@@ -119,21 +120,32 @@ public sealed class WebViewPopupController : IDisposable
 
     public void TrimCaches() => adapter.TrimCaches();
 
-    public void AttachVocabIgnore(Func<bool> available, Func<bool> syncToJiten, Func<IReadOnlyList<string>> getIgnoredWords, Action<string, string> onToggleIgnore)
+    public void AttachVocabActions(
+        Func<bool> knownAvailable, Func<bool> ignoreAvailable,
+        Func<bool> syncKnownToJiten, Func<bool> syncIgnoreToJiten,
+        Func<IReadOnlyList<string>> getKnownWords, Func<IReadOnlyList<string>> getIgnoredWords,
+        Action<string, string> onToggleKnown, Action<string, string> onToggleIgnore)
     {
-        bridge.VocabIgnoreAvailable = available;
-        bridge.SyncIgnoreToJiten = syncToJiten;
+        bridge.VocabKnownAvailable = knownAvailable;
+        bridge.VocabIgnoreAvailable = ignoreAvailable;
+        bridge.SyncKnownToJiten = syncKnownToJiten;
+        bridge.SyncIgnoreToJiten = syncIgnoreToJiten;
+        bridge.GetKnownWords = getKnownWords;
         bridge.GetIgnoredWords = getIgnoredWords;
+        bridge.OnMarkKnownRequested = onToggleKnown;
         bridge.OnIgnoreWordRequested = onToggleIgnore;
-        NotifyIgnoredWordsChanged();
+        NotifyVocabActionsChanged();
     }
 
-    public void NotifyIgnoredWordsChanged()
+    public void NotifyVocabActionsChanged()
     {
         host?.PushIgnoredWordsUpdate(
             bridge.VocabIgnoreAvailable?.Invoke() ?? false,
             bridge.GetIgnoredWords?.Invoke(),
-            bridge.SyncIgnoreToJiten?.Invoke() ?? false);
+            bridge.SyncIgnoreToJiten?.Invoke() ?? false,
+            bridge.VocabKnownAvailable?.Invoke() ?? false,
+            bridge.GetKnownWords?.Invoke(),
+            bridge.SyncKnownToJiten?.Invoke() ?? false);
     }
 
     private void DisposeHostAsync(WebViewPopupHost stale, string? folder)
@@ -311,7 +323,10 @@ public sealed class WebViewPopupController : IDisposable
                     currentHost.PushStorageUpdate(projected, config.AudioVolume, adapter.NpcPicturesAvailable,
                         bridge.VocabIgnoreAvailable?.Invoke() ?? false,
                         bridge.GetIgnoredWords?.Invoke(),
-                        bridge.SyncIgnoreToJiten?.Invoke() ?? false);
+                        bridge.SyncIgnoreToJiten?.Invoke() ?? false,
+                        bridge.VocabKnownAvailable?.Invoke() ?? false,
+                        bridge.GetKnownWords?.Invoke(),
+                        bridge.SyncKnownToJiten?.Invoke() ?? false);
                 }
             }
             catch (Exception ex) { DiagnosticLog.Fault("webview", ex, "Background storage projection push failed", DiagLevel.Info); }
@@ -521,7 +536,8 @@ public sealed class WebViewPopupController : IDisposable
         var sa = config.StandaloneAnki;
         var cur = new ConfigWatch(HachidoriWebAdapter.OptionsFrom(config), config.DictionarySource, sa.PreferStandalone,
             sa.Deck, sa.Model, sa.DuplicateBehavior, sa.Fields.Count, service.UsingOffline, service.UseOfflineAnki, adapter.NpcPicturesAvailable,
-            bridge.VocabIgnoreAvailable?.Invoke() ?? false, bridge.SyncIgnoreToJiten?.Invoke() ?? false);
+            bridge.VocabKnownAvailable?.Invoke() ?? false, bridge.VocabIgnoreAvailable?.Invoke() ?? false,
+            bridge.SyncKnownToJiten?.Invoke() ?? false, bridge.SyncIgnoreToJiten?.Invoke() ?? false);
         if (lastConfigWatch == cur) return false;
         lastConfigWatch = cur;
         return true;

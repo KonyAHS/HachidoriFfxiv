@@ -80,10 +80,12 @@ public static class PerformanceModel
         bool captureScreenshot, bool cacheLineScreenshots, int maxCachedScreenshots,
         bool cacheReplayAudio, int maxCachedReplayAudio,
         int lookupCacheSize, int segmentCacheSize, int audioCacheSize,
-        int maxConcurrentEncodes = 1, double encodedClipBaselineMb = 0.35,
+        int maxConcurrentEncodes = 1, double encodedClipBaselineMb = 0.10,
         int screenshotMaxWidth = 1600, float screenshotQuality = 0.85f,
-        bool gifWholeLine = false, int gifMaxSeconds = 15)
+        bool gifWholeLine = false, int gifMaxSeconds = 15,
+        double? viewportAspectRatio = null)
     {
+        var aspect = viewportAspectRatio is > 0.5 and < 5.0 ? viewportAspectRatio.Value : 16.0 / 9.0;
         var webViewMb = platformSupportsWebView2 && useWebViewPopup && followTheme ? 300 : 0;
         var voiceMb = recordVoiceLines
             ? (int)Math.Ceiling(Math.Clamp(voiceBufferSeconds, 30, 300) * 48000.0 * 4.0 / (1024.0 * 1024.0))
@@ -93,34 +95,58 @@ public static class PerformanceModel
         if (captureGif)
         {
             var width = Math.Clamp(gifWidth, 160, 1280);
-            var height = Math.Max(2, (int)Math.Round(width * 9.0 / 16.0) & ~1);
+            var height = Math.Max(2, (int)Math.Round(width / aspect) & ~1);
             var frameBytes = width * (double)height * 4.0;
             var fps = Math.Clamp(gifFps, 2, 24);
             var secs = Math.Clamp(gifSeconds, 1, 10);
             var ringFrames = (secs + 1) * fps;
             var clampedClips = Math.Clamp(maxCachedClips, 0, 40);
-            var rawClips = eagerEncodeClips ? Math.Min(clampedClips, Math.Clamp(maxConcurrentEncodes, 1, 4)) : clampedClips;
+            var maxConcurrent = Math.Clamp(maxConcurrentEncodes, 1, 4);
 
-            double rawClipBytes, activeExtraBytes = 0.0, clipPixelFrames;
+            double rawClipBytes, activeExtraBytes = 0.0, encodedClipFrames;
             if (gifWholeLine)
             {
-                var perClipFrames = Math.Min(Media.ClipBudget.ClampMaxSeconds(gifMaxSeconds) * fps, Media.ClipBudget.MaxFramesFor(width, height));
-                var perClipBytes = perClipFrames * frameBytes;
-                activeExtraBytes = Math.Max(0, perClipFrames - ringFrames) * frameBytes;
-                rawClipBytes = rawClips == 0 ? 0.0 : Math.Min(rawClips * perClipBytes, Math.Max(perClipBytes, (double)Media.ClipBudget.MaxCachedRawClipBytes));
-                clipPixelFrames = width * (double)height * perClipFrames;
+                var clampedMaxSecs = Media.ClipBudget.ClampMaxSeconds(gifMaxSeconds);
+                var maxClipFrames = Math.Min(clampedMaxSecs * fps, Media.ClipBudget.MaxFramesFor(width, height));
+                var perClipBytes = maxClipFrames * frameBytes;
+                activeExtraBytes = clampedClips > 0 ? Math.Max(0, maxClipFrames - ringFrames) * frameBytes : 0.0;
+                var typicalWholeLineFrames = Math.Min(maxClipFrames, Math.Min(clampedMaxSecs, 2.0 + 0.25 * clampedMaxSecs) * fps);
+                encodedClipFrames = typicalWholeLineFrames;
+
+                if (eagerEncodeClips)
+                {
+                    // Eager encodes start immediately on line end (~0.3s) and share recent frames with the live ring.
+                    var inFlight = Math.Min(clampedClips, maxConcurrent);
+                    var inFlightFrames = inFlight == 0 ? 0.0 : Math.Min(typicalWholeLineFrames, fps) + (inFlight - 1) * (0.5 * typicalWholeLineFrames);
+                    rawClipBytes = Math.Min(inFlightFrames * frameBytes, Media.ClipBudget.MaxCachedRawClipBytes);
+                }
+                else
+                {
+                    rawClipBytes = clampedClips == 0 ? 0.0 : Math.Min(clampedClips * perClipBytes, Math.Max(perClipBytes, (double)Media.ClipBudget.MaxCachedRawClipBytes));
+                }
             }
             else
             {
-                rawClipBytes = rawClips * secs * fps * frameBytes;
-                clipPixelFrames = width * (double)height * fps * secs;
+                var perClipFrames = secs * fps;
+                encodedClipFrames = perClipFrames;
+                if (eagerEncodeClips)
+                {
+                    var inFlight = Math.Min(clampedClips, maxConcurrent);
+                    var inFlightFrames = inFlight == 0 ? 0.0 : Math.Min(perClipFrames, fps) + (inFlight - 1) * (0.5 * perClipFrames);
+                    rawClipBytes = inFlightFrames * frameBytes;
+                }
+                else
+                {
+                    rawClipBytes = clampedClips * perClipFrames * frameBytes;
+                }
             }
 
             var encodedClipMb = 0.0;
-            if (eagerEncodeClips && clampedClips > rawClips)
+            if (eagerEncodeClips && clampedClips > 0)
             {
+                var clipPixelFrames = width * (double)height * encodedClipFrames;
                 var scale = Math.Pow(Math.Max(0.05, clipPixelFrames / (720.0 * 404.0 * 12.0 * 3.0)), 0.85);
-                encodedClipMb = (clampedClips - rawClips) * Math.Max(0.05, encodedClipBaselineMb) * scale;
+                encodedClipMb = clampedClips * Math.Max(0.05, encodedClipBaselineMb) * scale;
             }
             animMb = (int)Math.Ceiling((ringFrames * frameBytes + activeExtraBytes + rawClipBytes) / (1024.0 * 1024.0) + encodedClipMb);
         }
@@ -128,13 +154,14 @@ public static class PerformanceModel
         var shotsMb = 0.0;
         if (captureScreenshot && cacheLineScreenshots)
         {
-            var clampedShotQ = Math.Clamp(screenshotQuality, 0.4f, 1.0f);
+            var clampedShotQ = Math.Clamp(Math.Round(screenshotQuality, 3), 0.4, 1.0);
+            var aspectScale = (16.0 / 9.0) / aspect;
             var widthScale = Math.Pow(Math.Clamp(screenshotMaxWidth, 480, 3840) / 1600.0, 1.6);
-            var qualityScale = clampedShotQ <= 0.85f ? 0.5 + 0.5 * (clampedShotQ - 0.4) / 0.45 : 1.0 + 1.2 * (clampedShotQ - 0.85) / 0.15;
-            shotsMb = Math.Clamp(maxCachedScreenshots, 0, 100) * (0.25 * widthScale * qualityScale);
+            var qualityScale = clampedShotQ <= 0.85 ? 0.5 + 0.5 * (clampedShotQ - 0.4) / 0.45 : 1.0 + 1.2 * (clampedShotQ - 0.85) / 0.15;
+            shotsMb = Math.Clamp(maxCachedScreenshots, 0, 100) * (0.15 * aspectScale * widthScale * qualityScale);
         }
         var replayMb = cacheReplayAudio ? Math.Clamp(maxCachedReplayAudio, 0, 100) * 0.05 : 0;
-        var lineCachesMb = (int)Math.Ceiling(shotsMb + replayMb);
+        var lineCachesMb = (int)Math.Ceiling(Math.Max(0.0, shotsMb + replayMb - 1e-9));
         var lookupMb = (int)Math.Ceiling(Math.Clamp(lookupCacheSize, 0, 2048) * 0.015 + Math.Clamp(segmentCacheSize, 0, 512) * 0.005 + Math.Clamp(audioCacheSize, 0, 256) * 0.06);
         return new MemoryEstimate(webViewMb, voiceMb, animMb, lineCachesMb, lookupMb);
     }

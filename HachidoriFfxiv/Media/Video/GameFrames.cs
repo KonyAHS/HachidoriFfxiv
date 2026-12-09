@@ -30,6 +30,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
     private volatile ViewportLease? viewportLease;
     private long lastFrameTicks, retryAfter;
     private int drawFrameCount;
+    private double lastViewportAspect;
     private volatile bool readingFrame, capturingLineShot, hasBufferedFrames, hasPendingLineShot, hasPendingScaled, hasOneShotWaiters, disposed;
     private volatile bool skipWicQualityOnWine;
     private (long LineId, long ReadyAtTicks)? pendingLineShot;
@@ -41,18 +42,20 @@ public sealed class GameFrames(Configuration config) : IDisposable
     public Func<long, LineClipStopInfo>? GetLineStopInfo { get; set; }
     public string? Error { get; private set; }
     public IDalamudTextureWrap? LiveViewportTexture => viewportLease?.Texture;
+    public double? ViewportAspectRatio => Volatile.Read(ref lastViewportAspect) is > 0.5 and < 5.0 and var a ? a : null;
     private long ClipLength => (long)(Stopwatch.Frequency * Math.Clamp(config.GifSeconds, 1, 10));
 
-    public (string ViewportState, int BufferedFrames, long BufferedBytes, int PendingLines, bool ReadingFrame, bool CapturingLineShot) DiagnosticStats()
+    public (string ViewportState, int BufferedFrames, long BufferedBytes, int PooledFrames, long PooledBytes, int PendingLines, bool ReadingFrame, bool CapturingLineShot) DiagnosticStats()
     {
         var vpState = viewportLease is not null ? "ready" : viewport is null ? "off" : viewport.IsFaulted ? "faulted" : "initializing";
+        var (pooledCount, pooledBytes) = bufferPool.Stats();
         lock (gate)
         {
             var seen = new HashSet<GifFrame>(ReferenceEqualityComparer.Instance);
             int count = 0; long bytes = 0;
             foreach (var f in frames) if (seen.Add(f.Frame)) { count++; bytes += f.Frame.Rgba.Length; }
             wholeLine.AccumulateUniqueStats(seen, ref count, ref bytes);
-            return (vpState, count, bytes, pendingLines.Count + (wholeLine.IsActive ? 1 : 0), readingFrame || readback.HasInFlight, capturingLineShot);
+            return (vpState, count, bytes, pooledCount, pooledBytes, pendingLines.Count + (wholeLine.IsActive ? 1 : 0), readingFrame || readback.HasInFlight, capturingLineShot);
         }
     }
 
@@ -140,7 +143,12 @@ public sealed class GameFrames(Configuration config) : IDisposable
         if (viewportLease is not null || (viewport is null && now < retryAfter)) return;
         viewport ??= DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(ViewportArgs(true), "Hachidori game frame");
         if (viewport.IsFaulted || viewport.IsCanceled) { Error = viewport.IsFaulted ? $"Screen capture is unavailable: {viewport.Exception?.GetBaseException().Message}" : "Screen capture was cancelled."; viewport = null; retryAfter = now + Stopwatch.Frequency * 10; }
-        else if (viewport.IsCompletedSuccessfully) { viewportLease = new ViewportLease(viewport.Result); viewport = null; Error = null; }
+        else if (viewport.IsCompletedSuccessfully) { RecordViewportAspect(viewport.Result); viewportLease = new ViewportLease(viewport.Result); viewport = null; Error = null; }
+    }
+
+    private void RecordViewportAspect(IDalamudTextureWrap tex)
+    {
+        if (tex.Width > 0 && tex.Height > 0) Volatile.Write(ref lastViewportAspect, tex.Width / (double)tex.Height);
     }
 
     private void DispatchOneShotWaiters()
@@ -154,7 +162,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
         {
             _ = DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(ViewportArgs(false), "Hachidori one-shot screenshot").ContinueWith(t =>
             {
-                if (t.IsCompletedSuccessfully) { Error = null; var lease = new ViewportLease(t.Result); foreach (var w in pendingShots) if (lease.TryAcquire() && !w.TrySetResult(lease)) lease.Release(); lease.Release(); }
+                if (t.IsCompletedSuccessfully) { Error = null; RecordViewportAspect(t.Result); var lease = new ViewportLease(t.Result); foreach (var w in pendingShots) if (lease.TryAcquire() && !w.TrySetResult(lease)) lease.Release(); lease.Release(); }
                 else if (t.IsCanceled) foreach (var w in pendingShots) w.TrySetCanceled();
                 else { var ex = t.Exception?.GetBaseException() ?? new InvalidOperationException("One-shot screenshot capture failed."); Error = $"Screen capture is unavailable: {ex.Message}"; foreach (var w in pendingShots) w.TrySetException(ex); }
             }, TaskScheduler.Default);

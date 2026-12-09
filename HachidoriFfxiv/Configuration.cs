@@ -142,6 +142,8 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerWindowButton { get; set; } = GamepadButtons.L1;
     [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerHistoryButton { get; set; } = GamepadButtons.L3;
     [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerReplayVoiceButton { get; set; } = GamepadButtons.R3;
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public GamepadButtons ControllerKnownButton { get; set; } = GamepadButtons.None;
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public GamepadButtons ControllerIgnoreButton { get; set; } = GamepadButtons.None;
     [ConfigSection(ConfigSection.Controller)] public GamepadButtons ControllerQuickReplayButton { get; set; } = GamepadButtons.None;
     [ConfigSection(ConfigSection.Controller)] public ControllerTriggerMode ControllerQuickReplayTriggerMode { get; set; } = ControllerTriggerMode.Press;
     [ConfigSection(ConfigSection.Controller)] public bool ControllerQuickReplayCutsceneOnly { get; set; } = true;
@@ -157,6 +159,14 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Controller)] public bool ToggleBlurKeyCtrl { get; set; }
     [ConfigSection(ConfigSection.Controller)] public bool ToggleBlurKeyShift { get; set; }
     [ConfigSection(ConfigSection.Controller)] public bool ToggleBlurKeyAlt { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public int MarkKnownKey { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public bool MarkKnownKeyCtrl { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public bool MarkKnownKeyShift { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public bool MarkKnownKeyAlt { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public int IgnoreWordKey { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public bool IgnoreWordKeyCtrl { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public bool IgnoreWordKeyShift { get; set; }
+    [ConfigSection(ConfigSection.Controller | ConfigSection.Mining)] public bool IgnoreWordKeyAlt { get; set; }
     [ConfigSection(ConfigSection.Controller)] public bool ControllerAutoOpenBacklog { get; set; } = true;
     [ConfigSection(ConfigSection.Controller)] public bool ControllerPinOnAdvance { get; set; } = true;
     [ConfigSection(ConfigSection.Controller)] public bool ControllerBacklogIncludeChat { get; set; }
@@ -182,9 +192,13 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightMenus { get; set; } = true;
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightChat { get; set; }
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightOnlyInMiningMode { get; set; }
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightShowKnownButton { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightShowIgnoreButton { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightSyncKnownToJiten { get; set; } = true;
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightSyncIgnoreToJiten { get; set; }
     [ConfigSection(ConfigSection.Mining)] public string AnkiKnownWordsQuery { get; set; } = string.Empty;
     public List<string> MiningHighlightIgnoredWords { get; set; } = new();
+    public List<string> MiningHighlightKnownWords { get; set; } = new();
 
     // Settings UI & Performance
     public bool AdvancedSettings { get; set; }
@@ -289,6 +303,7 @@ public sealed class Configuration : IPluginConfiguration
         StandaloneAnki ??= new StandaloneAnkiConfig();
         YomitanDictionaries ??= new List<YomitanDictionaryHint>();
         MiningHighlightIgnoredWords ??= new List<string>();
+        MiningHighlightKnownWords ??= new List<string>();
         return changed;
     }
 
@@ -312,12 +327,15 @@ public sealed class Configuration : IPluginConfiguration
             (d.ControllerScanButton, d.ControllerMineButton, d.ControllerAudioButton, d.ControllerWordModeButton, d.ControllerBackExitButton);
         (ControllerPrevEntryButton, ControllerNextEntryButton, ControllerDiveButton, ControllerWindowButton, ControllerHistoryButton, ControllerReplayVoiceButton) =
             (d.ControllerPrevEntryButton, d.ControllerNextEntryButton, d.ControllerDiveButton, d.ControllerWindowButton, d.ControllerHistoryButton, d.ControllerReplayVoiceButton);
+        (ControllerKnownButton, ControllerIgnoreButton) = (d.ControllerKnownButton, d.ControllerIgnoreButton);
         (ControllerQuickReplayButton, ControllerQuickReplayTriggerMode, ControllerQuickReplayCutsceneOnly) =
             (d.ControllerQuickReplayButton, d.ControllerQuickReplayTriggerMode, d.ControllerQuickReplayCutsceneOnly);
         (ControllerBlurToggleButton, ControllerBlurToggleTriggerMode, ControllerBlurToggleAction, ControllerBlurToggleCutsceneOnly) =
             (d.ControllerBlurToggleButton, d.ControllerBlurToggleTriggerMode, d.ControllerBlurToggleAction, d.ControllerBlurToggleCutsceneOnly);
         (ReplayVoiceKey, ReplayVoiceKeyCtrl, ReplayVoiceKeyShift, ReplayVoiceKeyAlt) = (d.ReplayVoiceKey, d.ReplayVoiceKeyCtrl, d.ReplayVoiceKeyShift, d.ReplayVoiceKeyAlt);
         (ToggleBlurKey, ToggleBlurKeyCtrl, ToggleBlurKeyShift, ToggleBlurKeyAlt) = (d.ToggleBlurKey, d.ToggleBlurKeyCtrl, d.ToggleBlurKeyShift, d.ToggleBlurKeyAlt);
+        (MarkKnownKey, MarkKnownKeyCtrl, MarkKnownKeyShift, MarkKnownKeyAlt) = (d.MarkKnownKey, d.MarkKnownKeyCtrl, d.MarkKnownKeyShift, d.MarkKnownKeyAlt);
+        (IgnoreWordKey, IgnoreWordKeyCtrl, IgnoreWordKeyShift, IgnoreWordKeyAlt) = (d.IgnoreWordKey, d.IgnoreWordKeyCtrl, d.IgnoreWordKeyShift, d.IgnoreWordKeyAlt);
     }
     public void ResetReaderDefaults() => ResetSection(ConfigSection.Reader);
     public void ResetCaptureDefaults() => ResetSection(ConfigSection.Capture);
@@ -367,20 +385,20 @@ public static class PerformancePresets
         }
     }
 
-    public static MemoryEstimate Estimate(Configuration c, bool supportsWebView2) => EstimateWith(c, supportsWebView2,
+    public static MemoryEstimate Estimate(Configuration c, bool supportsWebView2, double? viewportAspectRatio = null) => EstimateWith(c, supportsWebView2,
         new(c.UseWebViewPopup, c.CaptureGif, c.EagerEncodeClips, c.VoiceBufferSeconds, c.LookupCacheSize, c.SegmentCacheSize, c.AudioCacheSize,
             c.CacheLineScreenshots, c.MaxCachedScreenshots, c.CacheReplayAudio, c.MaxCachedReplayAudio, c.MaxCachedClips, c.MaxConcurrentEncodes, c.HistorySize, c.GifWidth, c.GifFps, c.GifSeconds),
-        c.FollowHachidoriTheme);
+        c.FollowHachidoriTheme, viewportAspectRatio);
 
-    public static MemoryEstimate EstimateForPreset(Configuration c, PerformancePreset preset, bool supportsWebView2)
+    public static MemoryEstimate EstimateForPreset(Configuration c, PerformancePreset preset, bool supportsWebView2, double? viewportAspectRatio = null)
     {
-        if (preset == PerformancePreset.Custom) return Estimate(c, supportsWebView2);
+        if (preset == PerformancePreset.Custom) return Estimate(c, supportsWebView2, viewportAspectRatio);
         var v = PerformanceModel.ValuesFor(preset, supportsWebView2);
-        return EstimateWith(c, supportsWebView2, v with { CaptureGif = preset == PerformancePreset.Low || c.SetupStyle is not (SetupStyle.KeepGsm or SetupStyle.Lightweight) ? v.CaptureGif : c.CaptureGif }, v.UseWebViewPopup || c.FollowHachidoriTheme);
+        return EstimateWith(c, supportsWebView2, v with { CaptureGif = preset == PerformancePreset.Low || c.SetupStyle is not (SetupStyle.KeepGsm or SetupStyle.Lightweight) ? v.CaptureGif : c.CaptureGif }, v.UseWebViewPopup || c.FollowHachidoriTheme, viewportAspectRatio);
     }
 
-    private static MemoryEstimate EstimateWith(Configuration c, bool supportsWebView2, PerformancePresetValues v, bool followTheme) =>
+    private static MemoryEstimate EstimateWith(Configuration c, bool supportsWebView2, PerformancePresetValues v, bool followTheme, double? viewportAspectRatio) =>
         PerformanceModel.Estimate(supportsWebView2, v.UseWebViewPopup, followTheme, c.RecordVoiceLines, v.VoiceBufferSeconds, v.CaptureGif, v.EagerEncodeClips, v.GifWidth, v.GifFps, v.GifSeconds, v.MaxCachedClips,
             c.CaptureScreenshot, v.CacheLineScreenshots, v.MaxCachedScreenshots, v.CacheReplayAudio, v.MaxCachedReplayAudio, v.LookupCacheSize, v.SegmentCacheSize, v.AudioCacheSize, v.MaxConcurrentEncodes,
-            c.AnimationFormat switch { AnimationFormat.Avif => 0.35, AnimationFormat.Webp => 0.85, _ => 2.50 }, c.ScreenshotMaxWidth, c.ScreenshotQuality, c.GifWholeLine, c.GifMaxSeconds);
+            c.AnimationFormat switch { AnimationFormat.Avif => 0.10, AnimationFormat.Webp => 0.45, _ => 2.00 }, c.ScreenshotMaxWidth, c.ScreenshotQuality, c.GifWholeLine, c.GifMaxSeconds, viewportAspectRatio);
 }

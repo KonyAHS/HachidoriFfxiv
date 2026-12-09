@@ -70,7 +70,7 @@ internal static class DiagnosticReport
         WebViewPopupController webView, MediaMiner media, StatsTracker stats, FfxivMsqResolver msqResolver,
         GamepadNavigator gamepad, FreezeFrameOverlay freezeFrame)
     {
-        var (platform, mem) = (PlatformInfo.Current, PerformancePresets.Estimate(config, webView.PlatformSupported));
+        var (platform, mem) = (PlatformInfo.Current, PerformancePresets.Estimate(config, webView.PlatformSupported, media.Frames.ViewportAspectRatio));
         var (lookupCache, segmentCache, audioCache) = service.CacheMetrics();
         var (shots, shotBytes, replays, replayBytes) = media.Timeline.CacheStats();
         var (spans, openSpans, recentVoices) = media.Timeline.TimelineStats();
@@ -93,7 +93,7 @@ internal static class DiagnosticReport
                 lineScreenshots = new { enabled = config.CacheLineScreenshots, count = shots, limit = config.CacheLineScreenshots ? Math.Clamp(config.MaxCachedScreenshots, 0, 100) : 0, bytes = shotBytes },
                 replayAudio = new { enabled = config.CacheReplayAudio, count = replays, limit = config.CacheReplayAudio ? Math.Clamp(config.MaxCachedReplayAudio, 0, 100) : 0, bytes = replayBytes },
                 clips = new { count = clipStats.Total, limit = config.CaptureGif ? Math.Clamp(config.MaxCachedClips, 0, 40) : 0, encodedCount = clipStats.Encoded, rawCount = clipStats.Raw, inFlightCount = clipStats.InFlight, totalBytes = clipStats.TotalBytes, encodedBytes = clipStats.EncodedBytes, rawBytes = clipStats.RawBytes, activeEncodes = clipStats.ActiveEncodes, queuedEncodes = clipStats.QueuedEncodes, maxConcurrentEncodes = Math.Clamp(config.MaxConcurrentEncodes, 1, 4), eagerEncode = config.EagerEncodeClips },
-                frameRing = new { viewportState = frameStats.ViewportState, bufferedFrames = frameStats.BufferedFrames, bufferedBytes = frameStats.BufferedBytes, pendingLines = frameStats.PendingLines, readingFrame = frameStats.ReadingFrame, capturingLineShot = frameStats.CapturingLineShot },
+                frameRing = new { viewportState = frameStats.ViewportState, bufferedFrames = frameStats.BufferedFrames, bufferedBytes = frameStats.BufferedBytes, pooledFrames = frameStats.PooledFrames, pooledBytes = frameStats.PooledBytes, pendingLines = frameStats.PendingLines, readingFrame = frameStats.ReadingFrame, capturingLineShot = frameStats.CapturingLineShot },
                 audioRing = media.Recorder is { } r ? new { sampleRate = r.Ring.SampleRate, capacitySamples = r.Ring.Capacity, capacityBytes = (long)r.Ring.Capacity * sizeof(float), writtenSamples = r.Ring.Written, bufferSeconds = config.VoiceBufferSeconds } : null,
                 timeline = new { spans, openSpans, recentVoices },
                 captureHistory = new { count = capture.History.Count, limit = config.HistorySize },

@@ -115,8 +115,11 @@
   let manifest = { manifest_version: 3, name: "Hachidori", version: "0.0.0", content_scripts: [] };
   let storageState = { options: {}, dictionaryState: null, lookupStats: null, wordStatusOverrides: null };
   let npcPicturesAvailable = false;
+  let vocabKnownAvailable = false;
   let vocabIgnoreAvailable = false;
+  let syncKnownToJiten = false;
   let syncIgnoreToJiten = false;
+  let knownWordSet = new Set();
   let ignoredWordSet = new Set();
   let bundleCacheKey = "";
   let readerApi = null;
@@ -724,8 +727,30 @@
     return svg;
   }
 
-  function setIgnoredWords(words) {
-    ignoredWordSet = new Set(Array.isArray(words) ? words.map((w) => String(w ?? "").trim()).filter(Boolean) : []);
+  function setWordSet(words) {
+    return new Set(Array.isArray(words) ? words.map((w) => String(w ?? "").trim()).filter(Boolean) : []);
+  }
+
+  function createKnownIconSvg() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 20 20");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.6");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.display = "block";
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("cx", "10");
+    circle.setAttribute("cy", "10");
+    circle.setAttribute("r", "6.5");
+    const check = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    check.setAttribute("points", "6.8,10.2 9.1,12.5 13.4,7.8");
+    svg.append(circle, check);
+    return svg;
   }
 
   function createIgnoreIconSvg() {
@@ -753,6 +778,25 @@
     return svg;
   }
 
+  function updateKnownButtonVisual(btn, expression) {
+    const known = knownWordSet.has(expression);
+    if (known) {
+      btn.dataset.known = "true";
+      btn.style.opacity = "0.45";
+      btn.title = syncKnownToJiten
+        ? "Marked as known on FFXIV & Jiten.moe (click to undo)"
+        : "Marked as known (click to undo)";
+    } else {
+      delete btn.dataset.known;
+      btn.style.opacity = "";
+      btn.title = syncKnownToJiten
+        ? "Mark word as known (also syncs to Jiten.moe)"
+        : "Mark word as known in highlighting";
+    }
+    btn.setAttribute("aria-label", btn.title);
+    btn.setAttribute("aria-pressed", known ? "true" : "false");
+  }
+
   function updateIgnoreButtonVisual(btn, expression) {
     const ignored = ignoredWordSet.has(expression);
     if (ignored) {
@@ -772,6 +816,50 @@
     btn.setAttribute("aria-pressed", ignored ? "true" : "false");
   }
 
+  function extractEntryTerm(entry, popup) {
+    if (!entry || entry.querySelector(".gsm-hoshidicts-kanji-back")) return null;
+    const exprEl = entry.querySelector(".gsm-hoshidicts-expression, .jl-spelling, .nazeka-word, .crystal-spelling")
+      ?? popup?.querySelector(".gsm-hoshidicts-expression, .jl-spelling, .nazeka-word, .crystal-spelling");
+    const readEl = entry.querySelector(".gsm-hoshidicts-reading, .jl-reading, .nazeka-reading, .crystal-reading")
+      ?? popup?.querySelector(".gsm-hoshidicts-reading, .jl-reading, .nazeka-reading, .crystal-reading");
+    const expression = extractBaseText(exprEl);
+    if (!expression) return null;
+    return { expression, reading: (readEl?.textContent || "").trim() };
+  }
+
+  function applyLocalVocabToggle(action, expression, reading) {
+    if (!expression) return;
+    if (action === "markKnown") {
+      if (knownWordSet.has(expression)) knownWordSet.delete(expression);
+      else { knownWordSet.add(expression); ignoredWordSet.delete(expression); }
+      postToHost({ kind: "markKnown", expression, reading });
+    } else {
+      if (ignoredWordSet.has(expression)) ignoredWordSet.delete(expression);
+      else { ignoredWordSet.add(expression); knownWordSet.delete(expression); }
+      postToHost({ kind: "ignoreWord", expression, reading });
+    }
+    injectCustomActionButtons();
+  }
+
+  function triggerSelectedVocabAction(action) {
+    const popups = visiblePopups();
+    const popup = popups[popups.length - 1];
+    if (!popup) return;
+    const scroller = popup.querySelector(SCROLLER_SELECTOR) ?? popup;
+    const scrollerTop = scroller.getBoundingClientRect().top;
+    const candidates = [...popup.querySelectorAll(".gsm-hoshidicts-entry, .jl-entry, .crystal-result, .crystal-block")]
+      .filter((el) => !el.hidden && !el.querySelector(".gsm-hoshidicts-kanji-back"));
+    let target = candidates.find((el) => el.matches("[data-selected='true'], .is-selected, .active")) ?? null;
+    if (!target && candidates.length > 0) {
+      target = candidates.find((el) => {
+        const r = el.getBoundingClientRect();
+        return r.height > 0 && r.bottom > scrollerTop + 4;
+      }) ?? candidates[0];
+    }
+    const term = extractEntryTerm(target ?? popup, popup);
+    if (term) applyLocalVocabToggle(action, term.expression, term.reading);
+  }
+
   function injectCustomActionButtons() {
     if (!hachidoriShadow) return;
     const actionBars = hachidoriShadow.querySelectorAll(".gsm-hoshidicts-entry-actions");
@@ -779,21 +867,18 @@
       // Skip nested .gsm-hoshidicts-entry-actions containers (render/popup.js nests a child row).
       if (bar.parentElement?.closest(".gsm-hoshidicts-entry-actions")) continue;
       const existingCam = bar.querySelector(".ffxiv-npc-camera-btn");
+      const existingKnown = bar.querySelector(".ffxiv-known-word-btn");
       const existingIgn = bar.querySelector(".ffxiv-ignore-word-btn");
       if (!npcPicturesAvailable && existingCam) existingCam.remove();
+      if (!vocabKnownAvailable && existingKnown) existingKnown.remove();
       if (!vocabIgnoreAvailable && existingIgn) existingIgn.remove();
-      if (!npcPicturesAvailable && !vocabIgnoreAvailable) continue;
+      if (!npcPicturesAvailable && !vocabKnownAvailable && !vocabIgnoreAvailable) continue;
 
       // Avoid adding term action buttons inside kanji view (no term expression/reading pair).
       const entry = bar.closest(".gsm-hoshidicts-entry, .jl-entry, .crystal-result, .crystal-block, .gsm-hoshidicts-popup");
-      if (!entry || entry.querySelector(".gsm-hoshidicts-kanji-back")) continue;
-      const exprEl = entry.querySelector(".gsm-hoshidicts-expression, .jl-spelling, .nazeka-word, .crystal-spelling")
-        ?? bar.closest(".gsm-hoshidicts-popup")?.querySelector(".gsm-hoshidicts-expression, .jl-spelling, .nazeka-word, .crystal-spelling");
-      const readEl = entry.querySelector(".gsm-hoshidicts-reading, .jl-reading, .nazeka-reading, .crystal-reading")
-        ?? bar.closest(".gsm-hoshidicts-popup")?.querySelector(".gsm-hoshidicts-reading, .jl-reading, .nazeka-reading, .crystal-reading");
-      const expression = extractBaseText(exprEl);
-      if (!expression) continue;
-      const reading = (readEl?.textContent || "").trim();
+      const term = extractEntryTerm(entry, bar.closest(".gsm-hoshidicts-popup"));
+      if (!term) continue;
+      const { expression, reading } = term;
 
       if (npcPicturesAvailable && !existingCam) {
         const btn = document.createElement("button");
@@ -811,6 +896,31 @@
           postToHost({ kind: "npcCapture", expression, reading });
         });
         bar.append(btn);
+      }
+
+      if (vocabKnownAvailable) {
+        if (existingKnown) {
+          existingKnown.dataset.expression = expression;
+          existingKnown.dataset.reading = reading;
+          updateKnownButtonVisual(existingKnown, expression);
+        } else {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "gsm-hoshidicts-text-action-button ffxiv-known-word-btn";
+          btn.dataset.expression = expression;
+          btn.dataset.reading = reading;
+          btn.style.display = "inline-flex";
+          btn.style.alignItems = "center";
+          btn.style.justifyContent = "center";
+          btn.append(createKnownIconSvg());
+          updateKnownButtonVisual(btn, expression);
+          btn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            applyLocalVocabToggle("markKnown", btn.dataset.expression || expression, btn.dataset.reading || reading);
+          });
+          bar.append(btn);
+        }
       }
 
       if (vocabIgnoreAvailable) {
@@ -832,12 +942,7 @@
           btn.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            const expr = btn.dataset.expression || expression;
-            const rd = btn.dataset.reading || reading;
-            if (ignoredWordSet.has(expr)) ignoredWordSet.delete(expr);
-            else ignoredWordSet.add(expr);
-            updateIgnoreButtonVisual(btn, expr);
-            postToHost({ kind: "ignoreWord", expression: expr, reading: rd });
+            applyLocalVocabToggle("ignoreWord", btn.dataset.expression || expression, btn.dataset.reading || reading);
           });
           bar.append(btn);
         }
@@ -998,9 +1103,12 @@
       case "init": {
         if (typeof msg.audioVolume === "number") audioVolume = msg.audioVolume;
         if (typeof msg.npcPicturesAvailable === "boolean") npcPicturesAvailable = msg.npcPicturesAvailable;
+        if (typeof msg.vocabKnownAvailable === "boolean") vocabKnownAvailable = msg.vocabKnownAvailable;
         if (typeof msg.vocabIgnoreAvailable === "boolean") vocabIgnoreAvailable = msg.vocabIgnoreAvailable;
+        if (typeof msg.syncKnownToJiten === "boolean") syncKnownToJiten = msg.syncKnownToJiten;
         if (typeof msg.syncIgnoreToJiten === "boolean") syncIgnoreToJiten = msg.syncIgnoreToJiten;
-        if (Array.isArray(msg.ignoredWords)) setIgnoredWords(msg.ignoredWords);
+        if (Array.isArray(msg.knownWords)) knownWordSet = setWordSet(msg.knownWords);
+        if (Array.isArray(msg.ignoredWords)) ignoredWordSet = setWordSet(msg.ignoredWords);
         if (typeof msg.bundleKey === "string") bundleCacheKey = msg.bundleKey;
         applySnapshot(msg.snapshot, booted);
         if (!booted) void bootHachidori();
@@ -1009,17 +1117,23 @@
       case "storageUpdate": {
         if (typeof msg.audioVolume === "number") audioVolume = msg.audioVolume;
         if (typeof msg.npcPicturesAvailable === "boolean") npcPicturesAvailable = msg.npcPicturesAvailable;
+        if (typeof msg.vocabKnownAvailable === "boolean") vocabKnownAvailable = msg.vocabKnownAvailable;
         if (typeof msg.vocabIgnoreAvailable === "boolean") vocabIgnoreAvailable = msg.vocabIgnoreAvailable;
+        if (typeof msg.syncKnownToJiten === "boolean") syncKnownToJiten = msg.syncKnownToJiten;
         if (typeof msg.syncIgnoreToJiten === "boolean") syncIgnoreToJiten = msg.syncIgnoreToJiten;
-        if (Array.isArray(msg.ignoredWords)) setIgnoredWords(msg.ignoredWords);
+        if (Array.isArray(msg.knownWords)) knownWordSet = setWordSet(msg.knownWords);
+        if (Array.isArray(msg.ignoredWords)) ignoredWordSet = setWordSet(msg.ignoredWords);
         applySnapshot(msg.snapshot, true);
         injectCustomActionButtons();
         return;
       }
       case "ignoredWordsUpdate": {
+        if (typeof msg.vocabKnownAvailable === "boolean") vocabKnownAvailable = msg.vocabKnownAvailable;
         if (typeof msg.vocabIgnoreAvailable === "boolean") vocabIgnoreAvailable = msg.vocabIgnoreAvailable;
+        if (typeof msg.syncKnownToJiten === "boolean") syncKnownToJiten = msg.syncKnownToJiten;
         if (typeof msg.syncIgnoreToJiten === "boolean") syncIgnoreToJiten = msg.syncIgnoreToJiten;
-        if (Array.isArray(msg.ignoredWords)) setIgnoredWords(msg.ignoredWords);
+        if (Array.isArray(msg.knownWords)) knownWordSet = setWordSet(msg.knownWords);
+        if (Array.isArray(msg.ignoredWords)) ignoredWordSet = setWordSet(msg.ignoredWords);
         injectCustomActionButtons();
         return;
       }
@@ -1060,6 +1174,10 @@
         return;
       }
       case "command": {
+        if (msg.action === "markKnown" || msg.action === "ignoreWord") {
+          triggerSelectedVocabAction(msg.action);
+          return;
+        }
         if (msg.action) readerApi?.act(msg.action);
         scheduleRectsSync();
         return;
@@ -1074,6 +1192,7 @@
         const root = popups[0] ?? null;
         const computed = root ? window.getComputedStyle(root) : null;
         const npcButtons = root ? root.querySelectorAll(".ffxiv-npc-camera-btn") : [];
+        const knownButtons = root ? root.querySelectorAll(".ffxiv-known-word-btn") : [];
         const ignoreButtons = root ? root.querySelectorAll(".ffxiv-ignore-word-btn") : [];
         let maxNpcPerBar = 0;
         if (root) {
@@ -1121,6 +1240,8 @@
           npcButtonRect,
           hasIgnoreButton: ignoreButtons.length > 0,
           ignoreButtonCount: ignoreButtons.length,
+          hasKnownButton: knownButtons.length > 0,
+          knownButtonCount: knownButtons.length,
         });
         return;
       }

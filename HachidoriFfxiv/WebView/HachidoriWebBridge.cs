@@ -63,11 +63,15 @@ public sealed class HachidoriWebBridge(Func<WebBridgeOptions> getOptions, IHachi
     private int lastProjectedRevision;
 
     public Func<bool>? NpcPicturesAvailable => () => backend.NpcPicturesAvailable;
+    public Func<bool>? VocabKnownAvailable { get; set; }
     public Func<bool>? VocabIgnoreAvailable { get; set; }
+    public Func<bool>? SyncKnownToJiten { get; set; }
     public Func<bool>? SyncIgnoreToJiten { get; set; }
+    public Func<IReadOnlyList<string>>? GetKnownWords { get; set; }
     public Func<IReadOnlyList<string>>? GetIgnoredWords { get; set; }
     public float AudioVolume => getOptions().AudioVolume;
     public Action<string, string>? OnNpcCaptureRequested { get; set; }
+    public Action<string, string>? OnMarkKnownRequested { get; set; }
     public Action<string, string>? OnIgnoreWordRequested { get; set; }
     public Action<string>? OnOpenExternalUrl { get; set; }
     public Action<string>? OnOpenSettings { get; set; }

@@ -727,6 +727,8 @@ public sealed class KeybindsTab
         defs.Add(new("window", "Cycle UI window", "Jump between dialogue & UI windows", "Navigation", ControllerDiagramLayout.WireViolet, () => config.ControllerWindowButton, v => config.ControllerWindowButton = v, ModeBindChoices, false));
         defs.Add(new("history", "Dialogue backlog", "Toggle dialogue history drawer", "Backlog", ControllerDiagramLayout.WireAmber, () => config.ControllerHistoryButton, v => config.ControllerHistoryButton = v, ModeBindChoices, false));
         defs.Add(new("replay", "Replay line voice", "Repeat selected line's voice clip", "Audio", ControllerDiagramLayout.WireAmber, () => config.ControllerReplayVoiceButton, v => config.ControllerReplayVoiceButton = v, ModeBindChoices, false));
+        defs.Add(new("known", "Mark word known", "Mark selected word as known (Jiten / highlights)", "Mining", ControllerDiagramLayout.WireTeal, () => config.ControllerKnownButton, v => config.ControllerKnownButton = v, ModeBindChoices, false));
+        defs.Add(new("ignore", "Ignore word", "Hide selected word from highlights", "Mining", ControllerDiagramLayout.WireMuted, () => config.ControllerIgnoreButton, v => config.ControllerIgnoreButton = v, ModeBindChoices, false));
         return defs;
     }
 

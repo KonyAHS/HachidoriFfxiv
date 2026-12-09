@@ -95,8 +95,9 @@ public sealed class EntryView
         var style = ImGui.GetStyle();
         float buttonSize;
         using (DalamudServices.PluginInterface.UiBuilder.IconFontHandle.Push()) buttonSize = ImGui.GetFrameHeight();
-        var showIgnore = !IsKanji && config.MiningHighlightEnabled && manager.Highlights is not null;
-        var btnCount = (IsKanji ? 3 : 4) + (showIgnore ? 1 : 0);
+        var showKnown = !IsKanji && config.MiningHighlightEnabled && config.MiningHighlightShowKnownButton && manager.Highlights is not null;
+        var showIgnore = !IsKanji && config.MiningHighlightEnabled && config.MiningHighlightShowIgnoreButton && manager.Highlights is not null;
+        var btnCount = (IsKanji ? 3 : 4) + (showKnown ? 1 : 0) + (showIgnore ? 1 : 0);
         var btnsW = buttonSize * btnCount + style.ItemSpacing.X * (btnCount - 1);
         var start = ImGui.GetCursorPos();
 
@@ -193,14 +194,34 @@ public sealed class EntryView
 
             if (config.MiningHighlightEnabled && manager.Highlights is { } hl)
             {
-                ImGui.SameLine();
-                var ignored = hl.IsWordIgnored(term.Expression, term.Reading);
-                var ignoreTip = ignored
-                    ? (config.MiningHighlightSyncIgnoreToJiten ? "Ignored for highlighting & Jiten.moe (click to un-ignore)" : "Ignored for highlighting (click to un-ignore)")
-                    : (config.MiningHighlightSyncIgnoreToJiten ? "Ignore word in highlighting & blacklist on Jiten.moe" : "Ignore word in highlighting");
-                using var dim = ignored ? ImRaii.PushColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.TextDisabled)) : null;
-                if (IconButton(FontAwesomeIcon.Ban, ignoreTip, buttonSize))
-                    hl.ToggleIgnoreWord(term.Expression, term.Reading);
+                if (config.MiningHighlightShowKnownButton)
+                {
+                    ImGui.SameLine();
+                    var known = hl.IsWordMarkedKnown(term.Expression, term.Reading);
+                    var knownTip = known
+                        ? (config.MiningHighlightSyncKnownToJiten ? "Marked as known on FFXIV & Jiten.moe (click to undo)" : "Marked as known (click to undo)")
+                        : (config.MiningHighlightSyncKnownToJiten ? "Mark word as known (also syncs to Jiten.moe)" : "Mark word as known in highlighting");
+                    using var dimKnown = known ? ImRaii.PushColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.TextDisabled)) : null;
+                    if (IconButton(FontAwesomeIcon.CheckCircle, knownTip, buttonSize))
+                    {
+                        var added = hl.ToggleKnownWord(term.Expression, term.Reading);
+                        manager.OnVocabActionNotice?.Invoke(added ? $"Marked {term.Expression} as known" : $"Removed {term.Expression} from known");
+                    }
+                }
+                if (config.MiningHighlightShowIgnoreButton)
+                {
+                    ImGui.SameLine();
+                    var ignored = hl.IsWordIgnored(term.Expression, term.Reading);
+                    var ignoreTip = ignored
+                        ? (config.MiningHighlightSyncIgnoreToJiten ? "Ignored for highlighting & Jiten.moe (click to un-ignore)" : "Ignored for highlighting (click to un-ignore)")
+                        : (config.MiningHighlightSyncIgnoreToJiten ? "Ignore word in highlighting & blacklist on Jiten.moe" : "Ignore word in highlighting");
+                    using var dim = ignored ? ImRaii.PushColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.TextDisabled)) : null;
+                    if (IconButton(FontAwesomeIcon.Ban, ignoreTip, buttonSize))
+                    {
+                        var added = hl.ToggleIgnoreWord(term.Expression, term.Reading);
+                        manager.OnVocabActionNotice?.Invoke(added ? $"Ignored {term.Expression}" : $"Un-ignored {term.Expression}");
+                    }
+                }
             }
         }
     }

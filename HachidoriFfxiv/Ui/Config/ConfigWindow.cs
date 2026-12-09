@@ -48,7 +48,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
         GamepadButtons.L1, GamepadButtons.R1, GamepadButtons.L2, GamepadButtons.R2, GamepadButtons.L3, GamepadButtons.R3,
     ];
 
-    private enum KeybindRecordTarget { None, ControllerToggle, ReplayVoice, ToggleBlur }
+    private enum KeybindRecordTarget { None, ControllerToggle, ReplayVoice, ToggleBlur, MarkKnown, IgnoreWord }
     private sealed record SettingEntry(string Tab, string Section, string Label, string Keywords, bool IsAdvanced, Action DrawControl);
 
     private readonly Configuration config;
