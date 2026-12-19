@@ -31,6 +31,27 @@ internal static class StatsChecks
         check(rank.Title == "Sharlayan Archivist" && rank.NextTarget == 250_000,
             "immersion rank resolves FFXIV title and next milestone");
 
+        // 1b. Kechimochi auto-sync planning: create new days, update changed owned days, never touch foreign logs
+        var kmDays = new[]
+        {
+            new KechimochiDayTotal("2026-12-01", 1000, 30, 600, 0),
+            new KechimochiDayTotal("2026-12-02", 2000, 50, 1200, 2),
+            new KechimochiDayTotal("2026-12-03", 0, 0, 0, 0),
+        };
+        var kmRemote = new[]
+        {
+            new KechimochiRemoteLog(7, "2026-12-01", 10, 1000, "Playing", "30 lines\n" + KechimochiSync.MarkerFor("2026-12-01")),
+            new KechimochiRemoteLog(8, "2026-12-02", 5, 900, "Playing", "old\n" + KechimochiSync.MarkerFor("2026-12-02")),
+            new KechimochiRemoteLog(9, "2026-12-02", 99, 99999, "Playing", "[GSM sync:abc:def]"),
+        };
+        var kmPlan = KechimochiSync.Plan(kmDays, kmRemote, "Playing");
+        check(kmPlan.Count == 1 && kmPlan[0].Id == 8 && kmPlan[0].DurationMinutes == 20 && kmPlan[0].Characters == 2000
+              && kmPlan[0].Notes.EndsWith(KechimochiSync.MarkerFor("2026-12-02"), StringComparison.Ordinal),
+            "Kechimochi sync updates only its own changed day logs and leaves unchanged, empty and GSM-owned logs alone");
+        var kmFresh = KechimochiSync.Plan(kmDays, [], "Reading");
+        check(kmFresh.Count == 2 && kmFresh.All(w => w.Id is null && w.ActivityType == "Reading"),
+            "Kechimochi sync creates one log per non-empty day when none exist yet");
+
         // 2. StatsTracker multi-day tracking, 7d vs 30d windows, NPCs, lookups, Anki cards, persistence
         var dir = Path.Combine(Path.GetTempPath(), "hachidori-stats-checks-" + Guid.NewGuid().ToString("N"));
         try

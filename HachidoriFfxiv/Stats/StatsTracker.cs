@@ -221,6 +221,11 @@ public sealed class StatsTracker : IDisposable
     }
 
     public string ExportExStaticStatsCsv(string directory) => ExportDailyCsv(directory, "hachidori-ffxiv-exstatic-stats", (p, days, title) => EcosystemStatsCodec.WriteExStaticStatsCsv(p, days, title));
+    public IReadOnlyList<KechimochiDayTotal> DailyTotals()
+    {
+        lock (sync) return data.Days.Select(kv => new KechimochiDayTotal(kv.Key, kv.Value.JapaneseChars, kv.Value.Lines, kv.Value.ActiveSeconds, kv.Value.CardsMined)).ToList();
+    }
+
     public string ExportKechimochiCsv(string directory, string activityType = "Playing") => ExportDailyCsv(directory, "hachidori-ffxiv-kechimochi", (p, days, title) => EcosystemStatsCodec.WriteKechimochiCsv(p, days, title, activityType));
 
     private string ExportDailyCsv(string directory, string prefix, Action<string, IReadOnlyDictionary<string, DailyBucket>, string> writer)

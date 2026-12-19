@@ -23,6 +23,7 @@ public sealed partial class StatsWindow : Window
 
     private readonly Configuration config;
     private readonly StatsTracker tracker;
+    private readonly KechimochiSync kechimochi;
     private readonly AnkiCardFeed ankiFeed;
     private readonly PopupManager popups;
     private readonly Fonts fonts;
@@ -48,10 +49,10 @@ public sealed partial class StatsWindow : Window
     private MsqLivePosition? liveMsqPosition;
     private DateTime lastMsqDetectUtc = DateTime.MinValue;
 
-    public StatsWindow(Configuration config, StatsTracker tracker, AnkiCardFeed ankiFeed, PopupManager popups, Fonts fonts, FfxivMsqResolver msqResolver)
+    public StatsWindow(Configuration config, StatsTracker tracker, KechimochiSync kechimochi, AnkiCardFeed ankiFeed, PopupManager popups, Fonts fonts, FfxivMsqResolver msqResolver)
         : base("Hachidori Immersion Stats##hachidori-ffxiv-stats")
     {
-        (this.config, this.tracker, this.ankiFeed, this.popups, this.fonts, this.msqResolver) = (config, tracker, ankiFeed, popups, fonts, msqResolver);
+        (this.config, this.tracker, this.kechimochi, this.ankiFeed, this.popups, this.fonts, this.msqResolver) = (config, tracker, kechimochi, ankiFeed, popups, fonts, msqResolver);
         msqSearchQuery = config.GoalMsqQuestName ?? string.Empty;
         Size = PlatformInfo.Current.IsSteamDeck ? new Vector2(820, 600) : new Vector2(920, 680);
         SizeCondition = ImGuiCond.FirstUseEver;
@@ -486,6 +487,26 @@ public sealed partial class StatsWindow : Window
                         finally { uiActions.Enqueue(() => gsmSyncBusy = false); }
                     });
                 }
+        }
+
+        if (DataSection("data-kechimochi", "Auto-sync to Kechimochi", false))
+        {
+            UiLayout.WrapText("Keeps one Kechimochi log per day up to date (every 5 minutes while you play). Only logs Hachidori created are changed, so GSM's logs for the same game stay separate.");
+            var kmEnabled = config.KechimochiSyncEnabled;
+            if (ImGui.Checkbox("Sync automatically##km-enabled", ref kmEnabled)) { config.KechimochiSyncEnabled = kmEnabled; changed = true; }
+            var kmUrl = config.KechimochiUrl ?? string.Empty;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Kechimochi address", 320f, 140f));
+            if (ImGui.InputTextWithHint("Kechimochi address##km-url", "https://host:8457", ref kmUrl, 256)) { config.KechimochiUrl = kmUrl.Trim(); changed = true; }
+            var kmTitle = config.KechimochiTitle ?? KechimochiSync.DefaultTitle;
+            ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Media title", 320f, 140f));
+            if (ImGui.InputText("Media title##km-title", ref kmTitle, 128)) { config.KechimochiTitle = kmTitle; changed = true; }
+            UiLayout.Tooltip("Use the same title GSM uses so both tools log to one Kechimochi entry.");
+            var kmLabel = kechimochi.Busy ? "Syncing…" : "Sync now";
+            using (ImRaii.Disabled(kechimochi.Busy))
+                if (ImGui.Button(kmLabel + "##km-sync")) _ = kechimochi.SyncNowAsync();
+            UiLayout.FlowSameLine(200f * scale, 8 * scale);
+            using (ImRaii.PushColor(ImGuiCol.Text, kechimochi.LastFailed ? new Vector4(0.95f, 0.45f, 0.45f, 1f) : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+                ImGui.TextWrapped(kechimochi.LastStatus);
         }
 
         if (DataSection("data-options", "Options", false))

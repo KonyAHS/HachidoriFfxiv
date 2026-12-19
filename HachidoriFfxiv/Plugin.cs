@@ -34,6 +34,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly MediaMiner media;
     private readonly MiningHighlightService highlights;
     private readonly StatsTracker stats;
+    private readonly KechimochiSync kechimochiSync;
     private readonly FfxivMsqResolver msqResolver;
     private readonly AnkiCardFeed ankiFeed;
     private readonly DialogueBacklog backlog;
@@ -109,6 +110,8 @@ public sealed class Plugin : IDalamudPlugin
         stats = new StatsTracker(Path.Combine(cfgDir, "stats"),
             text => service.Link.Connected || offline?.Ready == true ? service.SegmentAsync(text) : Task.FromResult<IReadOnlyList<WordSpan>>([]),
             options: new StatsTrackerOptions { GameTitle = () => config.DocumentTitle, DayStartHour = () => config.StatsDayStartHour, UseRubiAdaptiveTime = () => config.StatsUseRubiAdaptiveTime, WriteHistoryCsv = () => config.StatsWriteHistoryCsv, WriteTidepoolSqlite = () => config.StatsWriteTidepoolSqlite });
+        kechimochiSync = new KechimochiSync(stats.DailyTotals, () => stats.Version,
+            () => new KechimochiSyncSettings(config.KechimochiSyncEnabled, config.KechimochiUrl, config.KechimochiTitle, config.KechimochiActivityType));
         capture.LineCaptured += OnLineCapturedForStats;
         (msqResolver, ankiFeed, popups.Media, popups.Stats, popups.Highlights) = (new FfxivMsqResolver(DalamudServices.DataManager), new AnkiCardFeed(media.Anki), media, stats, highlights);
         webView = new WebViewPopupController(config, service, offline, cfgDir, () => media, () => stats, () => popups.NpcImages.Available, (expr, reading) => popups.QueueNpcCapture(expr, reading), _ => { if (configWindow is not null) configWindow.IsOpen = true; });
@@ -130,7 +133,7 @@ public sealed class Plugin : IDalamudPlugin
         gamepad = new GamepadNavigator(config, popups, nativeHover, service, capture, backlog, toggleBlur: () => backlog.ShowNotice(voicedBlur.ToggleFromController(), 1.8), highlights: highlights);
         nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
         (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred, highlights, ShouldDisplayHighlights), new SearchWindow(config, popups, fonts, highlights));
-        (freezeFrame, statsWindow) = (new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text), highlights), new StatsWindow(config, stats, ankiFeed, popups, fonts, msqResolver));
+        (freezeFrame, statsWindow) = (new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text), highlights), new StatsWindow(config, stats, kechimochiSync, ankiFeed, popups, fonts, msqResolver));
         configWindow = new ConfigWindow(config, service, offline, fonts, nativeHover, publisher, popups.Themes, media, ExportLogs,
             openStats: statsWindow.Toggle, openSearchSample: sample => { if (sample is not null) search.SetText(sample); else search.Toggle(); },
             openReader: () => { reader.Pinned = true; config.ReaderEnabled = true; reader.IsOpen = true; config.Save(); },
@@ -263,7 +266,7 @@ public sealed class Plugin : IDalamudPlugin
         service.WordMined -= highlights.RecordMined;
         highlights.UserWordListsChanged -= webView.NotifyVocabActionsChanged;
         nativeHover.ChatLinesChanged -= OnChatLinesChanged;
-        foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, stats, publisher, capture, nativeHover, gamepad, backlog, popups, highlights, media, audio, fonts, service, offline }) d?.Dispose();
+        foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, kechimochiSync, stats, publisher, capture, nativeHover, gamepad, backlog, popups, highlights, media, audio, fonts, service, offline }) d?.Dispose();
         DiagnosticLog.Milestone("plugin", "Plugin stopped.");
         DiagnosticLog.CaptureUnobservedTasks(false);
         DiagnosticLog.Forward = null;

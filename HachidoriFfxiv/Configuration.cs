@@ -293,6 +293,9 @@ public sealed class Configuration : IPluginConfiguration
     public bool StatsWriteTidepoolSqlite { get; set; } = true;
     public string GsmApiUrl { get; set; } = "http://127.0.0.1:7275";
     public string KechimochiActivityType { get; set; } = "Playing";
+    public bool KechimochiSyncEnabled { get; set; }
+    public string KechimochiUrl { get; set; } = string.Empty;
+    public string KechimochiTitle { get; set; } = "ファイナルファンタジーXIV";
 
     public bool Migrate()
     {
