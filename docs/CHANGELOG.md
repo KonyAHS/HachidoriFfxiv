@@ -4,6 +4,15 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.4.1
+
+Kechimochi auto-sync now works when Hachidori runs on more than one PC.
+
+### Kechimochi Auto-Sync
+- **Per-machine daily logs:** Each PC now owns its own daily Kechimochi log through a `[Hachidori sync:<machine>:YYYY-MM-DD]` note marker, so two PCs syncing the same day no longer overwrite each other and Kechimochi adds their totals together.
+- **Copied history is counted once:** When stats.json was copied from another PC, days that machine already synced with identical totals are skipped instead of being logged twice.
+- **Seamless upgrade from v2.4.0:** Logs created with the old machine-less marker are adopted and relabeled automatically, without creating duplicates.
+
 ## v2.4.0
 
 Automatic daily immersion stats syncing to Kechimochi.
