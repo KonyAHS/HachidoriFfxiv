@@ -4,6 +4,15 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.4.0
+
+Automatic daily immersion stats syncing to Kechimochi.
+
+### Kechimochi Auto-Sync
+- **Daily Kechimochi sync:** Keeps one Kechimochi log per logical day up to date with Hachidori's character count, active duration, line count, and mined-card count (syncs every 5 minutes while playing when changes are detected, with a manual **Sync now** button).
+- **Safe coexistence with GSM:** Identifies Hachidori-created logs with a `[Hachidori sync:YYYY-MM-DD]` note marker so updates happen in place and logs written by other tools (such as GSM) for the same media title are left untouched.
+- **Configurable target settings:** Added **Sync automatically**, **Kechimochi address**, and **Media title** (defaulting to `ファイナルファンタジーXIV`) under **Stats → Data → Auto-sync to Kechimochi**, automatically finding or creating the matching media entry in Kechimochi.
+
 ## v2.3.0
 
 i+1 and unknown vocabulary highlighting powered by Jiten.moe and Anki, controller auto-focus targeting, one-click Known/Ignore popup actions with keybinds and Jiten sync, and aspect-aware performance memory estimates.
