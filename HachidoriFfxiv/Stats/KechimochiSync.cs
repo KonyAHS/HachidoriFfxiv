@@ -12,14 +12,20 @@ public sealed record KechimochiLogWrite(long? Id, string Date, int DurationMinut
 
 /// <summary>
 /// Keeps one Kechimochi log per logical day in step with Hachidori's daily totals.
-/// Each log is owned through a <c>[Hachidori sync:YYYY-MM-DD]</c> marker in its notes, so re-runs update
-/// in place and logs written by other tools (such as GSM) on the same media are never touched.
+/// Each log is owned through a <c>[Hachidori sync:machine:YYYY-MM-DD]</c> marker in its notes, so re-runs update
+/// in place, every PC that plays keeps its own daily log (Kechimochi adds them up), and logs written by other
+/// tools (such as GSM) on the same media are never touched. Logs carrying the v2.4.0 machine-less marker are
+/// adopted by the first machine that syncs that day without already owning a log for it. A day another machine
+/// already logged with identical characters and minutes is history copied along with stats.json, so it is skipped.
 /// </summary>
 public sealed class KechimochiSync : IDisposable
 {
     public const string DefaultTitle = "ファイナルファンタジーXIV";
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
-    private static readonly Regex Marker = new(@"^\[Hachidori sync:(\d{4}-\d{2}-\d{2})\]$", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+    private static readonly Regex Marker = new(@"^\[Hachidori sync:(?:([a-z0-9-]+):)?(\d{4}-\d{2}-\d{2})\]$", RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    /// <summary>This machine's marker identity: its lower-cased host name.</summary>
+    public static string LocalSource { get; } = SourceFor(Environment.MachineName);
 
     private readonly Func<IReadOnlyList<KechimochiDayTotal>> totals;
     private readonly Func<long> version;
@@ -40,28 +46,42 @@ public sealed class KechimochiSync : IDisposable
     public bool LastFailed { get; private set; }
     public bool Busy => gate.CurrentCount == 0;
 
-    public static string MarkerFor(string dayKey) => $"[Hachidori sync:{dayKey}]";
+    public static string SourceFor(string machineName)
+    {
+        var s = Regex.Replace(machineName.ToLowerInvariant(), "[^a-z0-9-]+", "-").Trim('-');
+        return s.Length == 0 ? "pc" : s;
+    }
+
+    public static string MarkerFor(string source, string dayKey) => $"[Hachidori sync:{source}:{dayKey}]";
 
     /// <summary>Pure planning step: which logs to create or update so Kechimochi matches the local daily totals.</summary>
-    public static List<KechimochiLogWrite> Plan(IEnumerable<KechimochiDayTotal> days, IEnumerable<KechimochiRemoteLog> remote, string activityType)
+    public static List<KechimochiLogWrite> Plan(IEnumerable<KechimochiDayTotal> days, IEnumerable<KechimochiRemoteLog> remote, string activityType, string source)
     {
         var act = activityType is "Reading" ? "Reading" : "Playing";
         var owned = new Dictionary<string, KechimochiRemoteLog>(StringComparer.Ordinal);
+        var legacy = new Dictionary<string, KechimochiRemoteLog>(StringComparer.Ordinal);
+        var others = new List<KechimochiRemoteLog>();
         foreach (var log in remote)
-            if (Marker.Match(log.Notes ?? "") is { Success: true } m) owned.TryAdd(m.Groups[1].Value, log);
+        {
+            if (Marker.Match(log.Notes ?? "") is not { Success: true } m) continue;
+            if (!m.Groups[1].Success) legacy.TryAdd(m.Groups[2].Value, log);
+            else if (m.Groups[1].Value == source) owned.TryAdd(m.Groups[2].Value, log);
+            else others.Add(log);
+        }
 
         var writes = new List<KechimochiLogWrite>();
         foreach (var d in days.Where(d => d.Characters > 0 || d.Lines > 0).OrderBy(d => d.DayKey, StringComparer.Ordinal))
         {
             var minutes = Math.Max(1, (int)Math.Round(d.ActiveSeconds / 60.0));
             var summary = d.CardsMined > 0 ? $"{d.Lines} lines, {d.CardsMined} cards mined" : $"{d.Lines} lines";
-            var notes = summary + "\n" + MarkerFor(d.DayKey);
-            if (owned.TryGetValue(d.DayKey, out var existing))
+            var notes = summary + "\n" + MarkerFor(source, d.DayKey);
+            if (owned.TryGetValue(d.DayKey, out var existing) || legacy.TryGetValue(d.DayKey, out existing))
             {
                 if (existing.DurationMinutes != minutes || existing.Characters != d.Characters || existing.ActivityType != act || existing.Notes != notes)
                     writes.Add(new(existing.Id, d.DayKey, minutes, d.Characters, act, notes));
             }
-            else writes.Add(new(null, d.DayKey, minutes, d.Characters, act, notes));
+            else if (!others.Any(o => o.Date == d.DayKey && o.Characters == d.Characters && o.DurationMinutes == minutes))
+                writes.Add(new(null, d.DayKey, minutes, d.Characters, act, notes));
         }
         return writes;
     }
@@ -92,7 +112,7 @@ public sealed class KechimochiSync : IDisposable
         {
             var mediaId = await FindOrCreateMediaAsync(baseUrl, title, ct).ConfigureAwait(false);
             var remote = await GetLogsAsync(baseUrl, mediaId, ct).ConfigureAwait(false);
-            var writes = Plan(totals(), remote, s.ActivityType);
+            var writes = Plan(totals(), remote, s.ActivityType, LocalSource);
             foreach (var w in writes)
             {
                 var body = new JsonObject { ["id"] = w.Id, ["media_id"] = mediaId, ["duration_minutes"] = w.DurationMinutes, ["characters"] = w.Characters, ["date"] = w.Date, ["activity_type"] = w.ActivityType, ["notes"] = w.Notes };

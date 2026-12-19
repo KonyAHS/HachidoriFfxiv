@@ -40,15 +40,35 @@ internal static class StatsChecks
         };
         var kmRemote = new[]
         {
-            new KechimochiRemoteLog(7, "2026-12-01", 10, 1000, "Playing", "30 lines\n" + KechimochiSync.MarkerFor("2026-12-01")),
-            new KechimochiRemoteLog(8, "2026-12-02", 5, 900, "Playing", "old\n" + KechimochiSync.MarkerFor("2026-12-02")),
+            new KechimochiRemoteLog(7, "2026-12-01", 10, 1000, "Playing", "30 lines\n" + KechimochiSync.MarkerFor("pc-a", "2026-12-01")),
+            new KechimochiRemoteLog(8, "2026-12-02", 5, 900, "Playing", "old\n" + KechimochiSync.MarkerFor("pc-a", "2026-12-02")),
             new KechimochiRemoteLog(9, "2026-12-02", 99, 99999, "Playing", "[GSM sync:abc:def]"),
         };
-        var kmPlan = KechimochiSync.Plan(kmDays, kmRemote, "Playing");
+        var kmPlan = KechimochiSync.Plan(kmDays, kmRemote, "Playing", "pc-a");
         check(kmPlan.Count == 1 && kmPlan[0].Id == 8 && kmPlan[0].DurationMinutes == 20 && kmPlan[0].Characters == 2000
-              && kmPlan[0].Notes.EndsWith(KechimochiSync.MarkerFor("2026-12-02"), StringComparison.Ordinal),
+              && kmPlan[0].Notes.EndsWith(KechimochiSync.MarkerFor("pc-a", "2026-12-02"), StringComparison.Ordinal),
             "Kechimochi sync updates only its own changed day logs and leaves unchanged, empty and GSM-owned logs alone");
-        var kmFresh = KechimochiSync.Plan(kmDays, [], "Reading");
+        var kmOther = KechimochiSync.Plan(kmDays, kmRemote.Select(l => l with { Characters = l.Characters + 1 }), "Playing", "pc-b");
+        check(kmOther.Count == 2 && kmOther.All(w => w.Id is null && w.Notes.Contains("[Hachidori sync:pc-b:", StringComparison.Ordinal)),
+            "Kechimochi sync keeps a separate daily log per machine and never overwrites another machine's logs");
+        var kmLegacy = KechimochiSync.Plan(kmDays,
+        [
+            new KechimochiRemoteLog(10, "2026-12-01", 10, 1000, "Playing", "30 lines\n[Hachidori sync:2026-12-01]"),
+            new KechimochiRemoteLog(11, "2026-12-02", 20, 2000, "Playing", "50 lines, 2 cards mined\n[Hachidori sync:2026-12-02]"),
+            new KechimochiRemoteLog(12, "2026-12-02", 20, 2000, "Playing", "50 lines, 2 cards mined\n" + KechimochiSync.MarkerFor("pc-a", "2026-12-02")),
+        ], "Playing", "pc-a");
+        check(kmLegacy.Count == 1 && kmLegacy[0].Id == 10 && kmLegacy[0].Notes.EndsWith(KechimochiSync.MarkerFor("pc-a", "2026-12-01"), StringComparison.Ordinal),
+            "Kechimochi sync adopts v2.4.0 machine-less logs only for days this machine does not already own");
+        var kmCopied = KechimochiSync.Plan(kmDays,
+        [
+            new KechimochiRemoteLog(13, "2026-12-01", 10, 1000, "Playing", "30 lines\n" + KechimochiSync.MarkerFor("pc-b", "2026-12-01")),
+            new KechimochiRemoteLog(14, "2026-12-02", 7, 700, "Playing", "20 lines\n" + KechimochiSync.MarkerFor("pc-b", "2026-12-02")),
+        ], "Playing", "pc-a");
+        check(kmCopied.Count == 1 && kmCopied[0].Date == "2026-12-02" && kmCopied[0].Id is null,
+            "Kechimochi sync skips days another machine already logged identically (stats.json copied between PCs)");
+        check(KechimochiSync.SourceFor("Hussain-New PC") == "hussain-new-pc" && KechimochiSync.SourceFor("___") == "pc",
+            "Kechimochi sync machine identity is a sanitized lower-case host name");
+        var kmFresh = KechimochiSync.Plan(kmDays, [], "Reading", "pc-a");
         check(kmFresh.Count == 2 && kmFresh.All(w => w.Id is null && w.ActivityType == "Reading"),
             "Kechimochi sync creates one log per non-empty day when none exist yet");
 
