@@ -60,6 +60,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     private readonly PopupThemeProvider themes;
     private readonly MediaMiner media;
     private readonly Func<string> exportLogs;
+    private readonly Action<byte[]> playAudio;
     private readonly Action? openStats, openReader, openPictures, triggerFreezeFrame, clearStats;
     private readonly Action<string?>? openSearchSample;
     private readonly WebViewPopupController? webView;
@@ -87,14 +88,14 @@ public sealed partial class ConfigWindow : Window, IDisposable
 
     public ConfigWindow(
         Configuration config, HachidoriService service, OfflineMode? offline, Fonts fonts, NativeTextHover nativeHover,
-        TextPublisher publisher, PopupThemeProvider themes, MediaMiner media, Func<string> exportLogs,
+        TextPublisher publisher, PopupThemeProvider themes, MediaMiner media, Func<string> exportLogs, Action<byte[]> playAudio,
         Action? openStats = null, Action<string?>? openSearchSample = null, Action? openReader = null, Action? openPictures = null,
         WebViewPopupController? webView = null, Action? triggerFreezeFrame = null, GamepadNavigator? gamepad = null, Action? clearStats = null,
         MiningHighlightService? highlights = null)
         : base("Hachidori Settings##hachidori-ffxiv-config")
     {
-        (this.config, this.service, this.offline, this.fonts, this.nativeHover, this.publisher, this.themes, this.media, this.exportLogs) =
-            (config, service, offline, fonts, nativeHover, publisher, themes, media, exportLogs);
+        (this.config, this.service, this.offline, this.fonts, this.nativeHover, this.publisher, this.themes, this.media, this.exportLogs, this.playAudio) =
+            (config, service, offline, fonts, nativeHover, publisher, themes, media, exportLogs, playAudio);
         (this.openStats, this.openSearchSample, this.openReader, this.openPictures, this.webView, this.triggerFreezeFrame, this.gamepad, this.clearStats, this.highlights) =
             (openStats, openSearchSample, openReader, openPictures, webView, triggerFreezeFrame, gamepad, clearStats, highlights);
         doctor = new ConnectionDoctor(config, service, offline, media, webView);
@@ -471,14 +472,15 @@ public sealed partial class ConfigWindow : Window, IDisposable
         catch (Exception ex) { mediaTest = $"Translation failed: {ex.Message}"; }
     }
 
-    private async Task TestTtsAsync()
+    private async Task PreviewTtsAsync()
     {
         try
         {
             var (audio, ext, mixedOst, bgm) = await media.TestTtsAsync("冒険者さん、こんにちは。").ConfigureAwait(false);
+            playAudio(audio);
             mediaTest = mixedOst && bgm is not null
-                ? $"TTS + OST OK: {audio.Length / 1024} KB {ext} ({bgm.DisplayName} @ {(int)(bgm.ElapsedSeconds / 60)}:{(int)(bgm.ElapsedSeconds % 60):00})."
-                : $"TTS OK: {audio.Length / 1024} KB {ext}.";
+                ? $"Playing TTS + OST: {audio.Length / 1024} KB {ext} ({bgm.DisplayName} @ {(int)(bgm.ElapsedSeconds / 60)}:{(int)(bgm.ElapsedSeconds % 60):00})."
+                : $"Playing TTS{(config.TtsInjectOst ? " without OST (no game music to mix in)" : "")}: {audio.Length / 1024} KB {ext}.";
         }
         catch (Exception ex) { mediaTest = $"TTS failed: {ex.Message}"; }
     }

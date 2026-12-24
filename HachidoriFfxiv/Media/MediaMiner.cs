@@ -240,19 +240,18 @@ public sealed class MediaMiner : IDisposable
         if (config.TtsInjectOst)
         {
             if (bgmSnapshot is null) DiagnosticLog.Write("ost", "Skipped OST mix into TTS: no active BGM track detected.");
-            else if ((config.TtsOstRespectMute || config.TtsOstMatchInGameMix) && bgmSnapshot.Muted) DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: game BGM is muted ({bgmSnapshot.DisplayName}).");
-            else if ((config.TtsOstMatchInGameMix ? AudioClips.ComputeInGameOstLevel(bgmSnapshot.MusicVolume, bgmSnapshot.VoiceVolume, bgmSnapshot.Muted) : config.TtsOstVolume) is <= 0.001f)
+            else if ((config.TtsOstRespectMute || config.TtsOstBalance == TtsOstBalance.MatchInGame) && bgmSnapshot.Muted) DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: game BGM is muted ({bgmSnapshot.DisplayName}).");
+            else if (OstBalance.Level(config.TtsOstBalance, config.TtsOstCustomLevel, bgmSnapshot.MusicVolume, bgmSnapshot.VoiceVolume, bgmSnapshot.Muted) is var ostVolume && ostVolume <= 0.001f)
                 DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: effective OST level is 0 ({bgmSnapshot.DisplayName}).");
             else
             {
                 const int outputRate = 48000;
-                var ostVolume = config.TtsOstMatchInGameMix ? AudioClips.ComputeInGameOstLevel(bgmSnapshot.MusicVolume, bgmSnapshot.VoiceVolume, bgmSnapshot.Muted) : config.TtsOstVolume;
                 var (prepared, ostStart) = (AudioClips.PrepareTtsForOst(samples, rate, outputRate), Math.Max(0.0, bgmSnapshot.ElapsedSeconds - AudioClips.OstPreRollSeconds));
                 var ostSlice = await Task.Run(() => Bgm.ExtractSlice(bgmSnapshot, ostStart, prepared.TotalSamples, outputRate)).ConfigureAwait(false);
                 if (ostSlice is null) DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: failed to extract slice from {bgmSnapshot.FilePath} @ {ostStart:0.0}s.");
                 else if (AudioClips.MixPreparedTtsWithOst(samples, rate, prepared, ostSlice, ostVolume, outputRate) is { MixedOst: true, Samples: var mixed })
                 {
-                    DiagnosticLog.Write("ost", $"Mixed {bgmSnapshot.DisplayName} @ {ostStart:0.0}s ({(bgmSnapshot.FromEngineClock ? "engine" : "wall")} clock, {(config.TtsOstMatchInGameMix ? "in-game" : "custom")} {ostVolume:0.00}) into TTS ({mixed.Length / (double)outputRate:0.0}s).");
+                    DiagnosticLog.Write("ost", $"Mixed {bgmSnapshot.DisplayName} @ {ostStart:0.0}s ({(bgmSnapshot.FromEngineClock ? "engine" : "wall")} clock, {config.TtsOstBalance} {ostVolume:0.00}) into TTS ({mixed.Length / (double)outputRate:0.0}s).");
                     return (AudioClips.EncodeOpus(mixed, outputRate, bitrate: 64000), "ogg", true, bgmSnapshot);
                 }
                 else DiagnosticLog.Write("ost", $"Skipped OST mix into TTS: extracted OST slice was silent ({bgmSnapshot.DisplayName} @ {ostStart:0.0}s).");

@@ -141,10 +141,13 @@ public sealed partial class ConfigWindow
                 S("tts-ost");
                 if (config.TtsInjectOst)
                 {
-                    if (!config.TtsOstMatchInGameMix) S("tts-ost-vol"); else DrawInGameMixStatus(forTts: true);
-                    if (Advanced) { S("tts-ost-match"); if (!config.TtsOstMatchInGameMix) S("tts-ost-mute"); DrawCurrentOstStatus(); }
+                    S("tts-ost-balance");
+                    if (config.TtsOstBalance == TtsOstBalance.Custom) S("tts-ost-vol");
+                    if (config.TtsOstBalance == TtsOstBalance.MatchInGame) DrawInGameMixStatus(forTts: true);
+                    if (Advanced) { if (config.TtsOstBalance != TtsOstBalance.MatchInGame) S("tts-ost-mute"); DrawCurrentOstStatus(); }
                 }
-                if (ImGui.SmallButton("Test TTS")) { mediaTest = "Speaking…"; _ = TestTtsAsync(); }
+                if (ImGui.SmallButton("Preview")) { mediaTest = "Speaking…"; _ = PreviewTtsAsync(); }
+                HelpMarker("Plays a sample line exactly as it would be saved on a card, mixed with the music playing now. The game's own music keeps playing alongside it.");
             }
 
             ImGui.Spacing(); S("anki-toast");

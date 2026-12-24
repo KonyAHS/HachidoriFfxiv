@@ -176,11 +176,11 @@ public static class AudioClips
             ? samples
             : ScdAudio.ResampleExact(samples, srcRate, Math.Max(1, (int)Math.Round(samples.Length * (double)dstRate / srcRate)), dstRate);
 
-    public static float ComputeInGameOstLevel(float musicVolume, float voiceVolume, bool bgmMuted)
+    public static float ComputeInGameOstLevel(float musicVolume, float voiceVolume, bool bgmMuted, float equalSliderLevel = InGameEqualSliderOstLevel)
     {
         if (bgmMuted || !float.IsFinite(musicVolume) || musicVolume <= 0.001f) return 0f;
         var effectiveVoice = float.IsFinite(voiceVolume) ? Math.Clamp(voiceVolume, 0.1f, 1f) : 1f;
-        return Math.Clamp(Math.Clamp(musicVolume, 0f, 1f) / effectiveVoice * InGameEqualSliderOstLevel, 0.02f, 1.0f);
+        return Math.Clamp(Math.Clamp(musicVolume, 0f, 1f) / effectiveVoice * equalSliderLevel, 0.02f, 1.0f);
     }
 
     public static (float[] Speech, int PreSamples, int PostSamples, int TotalSamples) PrepareTtsForOst(
@@ -227,20 +227,15 @@ public static class AudioClips
         ScaleInto(speech, leveledSpeech, speechPeak > 0f ? Math.Min(4f, 0.80f / speechPeak) : 1f);
 
         var ostLen = Math.Min(totalSamples, ostSamples48k.Length);
-        float ostPeak = 0f;
-        double ostSumSq = 0;
-        for (var i = 0; i < ostLen; i++) { var v = ostSamples48k[i]; ostPeak = Math.Max(ostPeak, Math.Abs(v)); ostSumSq += (double)v * v; }
-
-        var clampedOstVol = Math.Clamp(ostVolume, 0.02f, 1.0f);
-        if (ostLen == 0 || ostPeak <= 1e-4f)
+        var music = ostSamples48k.AsSpan(0, ostLen);
+        if (FindPeak(music) <= 1e-4f)
             return (Normalize(trimFallback ? Trim(rawSpeechSamples, rawSpeechRate) : speech), false);
 
-        var ostRms = (float)Math.Sqrt(ostSumSq / ostLen);
-        var speechLevels = FrameLevels(leveledSpeech, outputRate);
-        var speechRms = speechLevels.Length > 0 ? Math.Max(0.05f, Percentile(speechLevels, 0.75f)) : 0.16f;
-        var ostGain = ostRms > 1e-4f ? Math.Clamp(speechRms * clampedOstVol / ostRms, 0f, 2.5f) : 0f;
-        var maxOstPeak = Math.Clamp(0.45f * clampedOstVol / 0.28f, 0.15f, 0.75f);
-        if (ostPeak * ostGain > maxOstPeak) ostGain = maxOstPeak / ostPeak;
+        // The level is a loudness ratio, so one setting sounds the same on every track.
+        var level = Math.Clamp(ostVolume, 0.02f, 1.0f);
+        var bed = OstBalance.LevelMusic(music, outputRate, Math.Max(0.05f, OstBalance.Loudness(leveledSpeech, outputRate)) * level);
+        var (bedPeak, maxBedPeak) = (FindPeak(bed), Math.Clamp(0.45f * level / 0.28f, 0.15f, 0.75f));
+        if (bedPeak > maxBedPeak) ScaleInto(bed, bed, maxBedPeak / bedPeak);
 
         var fadeIn = Math.Min(Math.Max(preSamples, 1), Math.Max(1, (int)Math.Round(OstFadeInSeconds * outputRate)));
         var fadeOut = Math.Min(Math.Max(postSamples, 1), Math.Max(1, (int)Math.Round(OstFadeOutSeconds * outputRate)));
@@ -250,7 +245,7 @@ public static class AudioClips
         var peak = 0f;
         for (var i = 0; i < totalSamples; i++)
         {
-            var ost = i < ostLen ? ostSamples48k[i] * ostGain : 0f;
+            var ost = i < ostLen ? bed[i] : 0f;
             if (ost != 0f)
             {
                 if (i < fadeIn) ost *= 0.5f * (1f - MathF.Cos(MathF.PI * i / fadeIn));

@@ -48,6 +48,7 @@
     <Compile Include="../../HachidoriFfxiv/Rendering/Css/*.cs" Exclude="../../HachidoriFfxiv/Rendering/Css/PopupThemeProvider.cs" Link="Rendering/Css/%(Filename)%(Extension)" />
     <Compile Include="../../HachidoriFfxiv/Ui/ThemePainter.cs" Link="ThemePainter.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/AudioClips.cs" Link="Media/Voice/AudioClips.cs" />
+    <Compile Include="../../HachidoriFfxiv/Media/Voice/OstBalance.cs" Link="Media/Voice/OstBalance.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/ScdOstExtractor.cs" Link="Media/Voice/ScdOstExtractor.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/ScdVoiceExtractor.cs" Link="Media/Voice/ScdVoiceExtractor.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Voice/PluginAudioTracker.cs" Link="Media/Voice/PluginAudioTracker.cs" />

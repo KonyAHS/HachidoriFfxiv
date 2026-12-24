@@ -134,7 +134,7 @@ public sealed class Plugin : IDalamudPlugin
         nativeHover.SuppressAddonHover = voicedBlur.IsAddonBlurred;
         (reader, search) = (new ReaderWindow(config, capture, popups, fonts, voicedBlur.IsLineBlurred, highlights, ShouldDisplayHighlights), new SearchWindow(config, popups, fonts, highlights));
         (freezeFrame, statsWindow) = (new FreezeFrameOverlay(config, nativeHover, service, popups, text => search.SetText(text), highlights), new StatsWindow(config, stats, kechimochiSync, ankiFeed, popups, fonts, msqResolver));
-        configWindow = new ConfigWindow(config, service, offline, fonts, nativeHover, publisher, popups.Themes, media, ExportLogs,
+        configWindow = new ConfigWindow(config, service, offline, fonts, nativeHover, publisher, popups.Themes, media, ExportLogs, audio.Play,
             openStats: statsWindow.Toggle, openSearchSample: sample => { if (sample is not null) search.SetText(sample); else search.Toggle(); },
             openReader: () => { reader.Pinned = true; config.ReaderEnabled = true; reader.IsOpen = true; config.Save(); },
             openPictures: popups.NpcImages.Open, webView: webView, triggerFreezeFrame: freezeFrame.Toggle, gamepad: gamepad, clearStats: stats.ClearAll, highlights: highlights);

@@ -607,6 +607,37 @@ static class MediaChecks
         check(MathF.Abs(snapLevel - 0.27f) < 1e-4f
               && Enum.GetValues<VoiceBgmMixMode>().Length == 3,
             "BgmSnapshot carries live in-game Music/Voice volumes into ComputeInGameOstLevel");
+        CheckOstBalance(check);
+    }
+
+    private static void CheckOstBalance(Action<bool, string> check)
+    {
+        const int rate = 48000;
+        static float[] Sine(double seconds, float hz, Func<double, float> amplitude) =>
+            Enumerable.Range(0, (int)(seconds * rate)).Select(i => amplitude(i / (double)rate) * MathF.Sin(2f * MathF.PI * hz * i / rate)).ToArray();
+
+        // BS.1770 reference: a full-scale 997 Hz sine reads -3.01 LKFS, i.e. +0.691 dB before the standard's fixed offset.
+        var reference = 20 * Math.Log10(OstBalance.Loudness(Sine(2, 997, _ => 1f), rate));
+        check(Math.Abs(reference - (-3.01 + 0.691)) < 0.05, $"K-weighted loudness matches the BS.1770 reference tone ({reference:0.00} dB)");
+
+        // Quiet, loud, bass-heavy and bright tracks all land at the same loudness for the same setting.
+        const float target = 0.03f;
+        var matched = new[] { (60f, 0.8f), (220f, 0.05f), (997f, 0.9f), (4000f, 0.3f) }
+            .Select(t => OstBalance.Loudness(OstBalance.LevelMusic(Sine(3, t.Item1, _ => t.Item2), rate, target), rate)).ToArray();
+        check(matched.All(l => MathF.Abs(l / target - 1f) < 0.03f), $"one OST setting sounds equally loud on every track ({string.Join(", ", matched.Select(l => l.ToString("0.000")))})");
+
+        // A swell to 6x is held near the target instead of burying the voice.
+        var swell = OstBalance.LevelMusic(Sine(8, 440, t => t < 6 ? 0.1f : 0.6f), rate, target);
+        float before = OstBalance.Loudness(swell.AsSpan(rate, 3 * rate), rate), during = OstBalance.Loudness(swell.AsSpan(13 * rate / 2, rate), rate);
+        check(during <= target * 1.3f && during > before, $"sudden OST swells are held back (before {before:0.000}, during {during:0.000}, target {target:0.000})");
+
+        float InGame(float music, float voice, bool muted = false) => OstBalance.Level(TtsOstBalance.MatchInGame, 1f, music, voice, muted);
+        check(OstBalance.Level(TtsOstBalance.Subtle, 1f, 1f, 1f, false) < OstBalance.Level(TtsOstBalance.Balanced, 1f, 1f, 1f, false)
+              && OstBalance.Level(TtsOstBalance.Balanced, 1f, 1f, 1f, false) < OstBalance.Level(TtsOstBalance.Prominent, 1f, 1f, 1f, false)
+              && OstBalance.Level(TtsOstBalance.Custom, 0.42f, 1f, 1f, false) == 0.42f
+              && MathF.Abs(InGame(1f, 1f) - OstBalance.BalancedLevel) < 1e-4f && InGame(0.5f, 1f) < InGame(1f, 1f)
+              && InGame(1f, 0.1f) == OstBalance.ProminentLevel && InGame(1f, 1f, muted: true) == 0f,
+            "OST balance presets are ordered and in-game matching never exceeds Prominent");
     }
 
     private static void CheckBgmSceneSelectionAndVoiceDetection(Action<bool, string> check)

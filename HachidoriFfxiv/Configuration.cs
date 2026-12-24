@@ -240,8 +240,11 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Mining)] public string TtsSpeaker { get; set; } = "1";
     [ConfigSection(ConfigSection.Mining)] public bool TtsPost { get; set; }
     [ConfigSection(ConfigSection.Mining)] public bool TtsInjectOst { get; set; } = true;
-    [ConfigSection(ConfigSection.Mining)] public bool TtsOstMatchInGameMix { get; set; }
-    [ConfigSection(ConfigSection.Mining)] public float TtsOstVolume { get; set; } = 0.28f;
+    [ConfigSection(ConfigSection.Mining)] public TtsOstBalance TtsOstBalance { get; set; } = TtsOstBalance.Balanced;
+    [ConfigSection(ConfigSection.Mining)] public float TtsOstCustomLevel { get; set; } = OstBalance.BalancedLevel;
+    // Read-only migration of v2.4 settings, in the order they were saved: slider matching and tuned levels are kept, the old 0.28 default is not.
+    public bool TtsOstMatchInGameMix { set { if (value) TtsOstBalance = TtsOstBalance.MatchInGame; } }
+    public float TtsOstVolume { set { if (MathF.Abs(value - 0.28f) < 0.001f) return; TtsOstCustomLevel = value; if (TtsOstBalance != TtsOstBalance.MatchInGame) TtsOstBalance = TtsOstBalance.Custom; } }
     [ConfigSection(ConfigSection.Mining)] public bool TtsOstRespectMute { get; set; } = true;
     [ConfigSection(ConfigSection.Mining)] public bool CaptureGif { get; set; } = true;
     [ConfigSection(ConfigSection.Mining)] public string GifField { get; set; } = string.Empty;

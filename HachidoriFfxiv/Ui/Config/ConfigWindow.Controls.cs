@@ -20,6 +20,7 @@ public sealed partial class ConfigWindow
     private static readonly string[] SentenceAudioChoices = ["Off", "Game voice only", "Game voice → VOICEVOX TTS fallback", "Game voice → Custom TTS fallback", "VOICEVOX TTS only", "Custom TTS only"];
     private static readonly string[] ClipEncodingChoices = ["On-demand when mining (Low CPU)", "Pre-encode every line (Instant mine)"];
     private static readonly string[] VoiceBgmMixChoices = ["Same as in-game (live mix)", "Clean voice + custom BGM level", "Clean voice only (no BGM)"];
+    private static readonly string[] TtsOstBalanceChoices = ["Subtle", "Balanced (recommended)", "Prominent", "Follow in-game sliders", "Custom level"];
     private static readonly string[] HintsPositionChoices = ["Auto (avoid dialogue & popups)", "Top center", "Bottom center", "Top right", "Bottom right", "Top left", "Bottom left"];
     private static readonly string[] ReaderAnchorChoices = ["Free", "Above the dialogue box", "Below the dialogue box"];
     private static readonly string[] HighlightSourceChoices = ["Jiten.moe (API key)", "Anki (AnkiConnect)", "Jiten.moe + Anki"];
@@ -96,8 +97,8 @@ public sealed partial class ConfigWindow
         Reg("tts-url", "Mining", "Card Media", "TTS address", "voicevox url port endpoint", false, () => TextInput(config.TtsMode == TtsMode.Voicevox ? "Engine address" : "TTS URL", () => config.TtsUrl, v => config.TtsUrl = v, 512, 260f, 120f, help: config.TtsMode == TtsMode.Voicevox ? "VOICEVOX: http://127.0.0.1:50021 · AivisSpeech: http://127.0.0.1:10101" : "{text} becomes the sentence and {speaker} the speaker below. The URL must return audio (WAV, MP3 or Ogg)."));
         Reg("tts-spk", "Mining", "Card Media", "TTS speaker", "voicevox speaker id", false, () => TextInput("Speaker / voice", () => config.TtsSpeaker, v => config.TtsSpeaker = v, 128, 220f, 110f, trim: false));
         Reg("tts-ost", "Mining", "Card Media", "Mix OST into TTS", "ost bgm music tts inject", false, () => { Toggle("Mix current playing OST into TTS", config.TtsInjectOst, v => config.TtsInjectOst = v); HelpMarker("Mixes the track that is playing, taken clean from the game files, under the TTS voice."); });
-        Reg("tts-ost-match", "Mining", "Card Media", "Match in-game BGM / Voice sliders (TTS OST)", "ost bgm music tts ingame in-game slider match mix", true, () => { Toggle("Match in-game BGM / Voice sliders for TTS OST", config.TtsOstMatchInGameMix, v => config.TtsOstMatchInGameMix = v); HelpMarker("Derives the TTS OST background level from your live FFXIV BGM and Voice volume sliders instead of using a fixed custom level (automatically skips OST when BGM is muted)."); });
-        Reg("tts-ost-vol", "Mining", "Card Media", "OST background level", "ost bgm volume mix tts", false, () => NumberFloat("OST background level", () => config.TtsOstVolume, v => config.TtsOstVolume = v, 0.05f, 1.0f, Defaults.TtsOstVolume, "%.2f", help: "Target loudness of the OST relative to the TTS voice (0.28 = subtle background music, 0.50 = louder).", deferSave: config.Save));
+        Reg("tts-ost-balance", "Mining", "Card Media", "OST balance", "ost bgm music tts volume level loud quiet subtle balanced prominent ingame in-game slider match mix", false, () => Combo("OST balance", (int)config.TtsOstBalance, TtsOstBalanceChoices, i => { config.TtsOstBalance = (TtsOstBalance)i; config.Save(); }, 260f, 120f, "How loud the music is under the TTS voice. Every track is matched by perceived loudness and sudden swells are held back, so one choice fits quiet and loud music alike.\nFollow in-game sliders: moves with your FFXIV BGM and Voice sliders, never above Prominent.\nUse Preview to hear it."));
+        Ctrl("tts-ost-vol", () => NumberFloat("Custom OST level", () => config.TtsOstCustomLevel, v => config.TtsOstCustomLevel = v, 0.05f, 1.0f, Defaults.TtsOstCustomLevel, "%.2f", help: $"Loudness of the music relative to the TTS voice (Subtle = {OstBalance.SubtleLevel:0.00}, Balanced = {OstBalance.BalancedLevel:0.00}, Prominent = {OstBalance.ProminentLevel:0.00}, 1.00 = as loud as the voice).", deferSave: config.Save));
         Ctrl("tts-ost-mute", () => { Toggle("Skip OST when game BGM is muted", config.TtsOstRespectMute, v => config.TtsOstRespectMute = v); HelpMarker("When on, leaves TTS dry if FFXIV's BGM slider is muted or at zero."); });
 
         Reg(null, "Mining", "Sentence Translation", "Enable AI translation", "ai llm translate gemini groq openai deepl claude codex", false, () => Toggle("Enable AI sentence translation", config.TranslationEnabled, v => config.TranslationEnabled = v));
@@ -289,12 +290,12 @@ public sealed partial class ConfigWindow
     private void DrawInGameMixStatus(bool forTts = false)
     {
         var (musicVol, voiceVol, muted) = media.Bgm.InGameMixLevels;
-        var equiv = AudioClips.ComputeInGameOstLevel(musicVol, voiceVol, muted);
+        var equiv = forTts ? OstBalance.Level(TtsOstBalance.MatchInGame, 0f, musicVol, voiceVol, muted) : AudioClips.ComputeInGameOstLevel(musicVol, voiceVol, muted);
         var voicePct = (int)MathF.Round(voiceVol * 100f);
         if (forTts)
         {
             if (muted || equiv <= 0.001f) ImGui.TextColored(ConfigStyle.Emphasis, $"OST level follows in-game sliders (Voice {voicePct}% · BGM muted → skipped)");
-            else ImGui.TextDisabled($"OST level follows in-game sliders (Voice {voicePct}% · BGM {(int)MathF.Round(musicVol * 100f)}% → {equiv:0.00})");
+            else ImGui.TextDisabled($"OST level follows in-game sliders (Voice {voicePct}% · BGM {(int)MathF.Round(musicVol * 100f)}% → {OstBalance.DecibelsBelowVoice(equiv)} dB below voice)");
             return;
         }
         var snap = media.Bgm.CurrentAt(Stopwatch.GetTimestamp());
