@@ -4,6 +4,17 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## v2.5.0
+
+Music under TTS now sits at a predictable level on every track, with simple presets and a preview you can hear.
+
+### TTS + OST Balance
+- **OST balance presets:** Choose **Subtle**, **Balanced** (default), **Prominent**, **Follow in-game sliders**, or a **Custom level** under **Mining → Card Media** instead of guessing a number.
+- **Same loudness on every track:** Music is measured by perceived loudness (ITU-R BS.1770) and matched to the voice, so quiet, bass-heavy, and bright tracks all sit at the same level. Sudden swells are held back. Clean game-voice + BGM cards use the same matching.
+- **Fixed OST that was too loud when matching in-game sliders:** A low in-game Voice slider could raise the music to the same loudness as the TTS voice. Equal sliders now give the Balanced level, and matching never goes above Prominent.
+- **Audible preview:** **Test TTS** is now **Preview** and plays the sample line mixed with the current music, exactly as a card would save it.
+- **Existing settings:** Slider matching and custom levels are kept. If you never changed the old default level (now Prominent), you move to Balanced.
+
 ## v2.4.1
 
 Kechimochi auto-sync now works when Hachidori runs on more than one PC.
