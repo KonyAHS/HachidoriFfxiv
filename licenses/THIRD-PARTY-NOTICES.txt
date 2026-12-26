@@ -7,10 +7,10 @@ hoshidicts/Yomitan dictionary ecosystem. Those projects retain their own
 licenses.
 
 Offline engine (hdw_native.dll, used only by the optional offline mode):
-Hachidori's wasm/bindings.cpp (GPL-3.0-or-later, Hachidori 0.5.2, commit
-6cd6124abaa1b222828d8ee3ab5b9ced3169605e) over hoshidicts (GPL-3.0,
+Hachidori's wasm/bindings.cpp (GPL-3.0-or-later, Hachidori 0.6.0, commit
+6dc503963305a028bf454707916327f3eceb35bb) over hoshidicts (GPL-3.0,
 https://github.com/bee-san/hoshidicts, commit
-088ac5ded9e4de62a0c3f434f3f72350945459a3), compiled for Windows with the
+2b6a697775ee1bb27a5def853f38e98a2e2442cb), compiled for Windows with the
 patches in native/. The complete corresponding source is the plugin source
 plus native/sources.json's pinned commits; release builds also publish it as
 native-source.zip. Statically linked into the DLL:
@@ -29,7 +29,7 @@ native-source.zip. Statically linked into the DLL:
 - Microsoft C/C++ runtime, statically linked under the Visual Studio license
   for redistributable code.
 
-Offline furigana data (embedded in HachidoriFfxiv.dll, from Hachidori 0.5.2):
+Offline furigana data (embedded in HachidoriFfxiv.dll, from Hachidori 0.6.0):
 - KANJIDIC2 readings, CC-BY-SA-4.0, Electronic Dictionary Research and
   Development Group (https://www.edrdg.org/edrdg/licence.html).
 - Jitendex kanwa readings (jitendex-data), CC-BY-SA-4.0, Stephen Kraus.

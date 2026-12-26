@@ -35,6 +35,7 @@
     <Compile Include="../../HachidoriFfxiv/Host/JsonUtil.cs" Link="Host/JsonUtil.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/LruCache.cs" Link="Host/LruCache.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/SafeIo.cs" Link="Host/SafeIo.cs" />
+    <Compile Include="../../HachidoriFfxiv/Host/SecretText.cs" Link="Host/SecretText.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/ProcessRunner.cs" Link="Host/ProcessRunner.cs" />
     <Compile Include="../../HachidoriFfxiv/Host/PerfTelemetry.cs" Link="Host/PerfTelemetry.cs" />
     <Compile Include="../../HachidoriFfxiv/Capture/GameUiHeuristics.cs" Link="Capture/GameUiHeuristics.cs" />
@@ -56,7 +57,11 @@
     <Compile Include="../../HachidoriFfxiv/Media/Video/GifEncoder.cs" Link="Media/Video/GifEncoder.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Video/ClipRecorder.cs" Link="Media/Video/ClipRecorder.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Video/AnimationEncoder.cs" Link="Media/Video/AnimationEncoder.cs" />
+    <Compile Include="../../HachidoriFfxiv/Media/Video/JpegFrames.cs" Link="Media/Video/JpegFrames.cs" />
+    <Compile Include="../../HachidoriFfxiv/Media/PendingAttachments.cs" Link="Media/PendingAttachments.cs" />
+    <Compile Include="../../HachidoriFfxiv/Capture/StoryTextIndex.cs" Link="Capture/StoryTextIndex.cs" />
     <Compile Include="../../HachidoriFfxiv/Media/Translation/TranslationPrompt.cs" Link="Media/Translation/TranslationPrompt.cs" />
+    <Compile Include="../../HachidoriFfxiv/Media/Translation/CodexLockdown.cs" Link="Media/Translation/CodexLockdown.cs" />
     <Compile Include="../../HachidoriFfxiv/Ui/Controller/CursorMoves.cs" Link="Ui/CursorMoves.cs" />
     <Compile Include="../../HachidoriFfxiv/Ui/Controller/ControllerHintsLayout.cs" Link="Ui/ControllerHintsLayout.cs" />
     <Compile Include="../../HachidoriFfxiv/Ui/Config/ControllerDiagramLayout.cs" Link="Ui/ControllerDiagramLayout.cs" />
@@ -67,6 +72,7 @@
     <Compile Include="../../HachidoriFfxiv/WebView/HachidoriBundleManager.cs" Link="WebView/HachidoriBundleManager.cs" />
     <Compile Include="../../HachidoriFfxiv/WebView/HachidoriWebBridge.cs" Link="WebView/HachidoriWebBridge.cs" />
     <Compile Include="../../HachidoriFfxiv/WebView/WebViewPopupHost.cs" Link="WebView/WebViewPopupHost.cs" />
+    <Compile Include="../../HachidoriFfxiv/WebView/PopupNetworkPolicy.cs" Link="WebView/PopupNetworkPolicy.cs" />
     <EmbeddedResource Include="../../HachidoriFfxiv/WebView/Assets/host.html" LogicalName="HachidoriFfxiv.WebView.Assets.host.html" />
     <EmbeddedResource Include="../../HachidoriFfxiv/WebView/Assets/ffxiv-bridge.js" LogicalName="HachidoriFfxiv.WebView.Assets.ffxiv-bridge.js" />
     <EmbeddedResource Include="../../HachidoriFfxiv/WebView/Assets/overlay-mode.js" LogicalName="HachidoriFfxiv.WebView.Assets.overlay-mode.js" />

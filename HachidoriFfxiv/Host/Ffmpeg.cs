@@ -5,10 +5,11 @@ namespace HachidoriFfxiv;
 
 public static class Ffmpeg
 {
-    public const string ManagedDownloadUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-    public const string ManagedChecksumUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256";
+    // One fixed build. A checksum fetched from the same site as the program would not prove anything about it.
+    public const string ManagedDownloadUrl = "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip";
+    internal const string ManagedSha256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
     private const long MaxBytes = 256 * 1024 * 1024;
-    private static readonly string[] AllowedHosts = ["www.gyan.dev", "gyan.dev", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
+    private static readonly string[] AllowedHosts = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
     private static readonly string[] Av1Encoders = ["libsvtav1", "libaom-av1", "librav1e"];
     private static readonly Dictionary<string, Caps> Known = new(StringComparer.OrdinalIgnoreCase);
 
@@ -21,13 +22,6 @@ public static class Ffmpeg
         uri is not null && uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(uri.UserInfo)
         && uri.IsDefaultPort && AllowedHosts.Any(h => uri.Host.Equals(h, StringComparison.OrdinalIgnoreCase));
 
-    internal static string ParseSha256Hex(string raw)
-    {
-        var token = (raw ?? string.Empty).Trim().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
-        if (token.Length != 64 || !token.All(Uri.IsHexDigit)) throw new InvalidDataException("FFmpeg SHA-256 checksum file had an unexpected format.");
-        return token.ToLowerInvariant();
-    }
-
     public static async Task<string> DownloadManagedAsync(string configDirectory, Action<string>? progress = null, CancellationToken ct = default)
     {
         var binDir = Path.Combine(configDirectory, "bin");
@@ -39,22 +33,13 @@ public static class Ffmpeg
             using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
             http.DefaultRequestHeaders.UserAgent.ParseAdd("HachidoriFfxiv/2.0");
 
-            progress?.Invoke("Fetching FFmpeg SHA-256 checksum…");
-            string expectedSha256;
-            using (var resp = await http.GetAsync(ManagedChecksumUrl, ct).ConfigureAwait(false))
-            {
-                resp.EnsureSuccessStatusCode();
-                if (!IsAllowedDownloadUri(resp.RequestMessage?.RequestUri)) throw new InvalidOperationException("Refused FFmpeg checksum redirect to an untrusted host.");
-                expectedSha256 = ParseSha256Hex(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            }
-
-            progress?.Invoke("Downloading FFmpeg essentials (~90 MB)…");
+            progress?.Invoke("Downloading FFmpeg essentials (~115 MB)…");
             var (_, actualSha256) = await SafeIo.DownloadToFileAsync(http, ManagedDownloadUrl, tempZip, MaxBytes, validateFinalUri: IsAllowedDownloadUri, computeSha256: true,
                 onProgress: (read, total) => { if (total is > 0) progress?.Invoke($"Downloading FFmpeg… {read * 100 / total.Value}% ({read / (1024 * 1024)} / {total.Value / (1024 * 1024)} MB)"); },
                 sizeLimitError: "FFmpeg archive exceeds maximum allowed size.", ct: ct).ConfigureAwait(false);
 
             progress?.Invoke("Verifying FFmpeg SHA-256 checksum…");
-            if (actualSha256 is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(actualSha256), Encoding.ASCII.GetBytes(expectedSha256)))
+            if (!string.Equals(actualSha256, ManagedSha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Downloaded FFmpeg archive failed SHA-256 verification.");
 
             progress?.Invoke("Extracting ffmpeg.exe…");

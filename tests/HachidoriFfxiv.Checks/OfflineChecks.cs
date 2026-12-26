@@ -105,7 +105,7 @@ internal static class OfflineChecks
 
     private static void CheckFurigana(Action<bool, string> check)
     {
-        // Expected splits from Hachidori 0.5.2's HDGlossary.kanjiFurigana (render/glossary.js)
+        // Expected splits from Hachidori 0.6.0's HDGlossary.kanjiFurigana (render/glossary.js)
         // with its bundled KANJIDIC and kanwa tables; null means "the renderer's own split".
         var cases = JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "kanji-furigana.json")))!.AsArray();
         var failures = new List<string>();
@@ -141,6 +141,23 @@ internal static class OfflineChecks
             var v2 = JsonNode.Parse("""{"dictionaryState":{"schemaVersion":2,"dictionaries":[{"id":"a"},{"id":"b"},{"id":"c"}],"profiles":{"ja":{"dictionaries":[{"id":"b"},{"id":"a","enabled":false}]}}}}""")!.AsObject();
             check(string.Join(",", OfflinePlan.For(reopened, v2).Select(d => $"{d.Id}{(d.Enabled ? "" : "-")}")) == "b,a-",
                 "offline load plan uses the Japanese profile once dictionaries have profiles");
+
+            // Linked lookups read the local copy only while it is the same as the host's set.
+            static JsonObject Host(params (string Id, string Revision, bool On)[] rows) => new()
+            {
+                ["dictionaryState"] = new JsonObject { ["dictionaries"] = new JsonArray(rows.Select(r => (JsonNode)new JsonObject { ["id"] = r.Id, ["revision"] = r.Revision, ["enabled"] = r.On }).ToArray()) },
+            };
+            var saved = Host(("a", "1", true), ("b", "1", true), ("c", "1", false));
+            check(OfflinePlan.Matches(reopened, saved, saved) && OfflinePlan.Matches(reopened, saved, Host(("a", "1", true), ("b", "1", true))),
+                "the local copy stands in for a host with the same dictionaries on");
+            check(!OfflinePlan.Matches(reopened, saved, Host(("b", "1", true), ("a", "1", true)))
+                  && !OfflinePlan.Matches(reopened, saved, Host(("a", "1", true)))
+                  && !OfflinePlan.Matches(reopened, saved, Host(("a", "1", true), ("b", "2", true)))
+                  && !OfflinePlan.Matches(reopened, saved, Host(("a", "1", true), ("b", "1", true), ("new", "1", true)))
+                  && !OfflinePlan.Matches(reopened, saved, new JsonObject()),
+                "a different order, an older revision or a missing dictionary keeps lookups on the host");
+            store.SaveManifest(new OfflineManifest { Dictionaries = [Entry("a"), Entry("b", 0, 5), Entry("mine") with { Source = "local" }] });
+            check(!OfflinePlan.Matches(store, saved, saved), "a dictionary that only the local copy has keeps linked lookups on the host");
         }
         finally
         {
@@ -169,6 +186,15 @@ internal static class OfflineChecks
 
         var limited = engine.Lookup(HachidoriPayloads.Lookup("リムサ・ロミンサ", 1, 16, options));
         check(limited["results"]!.AsArray().Count == 1, "offline lookups honour maxResults from a constructed request");
+
+        var several = new[] { "リムサ・ロミンサ", "冒険者ギルド", "光の戦士", "ウルダハ・ナル回廊", "アルフィノ・ルヴェユール", "グリダニア" }
+            .Select(t => HachidoriPayloads.Lookup(t, 16, 16, options)).MaxBy(m => engine.Lookup(m)["results"]!.AsArray().Count)!;
+        var whole = engine.Lookup(several)["results"]!.AsArray();
+        several["firstResults"] = 1;
+        var head = engine.Lookup(several);
+        check(whole.Count > 1 && head["partial"]?.GetValue<bool>() == true && head["results"]!.AsArray().Count == 1
+              && JsonNode.DeepEquals(head["results"]![0], whole[0]) && engine.Lookup(HachidoriPayloads.Lookup("アルフィノ", 1, 16, options))["partial"] is null,
+            "a popup's first request gets the head of the same lookup, marked partial");
 
         var scions = HachidoriPayloads.LookupReply(engine.Lookup(HachidoriPayloads.Lookup("暁の血盟", 4, 16, options)), "暁の血盟");
         check(scions.Results.FirstOrDefault()?.Term.Furigana?.Select(s => s.Text + s.Reading).SequenceEqual(["暁あかつき", "の", "血けつ", "盟めい"]) == true,

@@ -137,7 +137,14 @@ public sealed class KanjiFurigana
             var chars = SplitCodePoints(seg.Text);
             if (chars.Count < 2) { split.Add(seg); continue; }
             var reading = ToHiragana(seg.Reading);
-            var bounds = ReadKanjiRun(chars, reading, readings)?.Select(b => (int?)b).ToList() ?? ReadKanwaRun(chars, reading, kanwa);
+            var bounds = ReadKanjiRun(chars, reading, readings)?.Select(b => (int?)b).ToList();
+            if (bounds is null)
+            {
+                bounds = ReadKanwaRun(chars, reading, kanwa);
+                // A run of kanji that kanwa reads only as a whole, or not at all, splits with one block taking the rest (景色 けしき is 景(け)色(しき)).
+                if ((bounds is null || (bounds.Count > 0 && bounds.Skip(1).Take(bounds.Count - 2).All(b => b is null))) && chars.All(IsHan))
+                    bounds = ReadRemainderRun(chars, reading, kanwa.RemainderReadings) ?? bounds;
+            }
             if (bounds is not { Count: > 0 }) { split.Add(seg); continue; }
             for (int start = 0, end = 1; end <= chars.Count; end++)
             {
@@ -210,6 +217,31 @@ public sealed class KanjiFurigana
         return split is null ? null : split.Shares is null ? [] : [.. split.Shares, reading.Length];
     }
 
+    /// <summary>Reads each kanji by a complete reading except one block, the shortest that works, which takes the rest; null where none or several do.</summary>
+    private static List<int?>? ReadRemainderRun(List<string> chars, string reading, Func<string, IReadOnlySet<string>> readings)
+    {
+        for (var length = 1; length < chars.Count; length++)
+        {
+            List<int?>? found = null;
+            for (var start = 0; start + length <= chars.Count; start++)
+            {
+                List<string> before = chars.GetRange(0, start), after = chars.GetRange(start + length, chars.Count - start - length);
+                for (var blockStart = 0; blockStart < reading.Length; blockStart++)
+                {
+                    if (ReadKanjiRun(before, reading[..blockStart], readings) is not { } head) continue;
+                    for (var blockEnd = blockStart + 1; blockEnd <= reading.Length; blockEnd++)
+                    {
+                        if (ReadKanjiRun(after, reading[blockEnd..], readings) is not { } tail) continue;
+                        if (found is not null || head.Count == 0 || tail.Count == 0) return null;
+                        found = [.. head.SkipLast(1).Select(b => (int?)b), blockStart, .. Enumerable.Repeat((int?)null, length - 1), .. tail.Select(b => (int?)(blockEnd + b))];
+                    }
+                }
+            }
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
     private static Split? BetterSplit(Split? found, int count, List<int?> shares, Split? rest)
     {
         if (rest is null) return found;
@@ -249,19 +281,25 @@ public sealed class KanjiFurigana
             var row = okuri.Length == 0 ? -1 : URowKana.IndexOf(okuri[^1]);
             if (row >= 0) forms.Add(stem + okuri[..^1] + IRowKana[row]);
         }
-        foreach (var f in forms.ToList())
-        {
-            if (f.Length == 0) continue;
-            var first = f[0];
-            if (DakutenKana.Contains(first)) forms.Add((char)(first + 1) + f[1..]);
-            if (HandakutenKana.Contains(first)) forms.Add((char)(first + 2) + f[1..]);
-            if (first == 'ち') forms.Add("じ" + f[1..]);
-            if (first == 'つ') forms.Add("ず" + f[1..]);
-        }
+        foreach (var f in forms.ToList()) forms.UnionWith(RendakuForms(f));
         foreach (var f in forms.ToList())
             if (f.Length > 0 && SokuonKana.Contains(f[^1])) forms.Add(f[..^1] + "っ");
         return forms;
     }
+
+    /// <summary>A reading with its first kana voiced (か が, は ば ぱ, ち ぢ じ).</summary>
+    private static IEnumerable<string> RendakuForms(string reading)
+    {
+        if (reading.Length == 0) yield break;
+        var (first, rest) = (reading[0], reading[1..]);
+        if (DakutenKana.Contains(first)) yield return (char)(first + 1) + rest;
+        if (HandakutenKana.Contains(first)) yield return (char)(first + 2) + rest;
+        if (first == 'ち') yield return "じ" + rest;
+        if (first == 'つ') yield return "ず" + rest;
+    }
+
+    private static bool IsHan(string character) => char.ConvertToUtf32(character, 0) is
+        (>= 0x3400 and <= 0x4DBF) or (>= 0x4E00 and <= 0x9FFF) or (>= 0xF900 and <= 0xFAFF) or (>= 0x20000 and <= 0x2FA1F);
 
     private sealed record Compound(IReadOnlyList<string> Characters, IReadOnlyList<(string Reading, IReadOnlyList<int?> Shares)> Readings);
 
@@ -270,6 +308,7 @@ public sealed class KanjiFurigana
         private readonly IReadOnlyDictionary<string, string> readings, table;
         private readonly Dictionary<string, List<string>> byFirst = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<Compound>> parsed = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, IReadOnlySet<string>> remainder = new(StringComparer.Ordinal);
 
         public Kanwa(IReadOnlyDictionary<string, string> readings, IReadOnlyDictionary<string, string> compounds, Func<string, IReadOnlySet<string>> kanjiReadings)
         {
@@ -284,6 +323,14 @@ public sealed class KanjiFurigana
         }
 
         public Func<string, IReadOnlySet<string>> KanjiReadings { get; }
+
+        /// <summary>A kanji's forms without those that only start a longer one (明 あ of あ.かり); an ichidan stem stays (見 み of み.る).</summary>
+        public IReadOnlySet<string> RemainderReadings(string ch) => remainder.GetOrAdd(ch, c =>
+        {
+            var forms = KanjiReadings(c);
+            return forms.Where(f => forms.Contains(f + "る") || !forms.Any(o => o.Length > f.Length && o.StartsWith(f, StringComparison.Ordinal))).ToHashSet(StringComparer.Ordinal);
+        });
+
         public bool Adds(string ch) => readings.ContainsKey(ch) || byFirst.ContainsKey(ch);
 
         public List<Compound> Compounds(IReadOnlyList<string> chars, int start)
@@ -299,7 +346,7 @@ public sealed class KanjiFurigana
         private static Compound Parse(string compound, string readings)
         {
             var chars = SplitCodePoints(compound);
-            return new Compound(chars, readings.Split(' ').Select(r =>
+            return new Compound(chars, readings.Split(' ').SelectMany(r => RendakuForms(r).Prepend(r)).Select(r =>
             {
                 var parts = r.Split('|');
                 var start = 0;

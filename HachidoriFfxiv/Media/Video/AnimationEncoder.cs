@@ -51,17 +51,27 @@ public static class AnimationEncoder
     private static async Task<byte[]> RunAsync(IReadOnlyList<GifFrame> frames, double fps, string ffmpeg, string[] codec, string container, CancellationToken ct)
     {
         int width = frames[0].Width & ~1, height = frames[0].Height & ~1;
+        var rate = fps.ToString("0.###", CultureInfo.InvariantCulture);
+        // Compressed frames go to FFmpeg as they are; it decodes them itself.
+        var jpeg = frames.All(static f => f.IsJpeg);
+        string[] input = jpeg
+            ? ["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", rate, "-i", "-", "-vf", $"crop={width}:{height}:0:0"]
+            : ["-f", "rawvideo", "-pix_fmt", "rgba", "-s", $"{width}x{height}", "-framerate", rate, "-i", "-"];
         string tempDir = Path.GetTempPath(), fileName = $"hachidori-ffxiv-{Guid.NewGuid():N}.{container}", output = Path.Combine(tempDir, fileName);
-        string[] args = ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", $"{width}x{height}", "-framerate", fps.ToString("0.###", CultureInfo.InvariantCulture), "-i", "-", .. codec, "-pix_fmt", "yuv420p", "-loop", "0", "-f", container, fileName];
+        string[] args = ["-hide_banner", "-loglevel", "error", "-y", .. input, .. codec, "-pix_fmt", "yuv420p", "-loop", "0", "-f", container, fileName];
         try
         {
             var res = await ProcessRunner.RunAsync(ffmpeg, args, TimeSpan.FromSeconds(Math.Clamp(60 + frames.Count / 3, 60, 180)), ct,
-                writeStdinAsync: async (input, token) =>
+                writeStdinAsync: async (stdin, token) =>
                 {
                     int row = width * 4, full = height * row;
                     foreach (var frame in frames)
-                        if (frame.Width == width) await input.WriteAsync(frame.Rgba.AsMemory(0, full), token).ConfigureAwait(false);
-                        else for (var y = 0; y < height; y++) await input.WriteAsync(frame.Rgba.AsMemory(y * frame.Width * 4, row), token).ConfigureAwait(false);
+                    {
+                        if (jpeg) { await stdin.WriteAsync(frame.Data, token).ConfigureAwait(false); continue; }
+                        var rgba = frame.Rgba;
+                        if (frame.Width == width) await stdin.WriteAsync(rgba.AsMemory(0, full), token).ConfigureAwait(false);
+                        else for (var y = 0; y < height; y++) await stdin.WriteAsync(rgba.AsMemory(y * frame.Width * 4, row), token).ConfigureAwait(false);
+                    }
                 }, captureStdoutBytes: false, belowNormalPriority: true, workingDirectory: tempDir, label: "FFmpeg").ConfigureAwait(false);
             if (res.ExitCode != 0 || !File.Exists(output))
             {

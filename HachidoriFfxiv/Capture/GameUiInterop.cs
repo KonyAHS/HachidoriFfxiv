@@ -19,6 +19,34 @@ internal static unsafe class GameUiInterop
     private static Vector2 lastSubtitleDrawSize;
     private static bool hasLastSubtitleMeasure;
 
+    internal static bool IsGameUiHidden()
+    {
+        if (DalamudServices.GameGui.GameUiHidden) return true;
+        var stage = AtkStage.Instance();
+        return stage != null && stage->RaptureAtkUnitManager != null
+            && (stage->RaptureAtkUnitManager->AtkUnitManager.Flags & AtkUnitManagerFlags.UiHidden) != 0;
+    }
+
+    internal static bool IsAddonVisible(AtkUnitBase* unit) => IsAddonVisible(unit, IsGameUiHidden());
+
+    internal static bool IsAddonVisible(AtkUnitBase* unit, bool gameUiHidden)
+    {
+        if (unit == null) return false;
+        var root = unit->RootNode;
+        var rootVisible = root == null || (root->IsVisible() && !root->IsDrawDisabled && root->Color.A != 0);
+        return GameUiHeuristics.IsAddonEffectivelyVisible(
+            new AddonVisibilitySnapshot(
+                IsShowState: unit->IsVisible,
+                IsHideState: (unit->VisibilityState & AtkUnitBaseVisibilityState.Hide) != 0,
+                VisibilityFlags: unit->VisibilityFlags,
+                Alpha: unit->Alpha,
+                UiFlagsHideCount: unit->UiFlagsHideCount,
+                NodeListCount: unit->UldManager.NodeList != null ? unit->UldManager.NodeListCount : 0,
+                RootVisible: rootVisible,
+                IgnoreUiDisplayMode: unit->IgnoreUIDisplayMode),
+            gameUiHidden);
+    }
+
     internal static bool TryGetNodeBounds(AtkResNode* node, out Vector2 min, out Vector2 max, float minSize = 0f)
     {
         Bounds b; node->GetBounds(&b);
@@ -122,17 +150,19 @@ internal static unsafe class GameUiInterop
     internal static void CollectVisibleChatPanels(List<(int PanelIndex, string Name, nint Address)> panels)
     {
         panels.Clear();
+        var uiHidden = IsGameUiHidden();
         var stage = AtkStage.Instance();
         if (stage != null && stage->RaptureAtkUnitManager != null)
         {
             ref var all = ref stage->RaptureAtkUnitManager->AllLoadedUnitsList;
             for (var i = 0; i < all.Count; i++)
-                if (all.Entries[i].Value is var u && u != null && u->IsVisible && TryParseChatPanelIndexUtf8(UnitNameUtf8(u), out var idx))
+                if (all.Entries[i].Value is var u && IsAddonVisible(u, uiHidden) && TryParseChatPanelIndexUtf8(UnitNameUtf8(u), out var idx))
                     panels.Add((idx, (uint)idx < (uint)ChatPanelNames.Length ? ChatPanelNames[idx] : u->NameString, (nint)u));
             if (panels.Count > 0) { if (panels.Count > 1) panels.Sort(static (a, b) => a.PanelIndex.CompareTo(b.PanelIndex)); return; }
         }
         for (var i = 0; i < ChatPanelNames.Length; i++)
-            if (DalamudServices.GameGui.GetAddonByName(ChatPanelNames[i]) is { IsNull: false, IsVisible: true } addon) panels.Add((i, ChatPanelNames[i], addon.Address));
+            if (DalamudServices.GameGui.GetAddonByName(ChatPanelNames[i]) is { IsNull: false } addon && IsAddonVisible((AtkUnitBase*)addon.Address, uiHidden))
+                panels.Add((i, ChatPanelNames[i], addon.Address));
     }
 
     internal static List<(string Name, nint Address, uint DepthLayer)> GetVisibleSpeechBubbleAddons() { var a = new List<(string, nint, uint)>(4); CollectVisibleSpeechBubbleAddons(a); return a; }
@@ -140,6 +170,7 @@ internal static unsafe class GameUiInterop
     internal static void CollectVisibleSpeechBubbleAddons(List<(string Name, nint Address, uint DepthLayer)> addons)
     {
         addons.Clear();
+        var uiHidden = IsGameUiHidden();
         uint activeScreenLogAddonId = 0;
         try
         {
@@ -156,13 +187,14 @@ internal static unsafe class GameUiInterop
             for (var i = 0; i < all.Count; i++)
             {
                 var u = all.Entries[i].Value;
-                if (u != null && u->IsVisible && u->Alpha != 0 && (IsSpeechBubbleAddonUtf8(UnitNameUtf8(u)) || (activeScreenLogAddonId != 0 && u->Id == activeScreenLogAddonId)) && u->NameString is { Length: > 0 } n)
+                if (IsAddonVisible(u, uiHidden) && (IsSpeechBubbleAddonUtf8(UnitNameUtf8(u)) || (activeScreenLogAddonId != 0 && u->Id == activeScreenLogAddonId)) && u->NameString is { Length: > 0 } n)
                     addons.Add((n, (nint)u, u->DepthLayer));
             }
             return;
         }
         foreach (var c in SpeechBubbleFallbackNames)
-            if (DalamudServices.GameGui.GetAddonByName(c) is { IsNull: false, IsVisible: true } a && ((AtkUnitBase*)a.Address)->Alpha > 0) addons.Add((c, a.Address, ((AtkUnitBase*)a.Address)->DepthLayer));
+            if (DalamudServices.GameGui.GetAddonByName(c) is { IsNull: false } a && IsAddonVisible((AtkUnitBase*)a.Address, uiHidden))
+                addons.Add((c, a.Address, ((AtkUnitBase*)a.Address)->DepthLayer));
     }
 
     internal static bool IsTooltipAddon(AtkUnitBase* unit, string name) => GameUiHeuristics.IsTooltipAddon(name, unit != null ? unit->DepthLayer : null);
@@ -170,14 +202,15 @@ internal static unsafe class GameUiInterop
     internal static void CollectVisibleDialogueBoxes(bool includeTalk, bool includeBattleTalk, List<DialogueBoxTarget> output)
     {
         output.Clear();
+        var uiHidden = IsGameUiHidden();
         if (includeTalk)
         {
-            if (DalamudServices.GameGui.GetAddonByName("Talk") is { IsNull: false, IsVisible: true } talk && TryGetTalkBodyBounds((AtkUnitBase*)talk.Address, out var tMin, out var tMax, out var hasBg, out var bgMin, out var bgMax))
+            if (DalamudServices.GameGui.GetAddonByName("Talk") is { IsNull: false } talk && IsAddonVisible((AtkUnitBase*)talk.Address, uiHidden) && TryGetTalkBodyBounds((AtkUnitBase*)talk.Address, out var tMin, out var tMax, out var hasBg, out var bgMin, out var bgMax))
                 output.Add(new("Talk", LineSource.Talk, tMin, tMax, hasBg, bgMin, bgMax));
-            if (DalamudServices.GameGui.GetAddonByName("TalkSubtitle") is { IsNull: false, IsVisible: true } sub && TryGetTalkSubtitleBounds((AtkUnitBase*)sub.Address, out var sMin, out var sMax))
+            if (DalamudServices.GameGui.GetAddonByName("TalkSubtitle") is { IsNull: false } sub && IsAddonVisible((AtkUnitBase*)sub.Address, uiHidden) && TryGetTalkSubtitleBounds((AtkUnitBase*)sub.Address, out var sMin, out var sMax))
                 output.Add(new("TalkSubtitle", LineSource.Talk, sMin, sMax));
         }
-        if (includeBattleTalk && DalamudServices.GameGui.GetAddonByName("_BattleTalk") is { IsNull: false, IsVisible: true } battle && TryGetBattleTalkBodyBounds((AtkUnitBase*)battle.Address, out var bMin, out var bMax))
+        if (includeBattleTalk && DalamudServices.GameGui.GetAddonByName("_BattleTalk") is { IsNull: false } battle && IsAddonVisible((AtkUnitBase*)battle.Address, uiHidden) && TryGetBattleTalkBodyBounds((AtkUnitBase*)battle.Address, out var bMin, out var bMax))
             output.Add(new("_BattleTalk", LineSource.BattleTalk, bMin, bMax));
     }
 
@@ -267,11 +300,12 @@ internal static unsafe class GameUiInterop
 
     internal static UiInteropHealth InspectHealth()
     {
+        var uiHidden = IsGameUiHidden();
         var talk = DalamudServices.GameGui.GetAddonByName("Talk");
-        bool talkVisible = !talk.IsNull && talk.IsVisible, talkBody = false, talkSpeaker = false;
+        bool talkVisible = !talk.IsNull && IsAddonVisible((AtkUnitBase*)talk.Address, uiHidden), talkBody = false, talkSpeaker = false;
         if (talkVisible && TryGetTalkNodes((AtkUnitBase*)talk.Address, out var speaker, out var body)) (talkBody, talkSpeaker) = (body != null, speaker != null);
         var chatLog = DalamudServices.GameGui.GetAddonByName("ChatLog");
-        var chatLogVisible = !chatLog.IsNull && chatLog.IsVisible;
+        var chatLogVisible = !chatLog.IsNull && IsAddonVisible((AtkUnitBase*)chatLog.Address, uiHidden);
         var bubbles = GetVisibleSpeechBubbleAddons();
         return new(talkVisible, talkBody, talkSpeaker, chatLogVisible, GetVisibleChatPanels().Count, chatLogVisible ? ((AddonChatLog*)chatLog.Address)->TabIndex : -1, bubbles.Count, bubbles.Count == 0 ? string.Empty : string.Join(", ", bubbles.ConvertAll(b => b.Name)));
     }

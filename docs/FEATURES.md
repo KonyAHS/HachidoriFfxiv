@@ -94,6 +94,7 @@ You can run completely standalone using the bundled `hdw_native.dll` engine (`ho
 
 1. With Hachidori linked via Hachidori Relay, open **Setup** or **Connection → Hachidori Browser Extension** and click **Enable Offline Sync** (or **Sync Now** later).
 2. On each reconnect, the plugin compares dictionary revisions, downloads only changes, and keeps lookups, audio, and Anki mining working when the browser is closed.
+3. While the browser is linked, lookups use the offline copy as long as it matches Hachidori's dictionaries, because that is faster. Turn off **Read dictionaries from the offline copy when it is up to date** in **Setup → Dictionary Source** to always ask the browser.
 
 ### Engine parity & caveats
 
@@ -112,10 +113,12 @@ Configure card media under `/hachidori` → **Mining → Card Media**:
 
 - **Visual capture:** Choose **Off**, **Screenshot only (lightweight)**, **Animated AVIF (smallest)**, **Animated WebP**, or **Animated GIF (no FFmpeg needed)** — plugin windows (popups, reader, stats) are automatically excluded. Optionally check **Also keep still screenshot (uses separate GIF field)** so animations don't replace your picture field.
 - **One-click managed FFmpeg:** AVIF and WebP auto-detect FFmpeg on `PATH`, WinGet, GSM's folder, `~/.local/bin`, Flatpak `/run/host/usr/bin`, Homebrew, or host Linux/macOS paths under Wine. If FFmpeg isn't installed yet (including on immutable SteamOS / Flatpak Steam Deck setups), click **Download FFmpeg** in **Mining → Card Media** or **Setup → Connection Doctor** to install a portable copy into the plugin config folder (`bin/ffmpeg.exe`). Without FFmpeg, animations fall back to the built-in GIF encoder.
-- **Sentence audio (Voice line + TTS):** Records voiced FFXIV lines via native game hooks + Lumina `.scd` duration reading (isolating FFXIV process audio on Windows 10 2004+, with clean `.scd` voice + OST extraction on Linux, Steam Deck, macOS, and older Windows 10—and whenever pronunciation audio overlaps—plus auto-reconnecting WASAPI loopback fallback). Optionally falls back to **VOICEVOX**-compatible local TTS (VOICEVOX, AivisSpeech, etc.) or a custom TTS URL for unvoiced lines.
+- **Mining does not wait:** The card is saved with its text right away. Voice, screenshot, clip and translation are added to it in the background.
+- **Sentence audio (Voice line + TTS):** Takes voiced FFXIV lines and their music straight from the game's own `.scd` sound files, on every platform and without recording. Set **Voice source** to **Live recording** (Show advanced) to cut the line out of the game's sound instead, sound effects included; that isolates FFXIV's audio on Windows 10 2004+ and otherwise uses auto-reconnecting WASAPI loopback. Optionally falls back to **VOICEVOX**-compatible local TTS (VOICEVOX, AivisSpeech, etc.) or a custom TTS URL for unvoiced lines.
 - **Game OST injection for TTS:** Enable under **Mining → Card Media** (when TTS is active) to blend FFXIV's active background music / Orchestrion track behind generated TTS clips. Pick an **OST balance** (Subtle, Balanced, Prominent, follow in-game sliders, or a custom level); every track is matched by perceived loudness and swells are held back so the voice stays clear, and **Preview** plays the result. Optionally respects game BGM mute.
 - **Card creation toast:** Enable **Show notification when a card is created** for a Dalamud toast confirmation on every mined card.
-- **AI sentence translation (`Mining → AI Sentence Translation`):** Uses GSM-style prompts with surrounding dialogue context via **Gemini**, **Groq**, **OpenAI-compatible APIs**, **Ollama**, **LM Studio**, **Z.ai**, **DeepL**, or your local **Codex** / **Claude Code** CLI login.
+- **AI sentence translation (`Mining → AI Sentence Translation`):** Uses GSM-style prompts with surrounding dialogue context via **Gemini**, **Groq**, **OpenAI-compatible APIs**, **Ollama**, **LM Studio**, **Z.ai**, **DeepL**, or your local **Codex** / **Claude Code** CLI login. Both CLIs run without tools, and Codex ignores your own Codex configuration.
+- **Official translation (off by default):** **Prefer the game's official translation** uses the published English, German or French text for story lines and your AI provider for everything else. The localisation often says something quite different from the Japanese line.
 
 ### Anki Card Mapping
 
@@ -216,7 +219,7 @@ Open `/hachidori` → **Performance** to tune memory and CPU use without hunting
 
 - **Premade presets:** Switch between **Low / Steam Deck**, **Balanced**, and **High / Instant** in one click.
 - **Live footprint & cache clearing:** View estimated in-game buffer RAM, WebView2 process RAM, and live cached counts (lookups, audio, screenshots, clips, voice replays), or click **Clear All Caches Now**.
-- **Clip encoding mode:** Defaults to **On-demand when mining (Low CPU)** so FFmpeg only encodes when you actually mine a card; switch to **Pre-encode every line (Instant mine)** if you prefer background pre-encoding.
+- **Clip encoding mode:** Defaults to **On-demand when mining (Low CPU)** so FFmpeg only encodes when you actually mine a card. The clip is added after the card is saved, so **Pre-encode every line** does not make mining faster.
 - **Granular limits (Advanced):** Tune individual cache caps (lookup, word segment, pronunciation audio, line screenshots, voice replays, animated clips, parallel FFmpeg encodes, voice ring buffer, and history size) — set any cache to `0` to disable it. See [Performance & Resource Use](PERFORMANCE.md) for full details.
 
 ---

@@ -4,11 +4,11 @@ namespace HachidoriFfxiv.Media;
 
 public enum GameAudioCaptureMode { None, ProcessLoopback, SystemLoopback }
 
-/// <summary>Rolling mono float sample buffer addressed by an absolute sample index on the Stopwatch clock.</summary>
+/// <summary>Rolling mono buffer addressed by an absolute sample index on the Stopwatch clock. Stored as 16-bit, like the captured audio.</summary>
 public sealed class AudioRing(int sampleRate, double seconds)
 {
     private readonly object gate = new();
-    private readonly float[] samples = new float[Math.Max(sampleRate, (int)(sampleRate * seconds))];
+    private readonly short[] samples = new short[Math.Max(sampleRate, (int)(sampleRate * seconds))];
     private long written, origin = -1;
 
     public int SampleRate { get; } = sampleRate;
@@ -38,8 +38,8 @@ public sealed class AudioRing(int sampleRate, double seconds)
                 var src = packet.Length >= cap ? packet.Slice(packet.Length - cap, cap) : packet;
                 var pos = (int)((packet.Length >= cap ? start + packet.Length - cap : start) % cap);
                 var first = Math.Min(src.Length, cap - pos);
-                src[..first].CopyTo(samples.AsSpan(pos, first));
-                if (src.Length > first) src[first..].CopyTo(samples.AsSpan(0, src.Length - first));
+                Store(src[..first], samples.AsSpan(pos, first));
+                if (src.Length > first) Store(src[first..], samples.AsSpan(0, src.Length - first));
             }
             written = start + packet.Length;
         }
@@ -57,11 +57,21 @@ public sealed class AudioRing(int sampleRate, double seconds)
             if (count > 0)
             {
                 int dstOff = (int)(copyFrom - from), srcPos = (int)(copyFrom % cap), first = Math.Min(count, cap - srcPos);
-                samples.AsSpan(srcPos, first).CopyTo(result.AsSpan(dstOff, first));
-                if (count > first) samples.AsSpan(0, count - first).CopyTo(result.AsSpan(dstOff + first, count - first));
+                Load(samples.AsSpan(srcPos, first), result.AsSpan(dstOff, first));
+                if (count > first) Load(samples.AsSpan(0, count - first), result.AsSpan(dstOff + first, count - first));
             }
         }
         return result;
+    }
+
+    private static void Store(ReadOnlySpan<float> from, Span<short> to)
+    {
+        for (var i = 0; i < from.Length; i++) to[i] = (short)Math.Clamp(MathF.Round(from[i] * 32768f), short.MinValue, short.MaxValue);
+    }
+
+    private static void Load(ReadOnlySpan<short> from, Span<float> to)
+    {
+        for (var i = 0; i < from.Length; i++) to[i] = from[i] / 32768f;
     }
 }
 

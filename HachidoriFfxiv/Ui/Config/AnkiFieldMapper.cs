@@ -79,6 +79,12 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
 
         if (useStandalone) DrawStandaloneTemplateEditor(scale, activeFields);
 
+        if (statusMessage is not null) ImGui.TextColored(ConfigStyle.Good, statusMessage);
+        if (showPreview) DrawPreviewTable(scale);
+
+        if (!advanced) return;
+        ConfigStyle.SubHeading("Advanced", ConfigStyle.Muted);
+        if (useStandalone) DrawStandaloneAdvancedOptions(scale, activeFields);
         ConfigStyle.SubHeading("Media & Translation Target Fields", ConfigStyle.Secondary);
         var activeTuples = activeFields.Select(static f => (f, string.Empty)).ToList();
         var autoAudio = activeTuples.Count > 0 ? MediaFields.SentenceAudioField(activeTuples, string.Empty) : null;
@@ -86,9 +92,6 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
         var autoGif = activeTuples.Count > 0 ? MediaFields.GifField(activeTuples, string.Empty, null, config.GifReplacesScreenshot) : null;
         DrawFieldDropdown("Animation / GIF", config.GifField, v => { config.GifField = v; onChanged(); }, activeFields, autoGif is not null ? $"Auto ({autoGif})" : "Auto (replaces Picture)");
         DrawFieldDropdown("Translation", config.TranslationField, v => { config.TranslationField = v; onChanged(); }, activeFields, null);
-
-        if (statusMessage is not null) ImGui.TextColored(ConfigStyle.Good, statusMessage);
-        if (showPreview) DrawPreviewTable(scale);
     }
 
     private bool ResolveUseStandalone(DictionarySource source, bool advanced, List<(string Id, string Name, string Model)> hostTemplates)
@@ -145,15 +148,6 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
         }
         ComboOrInput("Note Type", models, sa.Model, "e.g. Lapis", v => { sa.Model = v; if (modelFields.TryGetValue(sa.Model, out var f)) ApplyMappingResult(StandaloneAnkiTemplates.AutoMapFields(sa, f)); onChanged(); });
 
-        var dupIdx = Math.Max(0, Array.IndexOf(DupModes, sa.DuplicateBehavior));
-        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Duplicates", 180f, 110f));
-        if (ImGui.Combo("Duplicates", ref dupIdx, DupLabels, DupLabels.Length)) { sa.DuplicateBehavior = DupModes[dupIdx]; onChanged(); }
-        UiLayout.FlowSameLine(160f * UiLayout.TextScale + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize("Tags").X, 12 * scale);
-        var tags = sa.Tags;
-        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Tags", 160f, 100f));
-        if (ImGui.InputTextWithHint("Tags", "hachidori ffxiv", ref tags, 128)) sa.Tags = tags;
-        if (ImGui.IsItemDeactivatedAfterEdit()) onChanged();
-
         ImGui.Spacing(); ImGui.TextColored(ConfigStyle.Muted, "Quick presets:");
         if (onImportYomitan is not null) { UiLayout.FlowSameLine(UiLayout.ButtonWidth("Import Yomitan…"), 6 * scale); if (ConfigStyle.AccentButton("Import Yomitan…", ConfigStyle.Secondary)) onImportYomitan(); UiLayout.Tooltip("Import deck, note type, and Anki field mapping from a Yomitan Settings JSON export."); }
         if (onImportGsm is not null) { UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Import GSM"), 4 * scale); if (ImGui.SmallButton("Import GSM")) onImportGsm(); UiLayout.Tooltip("Import note type, field mapping, media fields, and AI settings from GameSentenceMiner."); }
@@ -176,6 +170,19 @@ internal sealed partial class AnkiFieldMapper(Configuration config, HachidoriSer
             if (ImGui.SmallButton(preset.Name)) { var res = StandaloneAnkiTemplates.ApplyPreset(sa, preset, activeFields.Count > 0 ? activeFields : null); ApplyMappingResult(res); statusMessage = $"Applied {preset.Name} preset ({res.MappedCount} fields mapped)."; onChanged(); }
             UiLayout.Tooltip(preset.Description);
         }
+    }
+
+    private void DrawStandaloneAdvancedOptions(float scale, List<string> activeFields)
+    {
+        var sa = config.StandaloneAnki;
+        var dupIdx = Math.Max(0, Array.IndexOf(DupModes, sa.DuplicateBehavior));
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Duplicates", 180f, 110f));
+        if (ImGui.Combo("Duplicates", ref dupIdx, DupLabels, DupLabels.Length)) { sa.DuplicateBehavior = DupModes[dupIdx]; onChanged(); }
+        UiLayout.FlowSameLine(160f * UiLayout.TextScale + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize("Tags").X, 12 * scale);
+        var tags = sa.Tags;
+        ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Tags", 160f, 100f));
+        if (ImGui.InputTextWithHint("Tags", "hachidori ffxiv", ref tags, 128)) sa.Tags = tags;
+        if (ImGui.IsItemDeactivatedAfterEdit()) onChanged();
 
         var fieldList = activeFields.Count > 0 ? activeFields : sa.Fields.Keys.ToList();
         if (fieldList.Count == 0 || !ImGui.TreeNode($"Field Mapping ({sa.Fields.Count(static kv => !string.IsNullOrWhiteSpace(kv.Value))}/{fieldList.Count} mapped)##sa-fields")) return;

@@ -1,5 +1,12 @@
 namespace HachidoriFfxiv.Hachidori;
 
+/// <summary>Tells results of the local dictionary copy from the host's: each counts its own loads, and the host refuses a card made from another count.</summary>
+public static class DictionaryGeneration
+{
+    public const long FirstLocal = 1_000_000_000;
+    public static bool IsLocal(long generation) => generation >= FirstLocal;
+}
+
 /// <summary>Lookup backend contract implemented by <see cref="LiveBackend"/> and <see cref="IOfflineDictionaryBackend"/>.</summary>
 public interface IDictionaryBackend
 {
@@ -17,6 +24,9 @@ public interface IOfflineDictionaryBackend : IDictionaryBackend
 {
     bool Ready { get; }
     JsonObject? SavedSnapshot { get; }
+
+    /// <summary>Whether this copy holds exactly the dictionaries the linked host has on, so either gives the same results.</summary>
+    bool Mirrors(JsonObject liveSnapshot, string hostVersion);
     event Action? Changed;
     Task FlushLookupStatsAsync(IDictionaryBackend live, CancellationToken ct);
 }
@@ -38,6 +48,29 @@ public sealed class LiveBackend(HachidoriLink link, HttpClient http, Func<string
     public const string EngineTarget = "hoshidicts-offscreen", WorkerTarget = "hoshidicts-worker";
     public string Name => "Hachidori (live)";
     public bool IsLive => true;
+
+    /// <summary>A request built from the local copy, with the host's own current generation so the host accepts it.</summary>
+    public async Task<JsonObject> ForHostAsync(JsonObject request, CancellationToken ct = default)
+    {
+        if (!DictionaryGeneration.IsLocal(JsonUtil.Long(request["generation"]))) return request;
+        var copy = (JsonObject)request.DeepClone();
+        copy["generation"] = await GenerationAsync(ct).ConfigureAwait(false);
+        return copy;
+    }
+
+    /// <summary>The host's generation once its engine is ready. Chrome may have to start that engine again when nothing asked it for a while.</summary>
+    private async Task<long> GenerationAsync(CancellationToken ct)
+    {
+        const int attempts = 24;
+        for (var attempt = 1; ; attempt++)
+        {
+            var status = await link.RequestAsync(EngineTarget, "hd_status", null, ct).ConfigureAwait(false);
+            var known = JsonUtil.TryDouble(status?["generation"], out var generation);
+            if (known && (attempt >= attempts || (JsonUtil.Bool(status!["ready"], true) && !JsonUtil.Bool(status["loading"])))) return (long)generation;
+            if (attempt >= attempts) throw new HachidoriException("The host did not report its dictionary generation.");
+            await Task.Delay(250, ct).ConfigureAwait(false);
+        }
+    }
 
     public async Task<LookupReply> LookupAsync(JsonObject message, CancellationToken ct = default) =>
         HachidoriPayloads.LookupReply(await link.RequestAsync(EngineTarget, "hd_lookup", message, ct).ConfigureAwait(false), LookupResult.Str(message["text"]));

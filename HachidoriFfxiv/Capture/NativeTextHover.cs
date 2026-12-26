@@ -50,6 +50,9 @@ public sealed unsafe class NativeTextHover : IDisposable
     private readonly List<(string Name, nint Address, uint DepthLayer)> frameBubbles = new(4);
     private Region[] regions = [];
     private Vector2 lastMouse = new(-10000);
+    private Vector2 lastViewportSize;
+    private Vector2 frameScreenSize;
+    private bool frameUiHidden;
     private DateTime lastError, lastChatProbe;
     private Action<FrozenRegion[]>? pendingFreezeCallback;
     private AtkTextNode* bodyNode;
@@ -106,18 +109,20 @@ public sealed unsafe class NativeTextHover : IDisposable
             frameTicks = started;
             try
             {
+                var stage = AtkStage.Instance();
+                frameUiHidden = GameUiInterop.IsGameUiHidden();
+                frameScreenSize = ResolveScreenSize(stage);
                 var subtitle = DalamudServices.GameGui.GetAddonByName("TalkSubtitle");
-                var subtitleVisible = config.CaptureTalk && !subtitle.IsNull && subtitle.IsVisible;
+                var subtitleVisible = config.CaptureTalk && !subtitle.IsNull && GameUiInterop.IsAddonVisible((AtkUnitBase*)subtitle.Address, frameUiHidden);
                 if (subtitleVisible != SubtitleVisible) DiagnosticLog.Write("capture", $"Floating subtitle visible={subtitleVisible}");
                 SubtitleVisible = subtitleVisible;
                 if (subtitleVisible) ReadAddon((AtkUnitBase*)subtitle.Address, "TalkSubtitle", frameRegions, frameVisited, frameSeen, ControllerScan || highlightActive);
 
-                var stage = AtkStage.Instance();
                 var hovered = stage == null || stage->AtkCollisionManager == null ? null : stage->AtkCollisionManager->IntersectingAddon;
                 if (ControllerScan)
                 {
                     var focused = stage != null && stage->RaptureAtkUnitManager != null ? stage->RaptureAtkUnitManager->FocusedAddon : null;
-                    FocusedAddonName = focused != null && focused->IsVisible ? GameUiInterop.ReadUnitNameCached(focused, ref cachedFocusedPtr, ref cachedFocusedName) : string.Empty;
+                    FocusedAddonName = GameUiInterop.IsAddonVisible(focused, frameUiHidden) ? GameUiInterop.ReadUnitNameCached(focused, ref cachedFocusedPtr, ref cachedFocusedName) : string.Empty;
                     ScanDialogueAddons(frameRegions, frameVisited, frameSeen, ignoreMouse: true);
                     if (frameRegions.Count == 0 && stage != null && stage->RaptureAtkUnitManager != null)
                     {
@@ -125,7 +130,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                         for (var i = (int)all.Count - 1; i >= 0; i--)
                         {
                             var unit = all.Entries[i].Value;
-                            if (unit == null || !unit->IsVisible) continue;
+                            if (!GameUiInterop.IsAddonVisible(unit, frameUiHidden)) continue;
                             var name = unit->NameString;
                             if (!string.IsNullOrEmpty(name) && !IsChat(name) && name != "TalkSubtitle" && Allowed(name)) ReadAddon(unit, name, frameRegions, frameVisited, frameSeen, ignoreMouse: true);
                         }
@@ -137,7 +142,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                     ScanDialogueAddons(frameRegions, frameVisited, frameSeen, ignoreMouse: true);
                     string? hoveredName = null;
                     uint? hoveredDepth = null;
-                    if (hovered != null && hovered->IsVisible)
+                    if (GameUiInterop.IsAddonVisible(hovered, frameUiHidden))
                     {
                         hoveredName = LastHoveredAddon = GameUiInterop.ReadUnitNameCached(hovered, ref cachedHoveredPtr, ref cachedHoveredName);
                         hoveredDepth = hovered->DepthLayer;
@@ -154,7 +159,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                         for (var i = (int)all.Count - 1; i >= 0; i--)
                         {
                             var unit = all.Entries[i].Value;
-                            if (unit == null || !unit->IsVisible) continue;
+                            if (!GameUiInterop.IsAddonVisible(unit, frameUiHidden)) continue;
                             var name = unit->NameString;
                             if (string.IsNullOrEmpty(name) || IsChat(name) || name is "Talk" or "TalkSubtitle" or "_BattleTalk"
                                 || GameUiHeuristics.IsHudAddon(name) || GameUiHeuristics.IsSpeechBubbleAddon(name)) continue;
@@ -164,7 +169,7 @@ public sealed unsafe class NativeTextHover : IDisposable
                     if (config.MiningHighlightChat && config.CaptureChat) ReadChat(null, frameRegions, frameVisited, frameSeen, ignoreMouse: true, forceAllow: true);
                     else if (hovered == null) ReadChat(null, frameRegions, frameVisited, frameSeen, ignoreMouse: false);
                 }
-                else if (hovered != null && hovered->IsVisible)
+                else if (GameUiInterop.IsAddonVisible(hovered, frameUiHidden))
                 {
                     var name = LastHoveredAddon = GameUiInterop.ReadUnitNameCached(hovered, ref cachedHoveredPtr, ref cachedHoveredName);
                     if (IsChat(name)) ReadChat(hovered, frameRegions, frameVisited, frameSeen, ignoreMouse: false);
@@ -195,29 +200,41 @@ public sealed unsafe class NativeTextHover : IDisposable
         finally { PerfTelemetry.RecordUpdate("nativeHover.update", PerfTelemetry.ElapsedMs(started), GC.CollectionCount(0) - g0, GC.CollectionCount(1) - g1, GC.CollectionCount(2) - g2); }
     }
 
+    private Vector2 ResolveScreenSize(AtkStage* stage)
+    {
+        if (stage != null && stage->RaptureAtkUnitManager != null)
+        {
+            var size = stage->RaptureAtkUnitManager->AtkUnitManager.LastScreenSize;
+            if (size.Width > 0 && size.Height > 0) return new Vector2(size.Width, size.Height);
+        }
+        return lastViewportSize;
+    }
+
     private void ScanDialogueAddons(List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
     {
         foreach (var name in DialogueAddons)
-            if (Allowed(name) && DalamudServices.GameGui.GetAddonByName(name) is { IsNull: false, IsVisible: true } addon)
+            if (Allowed(name) && DalamudServices.GameGui.GetAddonByName(name) is { IsNull: false } addon && GameUiInterop.IsAddonVisible((AtkUnitBase*)addon.Address, frameUiHidden))
                 ReadAddon((AtkUnitBase*)addon.Address, name, next, visited, seen, ignoreMouse);
     }
 
     private FrozenRegion[] CaptureAllVisibleSnapshot()
     {
         var (snapshot, visited, seen, temp) = (new List<FrozenRegion>(), new HashSet<nint>(), new HashSet<nint>(), new List<Region>());
+        var stage = AtkStage.Instance();
+        frameUiHidden = GameUiInterop.IsGameUiHidden();
+        frameScreenSize = ResolveScreenSize(stage);
         void Flush(int start, bool isTooltip, int drawOrder) { for (var i = start; i < temp.Count; i++) { var r = temp[i]; snapshot.Add(new(r.Addon, isTooltip, drawOrder, r.Text.Block, r.Text.Layout, r.Min, r.Max, r.ClipMin, r.ClipMax, r.Scale)); } }
         void CollectUnit(AtkUnitBase* unit, string name, int drawOrder) { var s = temp.Count; ReadAddon(unit, name, temp, visited, seen, ignoreMouse: true); Flush(s, GameUiInterop.IsTooltipAddon(unit, name), drawOrder); }
 
         var subtitle = DalamudServices.GameGui.GetAddonByName("TalkSubtitle");
-        if (!subtitle.IsNull && subtitle.IsVisible) CollectUnit((AtkUnitBase*)subtitle.Address, "TalkSubtitle", 1000);
-        var stage = AtkStage.Instance();
+        if (!subtitle.IsNull && GameUiInterop.IsAddonVisible((AtkUnitBase*)subtitle.Address, frameUiHidden)) CollectUnit((AtkUnitBase*)subtitle.Address, "TalkSubtitle", 1000);
         if (stage != null && stage->RaptureAtkUnitManager != null)
         {
             ref var all = ref stage->RaptureAtkUnitManager->AllLoadedUnitsList;
             for (var i = (int)all.Count - 1; i >= 0; i--)
             {
                 var unit = all.Entries[i].Value;
-                if (unit != null && unit->IsVisible && unit->NameString is { Length: > 0 } name && !IsChat(name) && name != "TalkSubtitle") CollectUnit(unit, name, unit->DrawOrderIndex);
+                if (GameUiInterop.IsAddonVisible(unit, frameUiHidden) && unit->NameString is { Length: > 0 } name && !IsChat(name) && name != "TalkSubtitle") CollectUnit(unit, name, unit->DrawOrderIndex);
             }
         }
         var chatStart = temp.Count;
@@ -258,9 +275,9 @@ public sealed unsafe class NativeTextHover : IDisposable
 
     private void ReadAddon(AtkUnitBase* addon, string name, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
     {
-        if (addon == null || addon->Alpha == 0) return;
+        if (!GameUiInterop.IsAddonVisible(addon, frameUiHidden)) return;
         bodyNode = name == "Talk" && GameUiInterop.TryGetTalkNodes(addon, out _, out var talkBody) ? talkBody : null;
-        try { if (addon->RootNode != null) VisitNode(addon->RootNode, name, 0, 0, next, visited, seen, ignoreMouse); ReadNodes(&addon->UldManager, name, 0, next, visited, seen, ignoreMouse); }
+        try { if (addon->RootNode != null) VisitNode(addon->RootNode, name, 0, 0, next, visited, seen, ignoreMouse, null); ReadNodes(&addon->UldManager, name, 0, next, visited, seen, ignoreMouse, null); }
         finally { bodyNode = null; }
     }
 
@@ -269,8 +286,9 @@ public sealed unsafe class NativeTextHover : IDisposable
         if (!forceAllow && !Allowed("ChatLog")) return;
         var addon = DalamudServices.GameGui.GetAddonByName("ChatLog");
         var chatLog = (AddonChatLog*)addon.Address;
-        var selectedTab = addon.IsNull || !addon.IsVisible ? -1 : chatLog->TabIndex;
-        var hoverInMain = chatLog != null && (hovered == &chatLog->AtkUnitBase || (hovered != null && hovered->HostId == chatLog->Id));
+        var chatLogVisible = !addon.IsNull && GameUiInterop.IsAddonVisible((AtkUnitBase*)chatLog, frameUiHidden);
+        var selectedTab = !chatLogVisible ? -1 : chatLog->TabIndex;
+        var hoverInMain = chatLogVisible && (hovered == &chatLog->AtkUnitBase || (hovered != null && hovered->HostId == chatLog->Id));
         AddonChatLogPanel* target = null;
         var targetName = string.Empty;
         GameUiInterop.CollectVisibleChatPanels(frameChatPanels);
@@ -290,41 +308,55 @@ public sealed unsafe class NativeTextHover : IDisposable
         }
         var before = next.Count;
         var text = target == null ? null : target->ChatText;
-        if (text != null && visited.Add((nint)text) && Visible((AtkResNode*)text)) ReadText(text, targetName, next, seen, ignoreMouse, ResolveChatBottomAligned(target));
+        if (text != null && visited.Add((nint)text) && Visible((AtkResNode*)text)) ReadText(text, targetName, next, seen, ignoreMouse, null, ResolveChatBottomAligned(target));
         if (!ignoreMouse && hovered != null && next.Count == before && (DateTime.UtcNow - lastChatProbe).TotalSeconds > 5)
             { lastChatProbe = DateTime.UtcNow; DiagnosticLog.Write("chat-hover", $"No chat text under mouse: hovered='{LastHoveredAddon}', tab={selectedTab}, panel='{targetName}'"); }
     }
 
-    private void ReadNodes(AtkUldManager* manager, string name, int componentDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse)
+    private void ReadNodes(AtkUldManager* manager, string name, int componentDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse, (Vector2 Min, Vector2 Max)? inheritedClip)
     {
-        if (componentDepth > 8 || visited.Count >= 4096) return;
-        if (manager->RootNode != null) VisitNode(manager->RootNode, name, componentDepth, 0, next, visited, seen, ignoreMouse);
-        if (manager->NodeList == null || manager->NodeListCount > 4096) return;
-        for (var i = 0; i < manager->NodeListCount && visited.Count < 4096; i++) VisitNode(manager->NodeList[i], name, componentDepth, 0, next, visited, seen, ignoreMouse);
+        if (componentDepth > 8 || visited.Count >= 4096 || manager->NodeList == null || manager->NodeListCount == 0 || manager->NodeListCount > 4096) return;
+        if (manager->RootNode != null) VisitNode(manager->RootNode, name, componentDepth, 0, next, visited, seen, ignoreMouse, inheritedClip);
+        for (var i = 0; i < manager->NodeListCount && visited.Count < 4096; i++) VisitNode(manager->NodeList[i], name, componentDepth, 0, next, visited, seen, ignoreMouse, inheritedClip);
     }
 
-    private void VisitNode(AtkResNode* node, string name, int componentDepth, int treeDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse, bool checkAncestors = true)
+    private void VisitNode(AtkResNode* node, string name, int componentDepth, int treeDepth, List<Region> next, HashSet<nint> visited, HashSet<nint> seen, bool ignoreMouse, (Vector2 Min, Vector2 Max)? inheritedClip, bool checkAncestors = true)
     {
         if (node == null || treeDepth > 32 || visited.Count >= 4096 || !visited.Add((nint)node)) return;
         if (checkAncestors ? !Visible(node) : !VisibleSelf(node)) return;
-        if (node->Type == NodeType.Text) ReadText((AtkTextNode*)node, name, next, seen, ignoreMouse);
-        else if ((int)node->Type >= 1000 && ((AtkComponentNode*)node)->Component is var comp && comp != null) ReadNodes(&comp->UldManager, name, componentDepth + 1, next, visited, seen, ignoreMouse);
+        if (node->Type == NodeType.Text) ReadText((AtkTextNode*)node, name, next, seen, ignoreMouse, inheritedClip);
+        else if ((int)node->Type >= 1000 && ((AtkComponentNode*)node)->Component is var comp && comp != null)
+        {
+            var compClip = IntersectAncestorClips(node, inheritedClip);
+            if (!compClip.HasValue || (compClip.Value.Max.X > compClip.Value.Min.X && compClip.Value.Max.Y > compClip.Value.Min.Y))
+                ReadNodes(&comp->UldManager, name, componentDepth + 1, next, visited, seen, ignoreMouse, compClip);
+        }
 
         var firstChild = node->ChildNode;
         if (firstChild == null) return;
         var steps = 0;
-        for (var c = firstChild; c != null && visited.Count < 4096 && ++steps <= 1024; c = c->NextSiblingNode) VisitNode(c, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse, false);
+        for (var c = firstChild; c != null && visited.Count < 4096 && ++steps <= 1024; c = c->NextSiblingNode) VisitNode(c, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse, inheritedClip, false);
         steps = 0;
-        for (var c = firstChild->PrevSiblingNode; c != null && visited.Count < 4096 && ++steps <= 1024; c = c->PrevSiblingNode) VisitNode(c, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse, false);
+        for (var c = firstChild->PrevSiblingNode; c != null && visited.Count < 4096 && ++steps <= 1024; c = c->PrevSiblingNode) VisitNode(c, name, componentDepth, treeDepth + 1, next, visited, seen, ignoreMouse, inheritedClip, false);
     }
 
-    private void ReadText(AtkTextNode* node, string name, List<Region> next, HashSet<nint> seen, bool ignoreMouse, bool chatBottomAligned = false)
+    private static (Vector2 Min, Vector2 Max)? IntersectAncestorClips(AtkResNode* node, (Vector2 Min, Vector2 Max)? clip)
+    {
+        var depth = 0;
+        for (var p = node; p != null && ++depth <= 64; p = p->ParentNode)
+            if ((p->NodeFlags & NodeFlags.Clip) != 0 && GameUiInterop.TryGetNodeBounds(p, out var cMin, out var cMax))
+                clip = clip.HasValue ? (Vector2.Max(clip.Value.Min, cMin), Vector2.Min(clip.Value.Max, cMax)) : (cMin, cMax);
+        return clip;
+    }
+
+    private void ReadText(AtkTextNode* node, string name, List<Region> next, HashSet<nint> seen, bool ignoreMouse, (Vector2 Min, Vector2 Max)? inheritedClip, bool chatBottomAligned = false)
     {
         if (node->Width == 0 || node->Height == 0 || node->FontSize == 0) return;
         if (!GameUiInterop.TryGetNodeBounds((AtkResNode*)node, out var min, out var max) || (!ignoreMouse && !NativeTextLayout.Contains(min, max, lastMouse))) return;
-        var (clipMin, clipMax) = (min, max);
+        var (clipMin, clipMax) = inheritedClip.HasValue ? (Vector2.Max(min, inheritedClip.Value.Min), Vector2.Min(max, inheritedClip.Value.Max)) : (min, max);
         for (var p = node->ParentNode; p != null; p = p->ParentNode)
             if ((p->NodeFlags & NodeFlags.Clip) != 0 && GameUiInterop.TryGetNodeBounds(p, out var cMin, out var cMax)) (clipMin, clipMax) = (Vector2.Max(clipMin, cMin), Vector2.Min(clipMax, cMax));
+        if (frameScreenSize.X > 0f && frameScreenSize.Y > 0f && (clipMax.X <= 0f || clipMax.Y <= 0f || clipMin.X >= frameScreenSize.X || clipMin.Y >= frameScreenSize.Y)) return;
         if (clipMax.X <= clipMin.X || clipMax.Y <= clipMin.Y || (!ignoreMouse && !NativeTextLayout.Contains(clipMin, clipMax, lastMouse))) return;
 
         var raw = node->NodeText.AsSpan(); var chat = IsChat(name);
@@ -437,7 +469,9 @@ public sealed unsafe class NativeTextHover : IDisposable
 
     public void Draw(INativeHoverSink popups)
     {
-        var (vpPos, mouse) = (ImGui.GetMainViewport().Pos, ImGui.GetMousePos());
+        var vp = ImGui.GetMainViewport();
+        var (vpPos, mouse) = (vp.Pos, ImGui.GetMousePos());
+        lastViewportSize = vp.Size;
         lastMouse = mouse - vpPos;
         var highlightActive = config.MiningHighlightEnabled && MiningHighlights is not null && (MiningHighlightsActive?.Invoke() ?? true);
         var hoverActive = config.NativeTextHover && ImGui.IsMousePosValid() && !ImGui.GetIO().AppFocusLost;

@@ -1,5 +1,5 @@
 {
-  "origin": "Hachidori 0.5.2 (https://github.com/bee-san/hachidori, commit 6cd6124abaa1b222828d8ee3ab5b9ced3169605e), vendor/kanjidic and vendor/kanwa; copied unmodified.",
+  "origin": "Hachidori 0.6.0 (https://github.com/bee-san/hachidori, commit 6dc503963305a028bf454707916327f3eceb35bb), vendor/kanjidic and vendor/kanwa; copied unmodified.",
   "kanji-readings.json": {
     "repository": "https://github.com/yomidevs/jmdict-yomitan",
     "url": "https://github.com/yomidevs/jmdict-yomitan/releases/download/2026-10-01/KANJIDIC_english.zip",

@@ -216,11 +216,15 @@ internal static class PerfTelemetry
         return runtime;
     }
 
+    /// <summary>The browser processes behind the popup. Other programs run WebView2 too, so they cannot be found by name.</summary>
+    internal static IReadOnlyList<int> PopupProcesses { get; set; } = [];
+
     private static JsonObject CaptureWebView2Processes()
     {
         int count = 0; long ws = 0, priv = 0;
-        try { foreach (var p in Process.GetProcessesByName("msedgewebview2")) { try { count++; ws += p.WorkingSet64; priv += p.PrivateMemorySize64; } catch { } finally { p.Dispose(); } } }
-        catch (Exception ex) { return new JsonObject { ["error"] = ex.GetType().Name }; }
+        foreach (var id in PopupProcesses)
+            try { using var p = Process.GetProcessById(id); count++; ws += p.WorkingSet64; priv += p.PrivateMemorySize64; }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { }
         return new JsonObject { ["count"] = count, ["workingSetMb"] = Mb(ws), ["privateMb"] = Mb(priv) };
     }
 

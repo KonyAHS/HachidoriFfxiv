@@ -62,7 +62,18 @@ public sealed class OfflineStore
     public void SaveSnapshot(JsonObject snapshot)
     {
         var copy = (JsonObject)snapshot.DeepClone();
-        lock (gate) { SafeIo.WriteAtomically(SnapshotPath, JsonSerializer.SerializeToUtf8Bytes(copy), flushToDisk: true); Snapshot = copy; }
+        var stored = MapKeys((JsonObject)snapshot.DeepClone(), SecretText.Protect);
+        lock (gate) { SafeIo.WriteAtomically(SnapshotPath, JsonSerializer.SerializeToUtf8Bytes(stored), flushToDisk: true); Snapshot = copy; }
+    }
+
+    /// <summary>The snapshot holds the AnkiConnect key, also once per profile.</summary>
+    private static JsonObject MapKeys(JsonObject snapshot, Func<string?, string> map)
+    {
+        var options = snapshot["options"] as JsonObject;
+        var profiles = (options?["profiles"] as JsonArray ?? []).OfType<JsonObject>().Select(static p => p["options"] as JsonObject);
+        foreach (var anki in profiles.Prepend(options).Select(static o => o?["anki"] as JsonObject))
+            if (JsonUtil.OptStr(anki?["apiKey"]) is { Length: > 0 } key) anki!["apiKey"] = map(key);
+        return snapshot;
     }
 
     public void CleanUnreferenced()
@@ -89,7 +100,7 @@ public sealed class OfflineStore
         Directory.Exists(path) ? new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) : 0;
 
     private OfflineManifest ReadManifest() { try { return File.Exists(ManifestPath) ? JsonSerializer.Deserialize<OfflineManifest>(File.ReadAllBytes(ManifestPath), Json) ?? new() : new(); } catch (JsonException) { return new(); } }
-    private JsonObject? ReadSnapshot() { try { return File.Exists(SnapshotPath) ? JsonNode.Parse(File.ReadAllBytes(SnapshotPath)) as JsonObject : null; } catch (JsonException) { return null; } }
+    private JsonObject? ReadSnapshot() { try { return File.Exists(SnapshotPath) && JsonNode.Parse(File.ReadAllBytes(SnapshotPath)) is JsonObject saved ? MapKeys(saved, SecretText.Reveal) : null; } catch (JsonException) { return null; } }
 }
 
 /// <summary>Determines which downloaded packages the local engine loads and in what order.</summary>
@@ -99,16 +110,36 @@ public static class OfflinePlan
     {
         var state = snapshot?["dictionaryState"] as JsonObject;
         var rows = OfflineSync.SnapshotRows(snapshot);
-        var entries = state?["profiles"] is JsonObject profiles ? profiles["ja"]?["dictionaries"] as JsonArray : state?["dictionaries"] as JsonArray;
         var downloaded = store.Manifest.Dictionaries.ToDictionary(d => d.Id, StringComparer.Ordinal);
         var plan = new List<LocalDictionary>();
-        foreach (var e in (entries ?? []).OfType<JsonObject>())
+        foreach (var e in Entries(snapshot))
             if (JsonUtil.Str(e["id"]) is var id && downloaded.Remove(id, out var dict))
                 plan.Add(ToLocal(store, dict, rows.GetValueOrDefault(id), JsonUtil.Bool(e["enabled"], true)));
         foreach (var d in store.Manifest.Dictionaries)
             if ((state is null || string.Equals(d.Source, "local", StringComparison.OrdinalIgnoreCase)) && downloaded.Remove(d.Id, out var dict))
                 plan.Add(ToLocal(store, dict, null, dict.Enabled));
         return plan;
+    }
+
+    /// <summary>
+    /// Whether the saved copy loads exactly the dictionaries the linked host has on: the same ones at the same
+    /// revisions and in the same order, with nothing extra. Lookups then give the same results from either.
+    /// </summary>
+    public static bool Matches(OfflineStore store, JsonObject? saved, JsonObject live)
+    {
+        var rows = OfflineSync.SnapshotRows(live);
+        var stored = store.Manifest.Dictionaries.ToDictionary(d => d.Id, d => d.Revision, StringComparer.Ordinal);
+        var wanted = Entries(live).Where(e => JsonUtil.Bool(e["enabled"], true)).Select(e => JsonUtil.Str(e["id"])).ToList();
+        return wanted.Count > 0
+            && wanted.All(id => stored.TryGetValue(id, out var revision) && rows.TryGetValue(id, out var row) && revision == JsonUtil.Str(row["revision"]))
+            && For(store, saved).Where(d => d.Enabled).Select(d => d.Id).SequenceEqual(wanted, StringComparer.Ordinal);
+    }
+
+    private static IEnumerable<JsonObject> Entries(JsonObject? snapshot)
+    {
+        var state = snapshot?["dictionaryState"] as JsonObject;
+        var entries = state?["profiles"] is JsonObject profiles ? profiles["ja"]?["dictionaries"] as JsonArray : state?["dictionaries"] as JsonArray;
+        return (entries ?? []).OfType<JsonObject>();
     }
 
     private static LocalDictionary ToLocal(OfflineStore store, OfflineDictionary d, JsonObject? row, bool enabled) => new(

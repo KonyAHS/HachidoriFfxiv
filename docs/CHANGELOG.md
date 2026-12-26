@@ -4,6 +4,28 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
+## Unreleased
+
+Cards save at once, voice comes from the game's own files, and the plugin needs far less memory.
+
+### Mining & Media
+- **Cards save immediately:** The card button reacts at once and the card is saved with its text. Voice, screenshot, clip and translation are added in the background.
+- **Voice from the game files:** Voiced lines and their music are read from FFXIV's own sound files instead of being recorded. **Voice source → Live recording** brings back recording, which includes sound effects.
+- **Lighter clips:** The screen is filmed only around dialogue, and frames are kept as JPEGs.
+- **Optional official translation:** **Prefer the game's official translation** uses the published English, German or French text for story lines. It is off by default; AI translation stays the default.
+
+### Lookups & Popups
+- **Faster lookups with Chrome linked:** Lookups use the offline copy while it matches Hachidori's dictionaries. The offline engine now follows Hachidori 0.6.0.
+- **Prepared story lines:** The next lines of a story scene are split into words before they appear.
+- **Popup sleeps when unused:** The WebView2 page is suspended after 20 seconds without a popup and wakes on the next lookup.
+- **New cache defaults:** Lookup caches are smaller, and the **High / Instant** preset encodes clips only when mining. Existing presets are updated once.
+
+### Security
+- **Encrypted keys:** API keys for translation, AnkiConnect and Jiten are encrypted for your Windows account. Enter them again on another PC, or after going back to an older version.
+- **Checked downloads:** Automatic popup UI updates install only releases checked for this plugin version, and the managed FFmpeg is a fixed build. Both are verified by SHA-256.
+- **Popup page limited to known sites:** Themes and dictionary content can no longer contact other sites. Only the audio sources enabled in Hachidori are reachable.
+- **Codex without tools:** Translation through the Codex CLI can no longer read files or run commands. It ignores your own Codex configuration, so a blank model means Codex's default.
+
 ## v2.5.0
 
 Music under TTS now sits at a predictable level on every track, with simple presets and a preview you can hear.

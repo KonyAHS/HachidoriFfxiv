@@ -12,7 +12,7 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
         public List<GifFrame>? RawFrames;
         public Task<(byte[] Data, string Ext, string? Note)>? Encoded { get; set; }
         public CancellationTokenSource? Cancel { get; set; }
-        public long ApproximateBytes() => Encoded is { IsCompletedSuccessfully: true } ? Encoded.Result.Data.Length : Volatile.Read(ref RawFrames) is { Count: > 0 } raw ? raw.Sum(static f => (long)f.Rgba.Length) : 0;
+        public long ApproximateBytes() => Encoded is { IsCompletedSuccessfully: true } ? Encoded.Result.Data.Length : Volatile.Read(ref RawFrames) is { Count: > 0 } raw ? raw.Sum(static f => (long)f.Data.Length) : 0;
     }
 
     private readonly LinkedList<Entry> clips = new();
@@ -35,7 +35,7 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
                 else
                 {
                     if (c.Encoded is { IsCompleted: false }) inFlight++;
-                    if (c.RawFrames is { Count: > 0 } rf) { raw++; var len = rf.Sum(static f => (long)f.Rgba.Length); rawBytes += len; totalBytes += len; }
+                    if (c.RawFrames is { Count: > 0 } rf) { raw++; var len = rf.Sum(static f => (long)f.Data.Length); rawBytes += len; totalBytes += len; }
                 }
         }
         lock (encodeGate) (active, queued) = (activeEncodes, encodeWaiters.Count);
@@ -150,14 +150,14 @@ internal sealed class ClipCache(Configuration config, Func<string?> getFfmpegPat
 
     private void TrimRawToBudgetLocked()
     {
-        if (!config.GifWholeLine || clips.Count <= 1) return;
-        long totalRaw = clips.Where(static c => c.RawFrames is { Count: > 0 }).Sum(static c => c.RawFrames!.Sum(static f => (long)f.Rgba.Length));
+        if (clips.Count <= 1) return;
+        long totalRaw = clips.Where(static c => c.RawFrames is { Count: > 0 }).Sum(static c => c.RawFrames!.Sum(static f => (long)f.Data.Length));
         for (var n = clips.First; n is not null && n != clips.Last && totalRaw > ClipBudget.MaxCachedRawClipBytes;)
         {
             var next = n.Next;
             if (n.Value.RawFrames is { Count: > 0 } rf)
             {
-                totalRaw -= rf.Sum(static f => (long)f.Rgba.Length);
+                totalRaw -= rf.Sum(static f => (long)f.Data.Length);
                 PerfTelemetry.Increment("media.clips.evicted_raw");
                 CancelEntry(n.Value); clips.Remove(n);
             }

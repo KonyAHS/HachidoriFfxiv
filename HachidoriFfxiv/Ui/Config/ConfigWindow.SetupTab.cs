@@ -121,12 +121,17 @@ public sealed partial class ConfigWindow
                     else if (offMode.Store.HasDictionaries) ImGui.TextDisabled($"Offline copy: {offMode.Store.Manifest.Dictionaries.Count} dicts, {ConfigStyle.FormatBytes(offMode.Store.DiskBytes)} (synced {ConfigStyle.FormatAgo(offMode.Store.Manifest.SyncedAt)}).");
                     foreach (var w in offMode.Warnings()) ImGui.TextColored(ConfigStyle.Emphasis, $"! {w}");
                 }
-                if (service.Link.Connected && service.Dictionaries.ToList() is { Count: > 0 } dicts && ImGui.TreeNode($"Host dictionaries ({dicts.Count})"))
+                if (Advanced)
                 {
-                    foreach (var d in dicts) ImGui.BulletText($"{LookupResult.Str(d["title"])}{(JsonUtil.Bool(d["enabled"], true) ? "" : " (disabled)")}");
-                    ImGui.TreePop();
+                    AdvancedDivider();
+                    if (offline is { Store.HasDictionaries: true }) S("local-first");
+                    if (service.Link.Connected && service.Dictionaries.ToList() is { Count: > 0 } dicts && ImGui.TreeNode($"Host dictionaries ({dicts.Count})"))
+                    {
+                        foreach (var d in dicts) ImGui.BulletText($"{LookupResult.Str(d["title"])}{(JsonUtil.Bool(d["enabled"], true) ? "" : " (disabled)")}");
+                        ImGui.TreePop();
+                    }
+                    S("relay-host", "relay-port", "api-port");
                 }
-                if (Advanced) { AdvancedDivider(); S("relay-host", "relay-port", "api-port"); }
             }
 
             ConfigStyle.SubHeading("FFXIV Custom Dictionary (37,729 terms & 190 portraits)", ConfigStyle.Secondary);
@@ -190,6 +195,17 @@ public sealed partial class ConfigWindow
                 S("doc-title"); ImGui.Spacing();
                 if (ImGui.SmallButton("Export Debug Log")) { try { exportedLog = exportLogs(); } catch (Exception ex) { exportedLog = $"Export failed: {ex.Message}"; } }
                 if (exportedLog is not null) { ImGui.SameLine(0, 8 * scale); if (ImGui.SmallButton("Copy Log Path")) ImGui.SetClipboardText(exportedLog); ImGui.TextWrapped(exportedLog); }
+                if (clearStats is not null)
+                {
+                    ImGui.Spacing();
+                    if (ConfigStyle.ConfirmButton("Delete Immersion Stats", "Click again to delete all stats", ref confirmClearStats, ConfigStyle.Bad with { W = 0.65f }, new(0.28f, 0.16f, 0.16f, 0.75f), small: true,
+                        tooltip: "Permanently clears all recorded reading stats, streaks, and history (separate from Reset Setup)."))
+                    {
+                        resetNotice.Set("Clearing immersion stats…", 10);
+                        var clear = clearStats;
+                        _ = Task.Run(() => { try { clear(); uiActions.Enqueue(() => resetNotice.Set("All immersion stats have been cleared.", 5)); } catch (Exception ex) { uiActions.Enqueue(() => resetNotice.Set($"Clear incomplete: {ex.Message}", 8)); } });
+                    }
+                }
             }, ConfigStyle.Primary, defaultOpen: false);
 
         ImGui.Spacing();
@@ -202,17 +218,6 @@ public sealed partial class ConfigWindow
         {
             config.ResetSetup(); media.RefreshFfmpegPath(); media.ApplyPerformanceSettings(); service.Link.Reconnect(); Changed(true); doctor.RunNow();
             resetNotice.Set("Setup and settings reset to defaults. Your immersion stats were kept.", 5);
-        }
-        if (clearStats is not null)
-        {
-            UiLayout.FlowSameLine(UiLayout.SmallButtonWidth(confirmClearStats ? "Click again to delete all stats" : "Delete Immersion Stats"), 12 * scale);
-            if (ConfigStyle.ConfirmButton("Delete Immersion Stats", "Click again to delete all stats", ref confirmClearStats, ConfigStyle.Bad with { W = 0.65f }, new(0.28f, 0.16f, 0.16f, 0.75f),
-                tooltip: "Permanently clears all recorded reading stats, streaks, and history (separate from Reset Setup)."))
-            {
-                resetNotice.Set("Clearing immersion stats…", 10);
-                var clear = clearStats;
-                _ = Task.Run(() => { try { clear(); uiActions.Enqueue(() => resetNotice.Set("All immersion stats have been cleared.", 5)); } catch (Exception ex) { uiActions.Enqueue(() => resetNotice.Set($"Clear incomplete: {ex.Message}", 8)); } });
-            }
         }
     }
 

@@ -950,7 +950,67 @@
     }
   }
 
+  // ------------------------------------------------------------------ Optimistic mining button
+
+  const MINE_BUTTON_SELECTOR = ".gsm-hoshidicts-mine-button, .gsm-hoshidicts-custom-anki-button";
+  const CHECKED_MINE_STATES = new Set(["ready", "overwrite", "add-duplicate"]);
+  let mineButtonObserver = null;
+
+  function mineFeedback(button) {
+    for (let row = button.closest(".gsm-hoshidicts-entry-actions"); row; row = row.parentElement?.closest(".gsm-hoshidicts-entry-actions")) {
+      if (row.nextElementSibling?.matches(".gsm-hoshidicts-mining-feedback")) return row.nextElementSibling;
+    }
+    return null;
+  }
+
+  // Anki was already asked whether this note can be added, so show the card as saved on the click
+  // and let the write finish behind it. Only the look changes: Hachidori keeps the real state, and
+  // whatever it sets next (saved, duplicate or error) replaces this one.
+  function showOptimisticMine(button) {
+    button.dataset.ffxivOptimistic = "true";
+    button.title = "Saved — finishing in Anki";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-busy", "false");
+    const icon = button.querySelector(".hd-icon");
+    if (icon) icon.dataset.icon = "book-search";
+    const feedback = mineFeedback(button);
+    if (feedback) feedback.dataset.ffxivOptimistic = "true";
+  }
+
+  function clearOptimisticMine(button) {
+    delete button.dataset.ffxivOptimistic;
+    const feedback = mineFeedback(button);
+    if (feedback && !feedback.previousElementSibling?.querySelector("[data-ffxiv-optimistic]")) {
+      delete feedback.dataset.ffxivOptimistic;
+    }
+  }
+
+  function observeMineButtons(root) {
+    mineButtonObserver?.disconnect();
+    // Observer callbacks run before the next paint, so the working state is never drawn.
+    mineButtonObserver = new MutationObserver((records) => {
+      for (const { target, oldValue } of records) {
+        if (!target.matches?.(MINE_BUTTON_SELECTOR)) continue;
+        if (target.dataset.state !== "mining") {
+          if (target.dataset.ffxivOptimistic) clearOptimisticMine(target);
+        } else if (CHECKED_MINE_STATES.has(oldValue)) {
+          showOptimisticMine(target);
+        }
+      }
+    });
+    mineButtonObserver.observe(root, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["data-state"] });
+    const style = document.createElement("style");
+    style.textContent = `
+      [data-ffxiv-optimistic]:is(${MINE_BUTTON_SELECTOR}) { opacity: 1 !important; }
+      [data-ffxiv-optimistic]:is(${MINE_BUTTON_SELECTOR}) .hd-icon { animation: none !important; }
+      .gsm-hoshidicts-custom-anki-button[data-ffxiv-optimistic]::before { display: none !important; }
+      .gsm-hoshidicts-mining-feedback[data-ffxiv-optimistic] { display: none !important; }
+    `;
+    root.append(style);
+  }
+
   function observeShadow(root) {
+    observeMineButtons(root);
     shadowObserver?.disconnect();
     shadowResizeObserver?.disconnect();
     shadowObserver = new MutationObserver(() => {

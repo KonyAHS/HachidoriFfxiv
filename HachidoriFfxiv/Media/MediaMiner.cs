@@ -12,17 +12,18 @@ public sealed class MediaMiner : IDisposable
 {
     private readonly Configuration config;
     private readonly TextCapture capture;
+    private readonly StoryText story;
     private readonly CancellationTokenSource lifetime = new();
     private readonly object ffmpegGate = new();
     private readonly ClipCache clipCache;
     private GameAudioRecorder? recorder;
     private int recorderBufferSeconds;
-    private volatile bool recorderBufferDirty;
+    private volatile bool recorderBufferDirty, gameFileVoiceFailed;
     private string? ffmpegPath, ffmpegConfigured;
 
-    public MediaMiner(Configuration config, TextCapture capture, Func<string?>? ankiApiKey = null)
+    public MediaMiner(Configuration config, TextCapture capture, StoryText story, Func<string?>? ankiApiKey = null)
     {
-        (this.config, this.capture) = (config, capture);
+        (this.config, this.capture, this.story) = (config, capture, story);
         Timeline = new LineTimeline(() => config.CacheLineScreenshots ? Math.Clamp(config.MaxCachedScreenshots, 0, 100) : 0, () => config.CacheReplayAudio ? Math.Clamp(config.MaxCachedReplayAudio, 0, 100) : 0);
         Frames = new GameFrames(config) { IsLineStillOpen = id => Timeline.FindById(id) is { } s && Timeline.EndOf(s) is null, GetLineStopInfo = GetLineClipStopInfo };
         (Voices, Tts, Anki, Translator) = (new(config.VoiceLoadSoundFileSigOverride, config.VoicePlaySpecificSoundSigOverride), new(config), new(() => config.AnkiConnectUrl, ankiApiKey), new(config));
@@ -40,6 +41,11 @@ public sealed class MediaMiner : IDisposable
     public Translator Translator { get; }
     public GameAudioRecorder? Recorder => recorder;
     public bool AttachesMedia => config.RecordVoiceLines || Tts.Enabled || config.CaptureGif || config.TranslationEnabled;
+    /// <summary>Cards take the voice from the game's sound files. Recording is the fallback when that is not possible.</summary>
+    private bool UsesGameFileVoice => config.RecordVoiceLines && !PerformancePresets.RecordsLiveAudio(config);
+    private bool NeedsLoopback => config.RecordVoiceLines
+        && (!UsesGameFileVoice || !Voices.HooksActive || gameFileVoiceFailed)
+        && (PlatformInfo.Current.SupportsProcessAudioLoopback || (PlatformInfo.Current.HostOs != HostOsKind.MacOs && !Voices.HooksActive));
     private bool NeedsBgmTracking => (Tts.Enabled && config.TtsInjectOst) || (config.RecordVoiceLines && config.VoiceBgmMixMode != VoiceBgmMixMode.VoiceOnly);
 
     public (int Clips, long ClipBytes) ClipCacheStats() => clipCache.Stats();
@@ -82,7 +88,7 @@ public sealed class MediaMiner : IDisposable
         if (NeedsBgmTracking || config.RecordVoiceLines) Bgm.Update(now);
 
         var wantedBuffer = Math.Clamp(config.VoiceBufferSeconds, 30, 300);
-        var needLoopback = config.RecordVoiceLines && (PlatformInfo.Current.SupportsProcessAudioLoopback || (PlatformInfo.Current.HostOs != HostOsKind.MacOs && !Voices.HooksActive));
+        var needLoopback = NeedsLoopback;
         if (needLoopback && (recorder is null || (recorderBufferDirty && recorderBufferSeconds != wantedBuffer)))
         {
             recorderBufferDirty = false; var old = recorder;
@@ -121,13 +127,18 @@ public sealed class MediaMiner : IDisposable
         return voice;
     }
 
+    /// <summary>The voice of a cutscene line that was not seen playing, found through its text.</summary>
+    private async Task<VoicePlaybackEvent?> StoryVoiceAsync(LineSpan span) =>
+        span.Line.Source is LineSource.Talk or LineSource.BattleTalk && await story.VoiceFileAsync(span.Line.Text).ConfigureAwait(false) is { } file
+            ? new VoicePlaybackEvent(file, VoiceLineKind.Cutscene, span.Start) : null;
+
     public async Task<byte[]?> GetLineVoiceReplayAsync(long lineId)
     {
         if (Timeline.FindById(lineId) is not { } span) return null;
         var (voice, (cachedAudio, cachedIsTts)) = (Timeline.VoiceOf(span), Timeline.ReplayAudioOf(span));
         if (cachedAudio is { Length: > 0 } && (!cachedIsTts || voice is null)) return cachedAudio;
 
-        voice ??= await WaitForDelayedVoiceAsync(span, 60).ConfigureAwait(false);
+        voice ??= await WaitForDelayedVoiceAsync(span, 60).ConfigureAwait(false) ?? await StoryVoiceAsync(span).ConfigureAwait(false);
         if (voice is not null && await Task.Run(() => TryExtractVoiceFromScd(voice, null, 0f, false, "Voice line replay")).ConfigureAwait(false) is { Length: > 0 } clean)
             { Timeline.SetReplayAudio(lineId, clean, false); return clean; }
         if (config.RecordVoiceLines && recorder is { Running: true } rec && await Task.Run(() => VoiceClipAsync(rec, span)).ConfigureAwait(false) is { Length: > 0 } clip)
@@ -165,7 +176,7 @@ public sealed class MediaMiner : IDisposable
             var elapsedEmpty = PerfTelemetry.ElapsedMs(started);
             PerfTelemetry.RecordOp("media.attach", elapsedEmpty, ok: warnings.Count == 0);
             if (warnings.Count > 0) DiagnosticLog.Write("media", $"Attach skipped ({string.Join("; ", warnings)})", DiagLevel.Warn, op, Math.Round(elapsedEmpty, 1));
-            return warnings.Count > 0 ? string.Join("; ", warnings) : string.Empty;
+            return warnings.Count > 0 ? $"Skipped {string.Join("; ", warnings)}." : string.Empty;
         }
 
         var fields = await Anki.FieldsAsync(noteId, lifetime.Token).ConfigureAwait(false);
@@ -220,7 +231,7 @@ public sealed class MediaMiner : IDisposable
 
     private async Task<(byte[] Data, string Ext, string Kind)?> SentenceAudioAsync(LineSpan? span, string sentence)
     {
-        if (config.RecordVoiceLines && span is not null && (recorder is { Running: true } || Voices.HooksActive || Timeline.VoiceOf(span) is not null)
+        if (config.RecordVoiceLines && span is not null
             && await Task.Run(() => VoiceClipAsync(recorder, span)).ConfigureAwait(false) is { } clip)
             return (clip, "ogg", "voice line");
         if (!Tts.Enabled) return null;
@@ -263,12 +274,9 @@ public sealed class MediaMiner : IDisposable
     private async Task<byte[]?> VoiceClipAsync(GameAudioRecorder? rec, LineSpan span)
     {
         var detectedVoice = await WaitForDelayedVoiceAsync(span, 80).ConfigureAwait(false);
-        if (Voices.HooksActive)
-        {
-            if (detectedVoice is null) { DiagnosticLog.Write("voice", $"No native voice matched {span.Line.Source} span (chars={span.Line.Text.Length}); falling back to TTS."); return null; }
-            return await RecordConfirmedVoiceAsync(rec, span, detectedVoice).ConfigureAwait(false);
-        }
         if (detectedVoice is not null) return await RecordConfirmedVoiceAsync(rec, span, detectedVoice).ConfigureAwait(false);
+        if (await StoryVoiceAsync(span).ConfigureAwait(false) is { } named && TryExtractScdFallbackForMode(named, span, "Voice file found through the line's text") is { } fromText) return fromText;
+        if (Voices.HooksActive) { DiagnosticLog.Write("voice", $"No native voice matched {span.Line.Source} span (chars={span.Line.Text.Length}); falling back to TTS."); return null; }
         if (rec is not { Running: true } || rec.Ring.Written == 0) return null;
 
         var ring = rec.Ring;
@@ -305,9 +313,13 @@ public sealed class MediaMiner : IDisposable
 
     private async Task<byte[]?> RecordConfirmedVoiceAsync(GameAudioRecorder? rec, LineSpan span, VoicePlaybackEvent voice)
     {
-        if (config.VoiceBgmMixMode == VoiceBgmMixMode.VoiceOnly && TryExtractVoiceFromScd(voice, null, 0f, false, "Voice-only card mix") is { } dry) return dry;
-        if (config.VoiceBgmMixMode == VoiceBgmMixMode.CustomOstMix && TryExtractVoiceFromScd(voice, span.Bgm ?? Bgm.CurrentAt(voice.StartTicks), config.VoiceOstVolume, config.VoiceOstRespectMute, "Custom voice + BGM card mix") is { } custom) return custom;
-        if (!PlatformInfo.Current.SupportsProcessAudioLoopback && TryExtractScdFallbackForMode(voice, span, "Clean game-file voice mix (no system audio bleed)") is { } cleanGameMix) return cleanGameMix;
+        if (UsesGameFileVoice || !PlatformInfo.Current.SupportsProcessAudioLoopback)
+        {
+            // The whole line is on disk already, so there is no need to wait for it to finish playing.
+            if (TryExtractScdFallbackForMode(voice, span, $"Game-file voice ({config.VoiceBgmMixMode})") is { } fromFiles) return fromFiles;
+            if (!gameFileVoiceFailed) DiagnosticLog.Write("voice", $"Could not read {voice.DisplayName} from the game files; recording live audio from now on.", DiagLevel.Warn);
+            gameFileVoiceFailed = true;
+        }
         if (rec is not { Running: true } || rec.Ring.Written == 0) return TryExtractScdFallbackForMode(voice, span, "Loopback unavailable");
 
         var (ring, rate) = (rec.Ring, rec.Ring.SampleRate);
@@ -384,14 +396,26 @@ public sealed class MediaMiner : IDisposable
         catch (Exception ex) { DiagnosticLog.Write("voice", $"Clean SCD voice extraction failed for {voice.DisplayName}: {ex.Message}"); return null; }
     }
 
-    private Task<string?> TranslateAsync(LineSpan? span, string sentence)
+    private async Task<string?> TranslateAsync(LineSpan? span, string sentence)
     {
+        if (config.UseOfficialTranslation && await OfficialTranslationAsync(span?.Line.Text ?? sentence).ConfigureAwait(false) is { } official) return official;
         var history = capture.HistorySnapshot().Where(static l => l.Source is LineSource.Talk or LineSource.BattleTalk).ToList();
         int index = span is null ? -1 : history.IndexOf(span.Line), n = config.DialogueContextLength;
         List<string> context = n == 0 || history.Count == 0 ? [] : n < 0 ? history.Select(static l => l.Text).ToList()
             : index < 0 ? history.Skip(Math.Max(0, history.Count - n)).Select(static l => l.Text).ToList()
             : history.Skip(Math.Max(0, index - n)).Take(Math.Min(history.Count, index + 1 + n) - Math.Max(0, index - n)).Select(static l => l.Text).ToList();
-        return Translator.TranslateAsync(span?.Line.Text ?? sentence, context, span?.Line.Speaker ?? string.Empty, "FINAL FANTASY XIV", lifetime.Token)!;
+        return await Translator.TranslateAsync(span?.Line.Text ?? sentence, context, span?.Line.Speaker ?? string.Empty, "FINAL FANTASY XIV", lifetime.Token).ConfigureAwait(false);
+    }
+
+    private async Task<string?> OfficialTranslationAsync(string line)
+    {
+        try
+        {
+            var official = await story.OfficialAsync(line, config.TranslationProvider == TranslationProvider.DeepL ? config.DeepLTargetLanguage : config.TranslationLanguage).ConfigureAwait(false);
+            DiagnosticLog.Write("translate", official is null ? "Not a story line with an official translation; asking the AI provider." : "Used the game's official translation.");
+            return official;
+        }
+        catch (Exception ex) when (!lifetime.IsCancellationRequested) { DiagnosticLog.Write("translate", $"Could not read the official translation: {ex.Message}", DiagLevel.Warn); return null; }
     }
 
     private bool IsVoiceStillPlaying(LineSpan span) => Timeline.VoiceOf(span) is { } v && Stopwatch.GetTimestamp() < (VoiceSettleEndTicks(v) ?? (v.StartTicks + 2 * Stopwatch.Frequency));
@@ -407,6 +431,12 @@ public sealed class MediaMiner : IDisposable
         if (span is not null)
         {
             if (await TryAwaitCachedClipAsync(span).ConfigureAwait(false) is { } cached) return cached;
+            if (!config.GifWholeLine && config.MaxCachedClips > 0 && Timeline.EndOf(span) is null)
+            {
+                var clipDeadline = span.Start + Stopwatch.Frequency * (Math.Clamp(config.GifSeconds, 1, 10) + 1);
+                while (Stopwatch.GetTimestamp() < clipDeadline && clipCache.TryGetEncodeTask(span.Start) is null) await Task.Delay(100, lifetime.Token).ConfigureAwait(false);
+                if (await TryAwaitCachedClipAsync(span).ConfigureAwait(false) is { } full) return full;
+            }
             if (config.GifWholeLine && Timeline.EndOf(span) is null)
             {
                 var maxEnd = span.Start + Stopwatch.Frequency * ClipBudget.ClampMaxSeconds(config.GifMaxSeconds);
@@ -426,7 +456,9 @@ public sealed class MediaMiner : IDisposable
         }
         var historicalEnded = span is not null && Timeline.EndOf(span) is not null;
         var from = span?.Start ?? Stopwatch.GetTimestamp() - Stopwatch.Frequency * (long)Math.Clamp(config.GifSeconds, 1, 10);
-        if (Frames.FramesFromWithFps(from, allowLatestFallback: !historicalEnded) is not { Frames.Count: >= 2 } clip)
+        var recorded = Frames.FramesFromWithFps(from, allowLatestFallback: !historicalEnded);
+        if (recorded is null && !historicalEnded) recorded = await Frames.RecordNowAsync(lifetime.Token).ConfigureAwait(false);
+        if (recorded is not { Frames.Count: >= 2 } clip)
             return historicalEnded ? null : throw new InvalidOperationException(Frames.Error ?? "no frames recorded yet");
         try { return await Task.Run(() => clipCache.EncodeGatedAsync(clip.Frames, clip.Fps, lifetime.Token), lifetime.Token).ConfigureAwait(false); }
         finally { clip.Release(); }

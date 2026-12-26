@@ -6,10 +6,14 @@ using Dalamud.Interface.Textures.TextureWraps;
 
 namespace HachidoriFfxiv.Media;
 
-/// <summary>Pre-ImGui viewport capture for JPEG screenshots, animation frame sampling, and dialogue blur.</summary>
+/// <summary>
+/// Pre-ImGui viewport capture for JPEG screenshots, animation frame sampling, and dialogue blur. Frames are only
+/// sampled while a clip needs them, and the capture texture is freed shortly after the last one.
+/// </summary>
 public sealed class GameFrames(Configuration config) : IDisposable
 {
     private static readonly Guid JpegContainer = new("19e4a5aa-5662-4fc5-a0c0-1758028e1057");
+    private const double KeepWarmSeconds = 10, LineGraceSeconds = 5, RecentFrameSeconds = 1;
 
     private sealed class ViewportLease(IDalamudTextureWrap texture)
     {
@@ -28,7 +32,8 @@ public sealed class GameFrames(Configuration config) : IDisposable
     private readonly object gate = new();
     private Task<IDalamudTextureWrap>? viewport;
     private volatile ViewportLease? viewportLease;
-    private long lastFrameTicks, retryAfter;
+    private Task finalizing = Task.CompletedTask;
+    private long lastFrameTicks, retryAfter, lastWantedTicks, recordUntilTicks;
     private int drawFrameCount;
     private double lastViewportAspect;
     private volatile bool readingFrame, capturingLineShot, hasBufferedFrames, hasPendingLineShot, hasPendingScaled, hasOneShotWaiters, disposed;
@@ -44,6 +49,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
     public IDalamudTextureWrap? LiveViewportTexture => viewportLease?.Texture;
     public double? ViewportAspectRatio => Volatile.Read(ref lastViewportAspect) is > 0.5 and < 5.0 and var a ? a : null;
     private long ClipLength => (long)(Stopwatch.Frequency * Math.Clamp(config.GifSeconds, 1, 10));
+    private static long Ticks(double seconds) => (long)(seconds * Stopwatch.Frequency);
 
     public (string ViewportState, int BufferedFrames, long BufferedBytes, int PooledFrames, long PooledBytes, int PendingLines, bool ReadingFrame, bool CapturingLineShot) DiagnosticStats()
     {
@@ -53,7 +59,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
         {
             var seen = new HashSet<GifFrame>(ReferenceEqualityComparer.Instance);
             int count = 0; long bytes = 0;
-            foreach (var f in frames) if (seen.Add(f.Frame)) { count++; bytes += f.Frame.Rgba.Length; }
+            foreach (var f in frames) if (seen.Add(f.Frame)) { count++; bytes += f.Frame.Data.Length; }
             wholeLine.AccumulateUniqueStats(seen, ref count, ref bytes);
             return (vpState, count, bytes, pooledCount, pooledBytes, pendingLines.Count + (wholeLine.IsActive ? 1 : 0), readingFrame || readback.HasInFlight, capturingLineShot);
         }
@@ -83,13 +89,44 @@ public sealed class GameFrames(Configuration config) : IDisposable
         else if (!config.CaptureGif && !config.BlurVoicedDialogue) ReleaseContinuousViewport();
     }
 
+    /// <summary>True while a dialogue line is being filmed or a clip was asked for.</summary>
+    private bool WantsFrames(long now)
+    {
+        if (!config.CaptureGif || (!hasBufferedFrames && now >= Volatile.Read(ref recordUntilTicks))) return false;
+        lock (gate)
+        {
+            if (pendingLines.Count > 0)
+            {
+                pendingLines.RemoveAll(start => now > start + ClipLength + Ticks(LineGraceSeconds));
+                UpdateBufferedFlagLocked();
+            }
+            return pendingLines.Count > 0 || wholeLine.IsActive || now < recordUntilTicks;
+        }
+    }
+
+    /// <summary>Drops frames nobody can use any more, so nothing stays in memory between conversations.</summary>
+    private void DropIdleFrames(long now)
+    {
+        IDalamudTextureWrap? staleScaled;
+        lock (gate)
+        {
+            if (frames.Last is { } newest && now - newest.Value.Ticks <= ClipLength + Ticks(RecentFrameSeconds)) return;
+            ClearFramesLocked();
+            staleScaled = TakePendingScaledLocked();
+            UpdateBufferedFlagLocked();
+        }
+        staleScaled?.Dispose();
+        readback.Reset();
+        bufferPool.Clear();
+    }
+
     private static ImGuiViewportTextureArgs ViewportArgs(bool autoUpdate) => new() { ViewportId = ImGui.GetMainViewport().ID, TakeBeforeImGuiRender = true, AutoUpdate = autoUpdate, KeepTransparency = false };
 
     public void Draw()
     {
         drawFrameCount++;
-        var needsContinuous = config.CaptureGif || config.BlurVoicedDialogue;
-        if (!needsContinuous && !config.CaptureScreenshot) { if (viewport is not null || viewportLease is not null || hasBufferedFrames || hasPendingLineShot || hasPendingScaled || hasOneShotWaiters || readback.HasInFlight) Release(); return; }
+        var enabled = config.CaptureGif || config.BlurVoicedDialogue;
+        if (!enabled && !config.CaptureScreenshot) { if (viewport is not null || viewportLease is not null || hasBufferedFrames || hasPendingLineShot || hasPendingScaled || hasOneShotWaiters || readback.HasInFlight) Release(); return; }
         if (!config.CaptureGif && (hasBufferedFrames || hasPendingScaled || readback.HasInFlight))
         {
             IDalamudTextureWrap? staleScaled;
@@ -100,7 +137,14 @@ public sealed class GameFrames(Configuration config) : IDisposable
         }
 
         var now = Stopwatch.GetTimestamp();
-        if (needsContinuous) EnsureContinuousViewport(now); else DispatchOneShotWaiters();
+        var wantsFrames = WantsFrames(now);
+        if (wantsFrames) lastWantedTicks = now;
+        // Blur samples the live picture all the time. Clips only need it around dialogue; a short tail avoids recreating it between lines.
+        var needsContinuous = config.BlurVoicedDialogue || (config.CaptureGif && lastWantedTicks > 0 && now - lastWantedTicks < Ticks(KeepWarmSeconds));
+        if (needsContinuous) EnsureContinuousViewport(now);
+        else if (viewport is not null || viewportLease is not null) ReleaseContinuousViewport();
+        DispatchOneShotWaiters();
+        if (!wantsFrames && hasBufferedFrames) DropIdleFrames(now);
 
         if (hasPendingLineShot && config.CaptureScreenshot && config.CacheLineScreenshots && config.MaxCachedScreenshots > 0 && (!needsContinuous || viewportLease is not null) && !capturingLineShot)
         {
@@ -109,11 +153,12 @@ public sealed class GameFrames(Configuration config) : IDisposable
             if (shotLineId is { } lineId && (IsLineStillOpen is null || IsLineStillOpen(lineId))) { capturingLineShot = true; _ = Task.Run(() => CaptureLineScreenshotAsync(lineId)); }
         }
 
-        if (!config.CaptureGif || viewportLease is not { } activeLease) return;
+        if (!config.CaptureGif) return;
 
         // 1. Poll oldest completed D3D11 staging slot without blocking the GPU.
         if (readback.HasInFlight && readback.TryPollReady(drawFrameCount, bufferPool, out var readyFrame))
-            _ = Task.Run(() => FinalizeReadyFrame(readyFrame));
+            // One after another: compression times vary, and clips need their frames in order.
+            finalizing = finalizing.ContinueWith(_ => FinalizeReadyFrame(readyFrame), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
 
         // 2. Enqueue async GPU CopyResource for any completed downscaled texture.
         if (hasPendingScaled)
@@ -130,6 +175,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
         }
 
         // 3. Kick off the next GPU downscale at GifFps off the Draw thread.
+        if (!wantsFrames || viewportLease is not { } activeLease) return;
         if (now - lastFrameTicks < Stopwatch.Frequency / Math.Clamp(config.GifFps, 2, 24)) return;
         if (readingFrame || (readback.Available && !readback.HasFreeSlot)) { PerfTelemetry.Increment("media.frames.skipped_busy"); return; }
         if (!activeLease.TryAcquire()) return;
@@ -153,11 +199,15 @@ public sealed class GameFrames(Configuration config) : IDisposable
 
     private void DispatchOneShotWaiters()
     {
-        if (viewport is not null || viewportLease is not null) ReleaseContinuousViewport();
         if (!hasOneShotWaiters) return;
         List<TaskCompletionSource<ViewportLease>>? pendingShots = null;
         lock (gate) if (oneShotWaiters.Count > 0) { pendingShots = [.. oneShotWaiters]; oneShotWaiters.Clear(); hasOneShotWaiters = false; }
         if (pendingShots is null) return;
+        if (viewportLease is { } live)
+        {
+            foreach (var w in pendingShots) if (live.TryAcquire()) { if (!w.TrySetResult(live)) live.Release(); } else w.TrySetException(new InvalidOperationException("The game picture is not ready yet."));
+            return;
+        }
         try
         {
             _ = DalamudServices.TextureProvider.CreateFromImGuiViewportAsync(ViewportArgs(false), "Hachidori one-shot screenshot").ContinueWith(t =>
@@ -213,10 +263,18 @@ public sealed class GameFrames(Configuration config) : IDisposable
         var pooled = false;
         try
         {
-            PackRgbaInPlace(ready.Width, ready.Height, ready.Width * 4, ready.DxgiFormat, ready.Data);
-            var frame = GifFrame.CreatePooled(ready.Data, ready.Width, ready.Height, bufferPool.Return);
-            pooled = true;
-            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Rgba.Length);
+            GifFrame frame;
+            if (JpegFrames.TryEncode(ready.Data, ready.Width, ready.Height, ready.Width * 4, IsBgra(ready.DxgiFormat)) is { } jpeg)
+            {
+                (pooled, frame) = (true, new GifFrame(jpeg, ready.Width, ready.Height, IsJpeg: true));
+                bufferPool.Return(ready.Data);
+            }
+            else
+            {
+                PackRgbaInPlace(ready.Width, ready.Height, ready.Width * 4, ready.DxgiFormat, ready.Data);
+                (pooled, frame) = (true, GifFrame.CreatePooled(ready.Data, ready.Width, ready.Height, bufferPool.Return));
+            }
+            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Data.Length);
             RecordSampledFrame(frame, ready.CaptureTicks);
         }
         catch (Exception ex)
@@ -232,8 +290,8 @@ public sealed class GameFrames(Configuration config) : IDisposable
         try
         {
             var (spec, data) = await DalamudServices.TextureReadback.GetRawImageAsync(scaled, default, leaveWrapOpen: false).ConfigureAwait(false);
-            var frame = ToRgba(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, data);
-            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Rgba.Length);
+            var frame = Compress(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, data);
+            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Data.Length);
             RecordSampledFrame(frame, ticks);
         }
         catch (Exception ex)
@@ -252,8 +310,8 @@ public sealed class GameFrames(Configuration config) : IDisposable
             var (source, width) = (lease.Texture, Math.Clamp(config.GifWidth, 160, 1280));
             var height = Math.Max(2, (int)Math.Round(width * source.Height / (double)Math.Max(1, source.Width)) & ~1);
             var (spec, data) = await DalamudServices.TextureReadback.GetRawImageAsync(source, new TextureModificationArgs { NewWidth = width, NewHeight = height, MakeOpaque = true }, true).ConfigureAwait(false);
-            var frame = ToRgba(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, data);
-            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Rgba.Length);
+            var frame = Compress(spec.Width, spec.Height, spec.Pitch, spec.DxgiFormat, data);
+            PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: true, bytes: frame.Data.Length);
             RecordSampledFrame(frame, ticks);
         }
         catch (Exception ex) { PerfTelemetry.RecordOp("media.frame_sample", PerfTelemetry.ElapsedMs(started), ok: false); Error = $"GIF frames: {ex.GetBaseException().Message}"; }
@@ -315,8 +373,11 @@ public sealed class GameFrames(Configuration config) : IDisposable
         }
     }
 
-    internal static unsafe GifFrame ToRgba(int width, int height, int pitch, int dxgiFormat, byte[] data)
+    private static bool IsBgra(int dxgiFormat) => dxgiFormat is 87 or 88 or 91 or 93;
+
+    private static GifFrame Compress(int width, int height, int pitch, int dxgiFormat, byte[] data)
     {
+        if (JpegFrames.TryEncode(data, width, height, pitch, IsBgra(dxgiFormat)) is { } jpeg) return new GifFrame(jpeg, width, height, IsJpeg: true);
         PackRgbaInPlace(width, height, pitch, dxgiFormat, data);
         return new GifFrame(data, width, height);
     }
@@ -328,7 +389,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
         if (pitch < rowBytes) throw new ArgumentOutOfRangeException(nameof(pitch), "Frame pitch is smaller than row byte width.");
         if (data.Length < checked((long)(height - 1) * pitch + rowBytes)) throw new ArgumentException("Frame buffer is smaller than the declared dimensions and pitch.", nameof(data));
 
-        var bgra = dxgiFormat is 87 or 88 or 91 or 93;
+        var bgra = IsBgra(dxgiFormat);
         var shuf256 = Vector256.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15, 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
         var shuf128 = Vector128.Create((byte)2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
         var (alpha256, alpha128) = (Vector256.Create(0xFF000000u).AsByte(), Vector128.Create(0xFF000000u).AsByte());
@@ -395,7 +456,20 @@ public sealed class GameFrames(Configuration config) : IDisposable
         bufferPool.Clear();
     }
 
-    public List<GifFrame> FramesFrom(long fromTicks, bool allowLatestFallback = true) => FramesFromWithFps(fromTicks, allowLatestFallback)?.Frames ?? [];
+    /// <summary>Films the next few seconds, for text that is not a dialogue line and so was not being recorded.</summary>
+    public async Task<CapturedClip?> RecordNowAsync(CancellationToken ct)
+    {
+        if (!config.CaptureGif) return null;
+        var from = Stopwatch.GetTimestamp();
+        var until = from + ClipLength;
+        lock (gate) Volatile.Write(ref recordUntilTicks, Math.Max(recordUntilTicks, until + Ticks(RecentFrameSeconds)));
+        while (Stopwatch.GetTimestamp() < until + Ticks(LineGraceSeconds))
+        {
+            await Task.Delay(100, ct).ConfigureAwait(false);
+            lock (gate) if (frames.Last is { } newest && newest.Value.Ticks >= until) break;
+        }
+        return FramesFromWithFps(from, allowLatestFallback: false);
+    }
 
     public CapturedClip? FramesFromWithFps(long fromTicks, bool allowLatestFallback = true)
     {
@@ -410,6 +484,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
                 if (!allowLatestFallback) return null;
                 slice.Clear();
                 var latest = frames.Last is { } last ? last.Value.Ticks : 0L;
+                if (Stopwatch.GetTimestamp() - latest > Ticks(RecentFrameSeconds)) return null;
                 for (var n = frames.First; n is not null; n = n.Next)
                     if (n.Value.Ticks >= latest - length) slice.Add(n.Value);
             }
@@ -425,7 +500,7 @@ public sealed class GameFrames(Configuration config) : IDisposable
         var started = DiagnosticLog.Now();
         ViewportLease? lease = null;
         if (viewportLease is { } live && live.TryAcquire()) lease = live;
-        else if (!config.CaptureGif && !config.BlurVoicedDialogue && config.CaptureScreenshot)
+        else if (config.CaptureScreenshot)
         {
             var tcs = new TaskCompletionSource<ViewportLease>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (gate) { oneShotWaiters.Add(tcs); hasOneShotWaiters = true; }

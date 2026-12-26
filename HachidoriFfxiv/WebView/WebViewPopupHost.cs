@@ -21,7 +21,8 @@ public sealed record WebViewInspectResult(
 /// <summary>Persistent, transparent, visual-only DirectComposition WebView2 overlay running on a dedicated STA thread.</summary>
 public sealed class WebViewPopupHost : IDisposable
 {
-    private const string AssetHost = "hachidori.ffxiv.local", OverlayHost = "ffxiv-host.local", HostPageUrl = $"https://{OverlayHost}/host.html";
+    internal const string AssetHost = "hachidori.ffxiv.local", OverlayHost = "ffxiv-host.local";
+    private const string HostPageUrl = $"https://{OverlayHost}/host.html";
     private const uint WmAppInvoke = 0x8000 + 42;
     private static readonly Guid IidIDCompositionDevice = new("C37EA93A-E7AA-450D-B16F-9746CB0407F3");
     private static readonly string HostHtmlAsset = ReadEmbeddedAsset("host.html");
@@ -38,6 +39,7 @@ public sealed class WebViewPopupHost : IDisposable
     private readonly CancellationTokenSource lifetime = new();
     private readonly Thread staThread;
     private readonly WndProcDelegate wndProcDelegate;
+    private readonly Timer idleTimer;
     private readonly object rectsLock = new(), scanBlocksLock = new();
     private readonly Dictionary<int, List<WebPopupScanBlock>> popupScanBlocks = new();
 
@@ -49,7 +51,7 @@ public sealed class WebViewPopupHost : IDisposable
     private CoreWebView2Controller? controller;
     private CoreWebView2? webView;
     private string? mappedBundlePath, mappedBundleVersion, lastCursorJson;
-    private volatile bool disposed, initialized, ready, failed, smokeTestPassed, usedFallbackSelector;
+    private volatile bool disposed, initialized, ready, failed, smokeTestPassed, usedFallbackSelector, asleep, audioPlaying;
     private volatile string? lastError;
     private volatile string statusText = "Starting WebView2…";
     private volatile int visibleCount, matchedLength;
@@ -69,6 +71,7 @@ public sealed class WebViewPopupHost : IDisposable
         windowClassName = $"HachidoriFfxivWebView_{Guid.NewGuid():N}";
         wndProcDelegate = WndProc;
         bundles.BundleChanged += OnBundleChanged;
+        idleTimer = new Timer(_ => PostToSta(SleepOnSta));
         staThread = new Thread(RunStaLoop) { Name = "HachidoriFfxiv.WebView2", IsBackground = true };
         staThread.SetApartmentState(ApartmentState.STA);
         staThread.Start();
@@ -86,6 +89,9 @@ public sealed class WebViewPopupHost : IDisposable
     public string? LoadedVersion => mappedBundleVersion;
     public bool SmokeTestPassed => smokeTestPassed;
     public bool UsedFallbackSelector => usedFallbackSelector;
+    /// <summary>How long the page stays awake without a popup or a message. Asleep it takes about 20 MB instead of 370, and it wakes within a lookup.</summary>
+    public TimeSpan SleepAfter { get; init; } = TimeSpan.FromSeconds(20);
+    public bool IsAsleep => asleep;
     internal nint OverlayHwnd => hwnd;
     public Action<bool>? OnAudioPlaybackChanged { get; set; }
 
@@ -230,6 +236,7 @@ public sealed class WebViewPopupHost : IDisposable
                 ["kind"] = "showLookup", ["sentence"] = normSentence, ["charIndex"] = normIndex, ["tokenLength"] = normTokenLength, ["documentTitle"] = documentTitle,
                 ["anchorRect"] = new JsonObject { ["left"] = anchorMin.X, ["top"] = anchorMin.Y, ["width"] = anchorW, ["height"] = anchorH },
             }.ToJsonString();
+            WakeOnSta();
             try { webView?.PostWebMessageAsJson(json); }
             catch (Exception ex) { DiagnosticLog.Write("webview", $"PostWebMessage failed: {ex.Message}"); }
         });
@@ -297,6 +304,7 @@ public sealed class WebViewPopupHost : IDisposable
             try
             {
                 if (webView is null) throw new InvalidOperationException("WebView2 is not initialized.");
+                WakeOnSta();
                 using var ms = new MemoryStream();
                 await webView.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
                 tcs.TrySetResult(ms.ToArray());
@@ -334,9 +342,40 @@ public sealed class WebViewPopupHost : IDisposable
     private void PostJson(JsonObject payload) => PostRawJson(payload.ToJsonString());
     private void PostRawJson(string json) => PostToSta(() =>
     {
+        WakeOnSta();
         try { webView?.PostWebMessageAsJson(json); }
         catch (Exception ex) { DiagnosticLog.Write("webview", $"PostWebMessage failed: {ex.Message}"); }
     });
+
+    private void WakeOnSta()
+    {
+        if (disposed) return;
+        idleTimer.Change(SleepAfter, Timeout.InfiniteTimeSpan);
+        if (!asleep || webView is null || controller is null) return;
+        asleep = false;
+        try
+        {
+            webView.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+            controller.IsVisible = true;
+            webView.Resume();
+        }
+        catch (Exception ex) { DiagnosticLog.Write("webview", $"Could not wake the popup page: {ex.Message}", DiagLevel.Warn); }
+    }
+
+    /// <summary>Suspends the page's processes. The page keeps its state, but receives nothing until <see cref="WakeOnSta"/>.</summary>
+    private async void SleepOnSta()
+    {
+        if (disposed || asleep || webView is null || controller is null) return;
+        if (!IsReady || AnyOpen || HasPendingLookup || audioPlaying) { idleTimer.Change(SleepAfter, Timeout.InfiniteTimeSpan); return; }
+        asleep = true;
+        try
+        {
+            controller.IsVisible = false;
+            webView.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            await webView.TrySuspendAsync();
+        }
+        catch (Exception ex) { DiagnosticLog.Write("webview", $"Could not suspend the idle popup page: {ex.Message}", DiagLevel.Debug); }
+    }
 
     private void RunStaLoop()
     {
@@ -424,6 +463,7 @@ public sealed class WebViewPopupHost : IDisposable
             var envOptions = new CoreWebView2EnvironmentOptions("--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --autoplay-policy=no-user-gesture-required");
             environment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, envOptions).WaitAsync(TimeSpan.FromSeconds(15), lifetime.Token);
             if (disposed || hwnd == 0) return;
+            environment.ProcessInfosChanged += (_, _) => ReportProcesses();
 
             statusText = "Creating WebView2 composition controller…";
             var ctrlTask = environment.CreateCoreWebView2CompositionControllerAsync(hwnd);
@@ -449,6 +489,10 @@ public sealed class WebViewPopupHost : IDisposable
             s.AreDevToolsEnabled = false;
 #endif
             webView.NavigationStarting += (_, a) => { if (!IsTrustedHostUrl(a.Uri)) { a.Cancel = true; DiagnosticLog.Warn("webview", $"Blocked WebView2 navigation outside host origin: {a.Uri}"); } };
+            // The page's policy already limits scripts, styles and images to the plugin's own files.
+            foreach (var context in new[] { CoreWebView2WebResourceContext.Fetch, CoreWebView2WebResourceContext.XmlHttpRequest, CoreWebView2WebResourceContext.Media, CoreWebView2WebResourceContext.EventSource, CoreWebView2WebResourceContext.Ping })
+                webView.AddWebResourceRequestedFilter("*", context);
+            webView.WebResourceRequested += OnWebResourceRequested;
             webView.NewWindowRequested += (_, a) => { a.Handled = true; if (a.IsUserInitiated && !string.IsNullOrWhiteSpace(a.Uri)) bridge.OnOpenExternalUrl?.Invoke(a.Uri); };
             webView.WebMessageReceived += OnWebMessageReceived;
             webView.NavigationCompleted += (_, a) => { if (!a.IsSuccess) Fail($"WebView2 navigation failed: {a.WebErrorStatus}"); };
@@ -483,7 +527,8 @@ public sealed class WebViewPopupHost : IDisposable
         ready = smokeTestPassed = usedFallbackSelector = false;
         ClearPopupState();
         HideOverlayImmediate();
-        OnAudioPlaybackChanged?.Invoke(false);
+        SetAudioPlaying(false);
+        WakeOnSta();
         (mappedBundlePath, mappedBundleVersion) = (bundlePath, bundles.ActiveVersion);
         var seq = Interlocked.Increment(ref bundleNavigationSeq);
         webView.SetVirtualHostNameToFolderMapping(AssetHost, bundlePath, CoreWebView2HostResourceAccessKind.Allow);
@@ -499,6 +544,22 @@ public sealed class WebViewPopupHost : IDisposable
         && uri.Host.Equals(OverlayHost, StringComparison.OrdinalIgnoreCase)
         && uri.AbsolutePath.Equals("/host.html", StringComparison.OrdinalIgnoreCase)
         && uri.IsDefaultPort && string.IsNullOrEmpty(uri.UserInfo);
+
+    private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        var origin = e.Request.Headers.Contains("Origin") ? e.Request.Headers.GetHeader("Origin") : null;
+        if (bridge.Network.Allows(e.Request.Uri, e.Request.Method, origin)) return;
+        e.Response = environment?.CreateWebResourceResponse(null, 403, "Blocked", string.Empty);
+        DiagnosticLog.Warn("webview", $"Blocked a popup request to {(Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out var uri) ? uri.Host : "an invalid address")}, which is not one of the audio sources set up in Hachidori.");
+    }
+
+    private void ReportProcesses()
+    {
+        try { PerfTelemetry.PopupProcesses = environment?.GetProcessInfos().Select(static p => p.ProcessId).ToArray() ?? []; }
+        catch (Exception ex) { DiagnosticLog.Write("webview", $"Could not list the popup's processes: {ex.Message}", DiagLevel.Debug); }
+    }
+
+    private void SetAudioPlaying(bool playing) { audioPlaying = playing; OnAudioPlaybackChanged?.Invoke(playing); }
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
@@ -560,7 +621,7 @@ public sealed class WebViewPopupHost : IDisposable
                 if (count == 0) lock (scanBlocksLock) popupScanBlocks.Clear();
                 return;
             case "popupTexts": HandlePopupTextsMessage(msg); return;
-            case "audioPlayback": OnAudioPlaybackChanged?.Invoke(JsonUtil.Bool(msg["playing"])); return;
+            case "audioPlayback": SetAudioPlaying(JsonUtil.Bool(msg["playing"])); return;
             case "lookupMiss": if (visibleCount == 0) Interlocked.Exchange(ref lookupPendingUntilUtcTicks, 0); return;
             case "match": matchedLength = JsonUtil.Int(msg["length"]); return;
             case "npcCapture": bridge.OnNpcCaptureRequested?.Invoke(JsonUtil.Str(msg["expression"]), JsonUtil.Str(msg["reading"])); return;
@@ -623,7 +684,7 @@ public sealed class WebViewPopupHost : IDisposable
         (lastError, failed, ready) = (error, true, false);
         ClearPopupState();
         HideOverlayImmediate();
-        OnAudioPlaybackChanged?.Invoke(false);
+        SetAudioPlaying(false);
         DiagnosticLog.Write("webview", error);
         readyTcs.TrySetResult(false);
     }
@@ -673,6 +734,7 @@ public sealed class WebViewPopupHost : IDisposable
         try { if (compositionController is not null) compositionController.RootVisualTarget = null; } catch { }
         try { controller?.Close(); } catch { }
         (compositionController, controller, webView, environment) = (null, null, null, null);
+        PerfTelemetry.PopupProcesses = [];
         if (dcompVisualRcw is not null) { try { Marshal.ReleaseComObject(dcompVisualRcw); } catch { } dcompVisualRcw = null; }
         foreach (var ptr in new[] { dcompVisual, dcompTarget, dcompDevice }) if (ptr != 0) try { Marshal.Release(ptr); } catch { }
         dcompVisual = dcompTarget = dcompDevice = 0;
@@ -686,7 +748,8 @@ public sealed class WebViewPopupHost : IDisposable
         disposed = true;
         ClearPopupState();
         HideOverlayImmediate();
-        OnAudioPlaybackChanged?.Invoke(false);
+        SetAudioPlaying(false);
+        idleTimer.Dispose();
         bundles.BundleChanged -= OnBundleChanged;
         try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
         readyTcs.TrySetResult(false);

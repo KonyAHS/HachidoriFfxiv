@@ -116,18 +116,29 @@ internal static class TrimChecks
                 data[i + 3] = 7;
             }
 
-        var toRgba = plugin.GetType("HachidoriFfxiv.Media.GameFrames")!.GetMethod("ToRgba", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var frame = toRgba.Invoke(null, [width, height, pitch, 87, data])!;
-        var rgba = (byte[])frame.GetType().GetProperty("Rgba")!.GetValue(frame)!;
-        var correct = true;
-        for (var y = 0; y < height; y++)
-            for (var x = 0; x < width; x++)
-            {
-                var i = (y * width + x) * 4;
-                correct &= rgba[i] == 200 + y && rgba[i + 1] == 100 + x && rgba[i + 2] == 10 * x + y && rgba[i + 3] == 255;
-            }
+        var frames = plugin.GetType("HachidoriFfxiv.Media.GameFrames")!;
+        // The largest channel error against the source above.
+        int Worst(byte[] rgba)
+        {
+            var worst = 0;
+            for (var y = 0; y < height; y++)
+                for (var x = 0; x < width; x++)
+                {
+                    var i = (y * width + x) * 4;
+                    worst = new[] { worst, Math.Abs(rgba[i] - (200 + y)), Math.Abs(rgba[i + 1] - (100 + x)), Math.Abs(rgba[i + 2] - (10 * x + y)), Math.Abs(rgba[i + 3] - 255) }.Max();
+                }
+            return worst;
+        }
 
-        check(correct, "GIF frames contain tightly packed RGBA pixels from padded BGRA readbacks");
+        // The trimmed DLL has to keep the JPEG codec's COM calls working, not only compile them.
+        var compressed = frames.GetMethod("Compress", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [width, height, pitch, 87, data.ToArray()])!;
+        var (isJpeg, decoded) = ((bool)compressed.GetType().GetProperty("IsJpeg")!.GetValue(compressed)!, (byte[])compressed.GetType().GetProperty("Rgba")!.GetValue(compressed)!);
+        check(isJpeg && decoded.Length == width * height * 4 && Worst(decoded) <= 24,
+            $"animation frames are kept as JPEGs that decode to the captured colours (worst channel error {Worst(decoded)})");
+
+        var raw = data.ToArray();
+        frames.GetMethod("PackRgbaInPlace", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [width, height, pitch, 87, raw]);
+        check(Worst(raw) == 0, "GIF frames contain tightly packed RGBA pixels from padded BGRA readbacks");
     }
 
     private static async Task CheckAudioAsync(Action<bool, string> check, Assembly plugin)

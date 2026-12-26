@@ -84,6 +84,7 @@ public sealed class WebViewPopupController : IDisposable
     }
 
     public HachidoriBundleManager Bundles { get; }
+    public Action<string, double>? OnMiningNotice { get => bridge.OnMiningNotice; set => bridge.OnMiningNotice = value; }
     public bool PlatformSupported => PlatformInfo.Current.SupportsWebView2Overlay;
     public bool Active => !disposed && PlatformSupported && config.UseWebViewPopup && config.FollowHachidoriTheme && host is { IsReady: true };
     public bool RuntimeAvailable => PlatformSupported && WebViewPopupHost.IsRuntimeAvailable(out _);
@@ -93,6 +94,7 @@ public sealed class WebViewPopupController : IDisposable
         : host?.StatusText ?? (Bundles.Ready ? "Starting WebView2 host…" : "Waiting for Hachidori Web bundle…");
     public bool AnyOpen => Active && host is { AnyOpen: true };
     public bool IsPointerCaptured => capturedButtons[0] || capturedButtons[1] || capturedButtons[2];
+    public bool Asleep => host is { IsAsleep: true };
     public int VisibleCount => Active && host is { } h ? h.VisibleCount : 0;
     public int MatchedLength => Active && host is { } h ? h.MatchedLength : 0;
     public string? LoadedVersion => host?.LoadedVersion ?? Bundles.ActiveVersion;

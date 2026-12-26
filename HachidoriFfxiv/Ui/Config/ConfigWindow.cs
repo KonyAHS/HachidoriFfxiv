@@ -158,7 +158,7 @@ public sealed partial class ConfigWindow : Window, IDisposable
     {
         var (link, pos, avail) = (service.Link, ImGui.GetCursorScreenPos(), ImGui.GetContentRegionAvail().X);
         var (pillCol, pillText, statusText) = !service.UsingOffline && link.Connected
-            ? (ConfigStyle.Good, "CONNECTED", $"Hachidori v{link.HostVersion} · {link.DictionaryCount} dicts")
+            ? (ConfigStyle.Good, "CONNECTED", $"Hachidori v{link.HostVersion} · {link.DictionaryCount} dicts{(service.ReadsLocally ? " · read locally" : "")}")
             : service.UsingOffline && offline is { } off
                 ? (ConfigStyle.Primary, "BUILT-IN", $"{off.Store.Manifest.Dictionaries.Count} local dict{(off.Store.Manifest.Dictionaries.Count == 1 ? "" : "s")} ready")
                 : (ConfigStyle.Emphasis, "SETUP", "Choose a dictionary source in Setup");

@@ -15,6 +15,13 @@ public sealed partial class HachidoriBundleManager : IDisposable
     private static readonly string[] AllowedHosts = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "codeload.github.com"];
     private static readonly string[] ExcludedVendorFiles = ["vendor/gifenc.js", "vendor/lamejs.js", "vendor/zip.js", "vendor/hoshidicts.mjs", "vendor/hoshidicts-threaded.mjs", "vendor/hoshidicts-threaded-idbfs.mjs"];
     private static readonly string[] ExcludedVendorDirs = ["vendor/codemirror/", "vendor/mediabunny/", "vendor/kanjidic/", "vendor/kanwa/"];
+    /// <summary>The releases this plugin version was checked with. Only these are ever installed without being asked for.</summary>
+    internal static readonly IReadOnlyDictionary<string, string> ReviewedReleases = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["0.5.2"] = "e984e263de235529a2b7a94edbb16b5a14cbe073053635729dd5339dfe0a5571",
+        ["0.6.0"] = "be74aa0b7855b5bbebe5205363ef29eeb1129754b8536ca0415b81a3dabb3c5d",
+    };
+    internal static string NewestReviewed { get; } = ReviewedReleases.Keys.MaxBy(Order)!;
     private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
 
     [GeneratedRegex(@"[^A-Za-z0-9._-]")] private static partial Regex UnsafeFolderCharsRegex();
@@ -81,11 +88,19 @@ public sealed partial class HachidoriBundleManager : IDisposable
                 Activate(copiedVer, copiedDir, "local-browser");
                 return true;
             }
+            // A release nobody has checked with this plugin runs only when it was asked for by hand or comes from the user's own browser.
+            var target = force || (wanted is not null && ReviewedReleases.ContainsKey(wanted)) ? wanted : NewestReviewed;
+            if (!force && target != wanted)
+            {
+                if (wanted is not null) DiagnosticLog.Write("webview-bundle", $"Hachidori v{wanted} was not checked with this plugin version; using v{target} unless it is synced by hand.");
+                if (Ready && ActiveVersion is { } active && Order(active) >= Order(target!)) return true;
+                if (!IsFailed(target!) && ValidateBundle(VersionDir(target!))) { Activate(target!, VersionDir(target!), state.VersionSources.GetValueOrDefault(target!, "cached")); return true; }
+            }
             if (allowNetwork)
             {
                 try
                 {
-                    var (dlVer, dlDir) = await DownloadFromGitHubAsync(wanted, ct).ConfigureAwait(false);
+                    var (dlVer, dlDir) = await DownloadFromGitHubAsync(target, force, ct).ConfigureAwait(false);
                     if (!IsFailed(dlVer) || force)
                     {
                         lock (stateGate) state.FailedVersions.Remove(dlVer);
@@ -93,9 +108,9 @@ public sealed partial class HachidoriBundleManager : IDisposable
                         return true;
                     }
                 }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or InvalidOperationException or TaskCanceledException && !ct.IsCancellationRequested)
+                catch (Exception ex) when (ex is HttpRequestException or IOException or JsonException or InvalidOperationException or InvalidDataException or TaskCanceledException && !ct.IsCancellationRequested)
                 {
-                    LastError = $"Could not sync Hachidori Web bundle{(wanted is not null ? $" v{wanted}" : "")}: {ex.Message}";
+                    LastError = $"Could not sync Hachidori Web bundle{(target is not null ? $" v{target}" : "")}: {ex.Message}";
                     DiagnosticLog.Write("webview-bundle", LastError);
                 }
             }
@@ -346,7 +361,19 @@ public sealed partial class HachidoriBundleManager : IDisposable
         catch (Exception ex) { DiagnosticLog.Fault("webview-bundle", ex, "Could not read an extension manifest; skipping that folder"); return false; }
     }
 
-    private async Task<(string Version, string Dir)> DownloadFromGitHubAsync(string? wantedVersion, CancellationToken ct)
+    private static Version Order(string version) => Version.TryParse(version.Split('-')[0], out var parsed) ? parsed : new Version(0, 0);
+
+    /// <summary>The SHA-256 a downloaded release must have: ours for a checked release, GitHub's for one synced by hand.</summary>
+    internal static string RequiredDigest(string? version, string? publishedDigest, bool allowUnreviewed)
+    {
+        if (version is not null && ReviewedReleases.TryGetValue(version, out var pinned)) return pinned;
+        if (!allowUnreviewed) throw new InvalidOperationException($"Hachidori v{version ?? "?"} was not checked with this plugin version. Use “Sync Web UI” to install it anyway.");
+        var published = publishedDigest?.Trim() ?? string.Empty;
+        return published.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) && published["sha256:".Length..].Trim() is { Length: 64 } hex && hex.All(char.IsAsciiHexDigit)
+            ? hex.ToLowerInvariant() : throw new InvalidDataException("The Hachidori release has no SHA-256 digest to verify it with.");
+    }
+
+    private async Task<(string Version, string Dir)> DownloadFromGitHubAsync(string? wantedVersion, bool allowUnreviewed, CancellationToken ct)
     {
         var urls = wantedVersion is not null
             ? new[] { $"https://api.github.com/repos/{DefaultRepository}/releases/tags/{Uri.EscapeDataString(wantedVersion)}", $"https://api.github.com/repos/{DefaultRepository}/releases/tags/v{Uri.EscapeDataString(wantedVersion)}", $"https://api.github.com/repos/{DefaultRepository}/releases/latest" }
@@ -372,21 +399,19 @@ public sealed partial class HachidoriBundleManager : IDisposable
         if (string.IsNullOrWhiteSpace(downloadUrl)) throw new InvalidOperationException("Hachidori GitHub release has no Chrome bundle archive.");
         if (!IsAllowedGitHubDownloadUrl(downloadUrl)) throw new InvalidOperationException("Refused to download Hachidori Web bundle from an untrusted host.");
 
+        var tag = CleanVersion(release["tag_name"]?.ToString());
+        var expectedHex = RequiredDigest(tag, asset?["digest"]?.ToString(), allowUnreviewed);
+
         DiagnosticLog.Write("webview-bundle", $"Downloading Hachidori Web bundle from {downloadUrl}");
         using var zipResp = await http.GetAsync(downloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         zipResp.EnsureSuccessStatusCode();
         if (zipResp.RequestMessage?.RequestUri is { } finalUri && !IsAllowedGitHubDownloadUrl(finalUri.AbsoluteUri))
             throw new InvalidOperationException("Refused Hachidori Web bundle redirect to an untrusted host.");
         var zipBytes = await SafeIo.ReadBoundedBytesAsync(zipResp, MaxDownloadZipBytes, "Hachidori Web bundle archive exceeds maximum allowed size.", ct).ConfigureAwait(false);
-        var digest = asset?["digest"]?.ToString()?.Trim();
-        if (!string.IsNullOrEmpty(digest) && digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-        {
-            var actualHex = Convert.ToHexStringLower(SHA256.HashData(zipBytes));
-            if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(actualHex), Encoding.ASCII.GetBytes(digest["sha256:".Length..].Trim().ToLowerInvariant())))
-                throw new InvalidDataException("Downloaded Hachidori Web bundle failed SHA-256 digest verification.");
-        }
+        if (Convert.ToHexStringLower(SHA256.HashData(zipBytes)) != expectedHex)
+            throw new InvalidDataException("Downloaded Hachidori Web bundle failed SHA-256 digest verification.");
         using var ms = new MemoryStream(zipBytes);
-        return ExtractZipToVersions(ms, CleanVersion(release["tag_name"]?.ToString()));
+        return ExtractZipToVersions(ms, tag);
     }
 
     private (string Version, string Dir) ExtractZipToVersions(Stream zipStream, string? expectedVersion)

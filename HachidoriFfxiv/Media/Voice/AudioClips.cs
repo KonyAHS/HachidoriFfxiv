@@ -10,6 +10,9 @@ namespace HachidoriFfxiv.Media;
 /// <summary>How background music (BGM) is mixed with FFXIV voice lines on mined cards.</summary>
 public enum VoiceBgmMixMode { MatchInGame, CustomOstMix, VoiceOnly }
 
+/// <summary>Where a card's voice comes from: the game's own sound files, or a recording of what was heard.</summary>
+public enum VoiceSource { GameFiles, LiveRecording }
+
 /// <summary>Voice-line clips: detection, trimming, levelling, OST mixing, and Ogg Opus encoding.</summary>
 public static class AudioClips
 {

@@ -19,6 +19,7 @@ namespace HachidoriFfxiv;
 public sealed class Plugin : IDalamudPlugin
 {
     private const string Command = "/hachidori", LegacyCommand = "/hoshi";
+    private const int UpcomingLines = 8;
 
     private readonly WindowSystem windows = new("HachidoriFfxiv");
     private readonly Configuration config;
@@ -31,6 +32,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly TextPublisher publisher;
     private readonly PopupManager popups;
     private readonly WebViewPopupController webView;
+    private readonly StoryText story;
     private readonly MediaMiner media;
     private readonly MiningHighlightService highlights;
     private readonly StatsTracker stats;
@@ -45,6 +47,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly SearchWindow search;
     private readonly StatsWindow statsWindow;
     private readonly ConfigWindow configWindow;
+    private long storyLine;
 
     public Plugin(IDalamudPluginInterface pluginInterface)
     {
@@ -74,7 +77,8 @@ public sealed class Plugin : IDalamudPlugin
 
         (audio, fonts, capture, nativeHover) = (new AudioPlayer(config), new Fonts(config), new TextCapture(config), new NativeTextHover(config));
         (publisher, popups) = (new TextPublisher(config, capture), new PopupManager(config, service, audio, fonts));
-        media = new MediaMiner(config, capture, () => !string.IsNullOrWhiteSpace(config.AnkiConnectApiKey) ? config.AnkiConnectApiKey.Trim() : service.AnkiApiKey);
+        story = new StoryText(Path.Combine(cfgDir, "story-text.bin"));
+        media = new MediaMiner(config, capture, story, () => !string.IsNullOrWhiteSpace(config.AnkiConnectApiKey) ? config.AnkiConnectApiKey.Trim() : service.AnkiApiKey);
         highlights = new MiningHighlightService(
             new MiningHighlightSettings
             {
@@ -120,6 +124,7 @@ public sealed class Plugin : IDalamudPlugin
 
         (backlog, voicedBlur) = (new DialogueBacklog(config, capture, media, popups, service, audio, fonts, highlights), new VoicedDialogueBlurOverlay(config, media, popups));
         popups.OnVocabActionNotice = msg => backlog.ShowNotice(msg, 1.6);
+        popups.OnMiningNotice = webView.OnMiningNotice = (msg, seconds) => _ = DalamudServices.Framework.RunOnFrameworkThread(() => backlog.ShowNotice(msg, seconds));
         webView.AttachVocabActions(
             () => config.MiningHighlightEnabled && config.MiningHighlightShowKnownButton,
             () => config.MiningHighlightEnabled && config.MiningHighlightShowIgnoreButton,
@@ -185,6 +190,24 @@ public sealed class Plugin : IDalamudPlugin
     {
         stats.RecordLine(line.Source.ToString(), line.Speaker, line.Text, line.Time);
         if (line.Source is LineSource.Talk or LineSource.BattleTalk or LineSource.Manual) highlights.Prewarm(line.Text);
+        if (line.Source is LineSource.Talk or LineSource.BattleTalk) _ = FollowStoryAsync(line);
+    }
+
+    /// <summary>Splits the scene's next lines into words while this one is being read. They only go to the dictionary, never to an online service.</summary>
+    private async Task FollowStoryAsync(GameLine line)
+    {
+        Volatile.Write(ref storyLine, line.Id);
+        var prepare = config.PrepareUpcomingLines && config.TokenizedHover && (service.Link.Connected || offline?.Ready == true);
+        if (!prepare && !(config.TranslationEnabled && config.UseOfficialTranslation)) return;
+        try
+        {
+            foreach (var next in await story.AdvanceAsync(line.Text, prepare ? UpcomingLines : 0).ConfigureAwait(false))
+            {
+                if (Volatile.Read(ref storyLine) != line.Id) return;
+                await service.SegmentAsync(next).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) { DiagnosticLog.Write("story", $"Could not prepare the next lines: {ex.Message}", DiagLevel.Debug); }
     }
     private void OnChatLinesChanged(IReadOnlyList<string> lines) { if (config.TokenizedHover) foreach (var line in lines) _ = service.SegmentAsync(line); }
     private void Draw()
@@ -266,7 +289,7 @@ public sealed class Plugin : IDalamudPlugin
         service.WordMined -= highlights.RecordMined;
         highlights.UserWordListsChanged -= webView.NotifyVocabActionsChanged;
         nativeHover.ChatLinesChanged -= OnChatLinesChanged;
-        foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, kechimochiSync, stats, publisher, capture, nativeHover, gamepad, backlog, popups, highlights, media, audio, fonts, service, offline }) d?.Dispose();
+        foreach (IDisposable? d in new IDisposable?[] { configWindow, freezeFrame, voicedBlur, kechimochiSync, stats, publisher, capture, nativeHover, gamepad, backlog, popups, highlights, media, story, audio, fonts, service, offline }) d?.Dispose();
         DiagnosticLog.Milestone("plugin", "Plugin stopped.");
         DiagnosticLog.CaptureUnobservedTasks(false);
         DiagnosticLog.Forward = null;

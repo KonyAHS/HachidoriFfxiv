@@ -24,6 +24,13 @@ below. `native/compat/hdw_libcxx_sort.hpp` reproduces Emscripten's libc++
 newer Emscripten changes those algorithms, tied results will differ in the
 parity check until the header follows.
 
+Automatic updates of the popup UI only install Hachidori releases listed in
+`ReviewedReleases` in `HachidoriFfxiv/WebView/HachidoriBundleManager.cs`. After
+checking a new release's changes, add its version and the SHA-256 of its
+`hachidori-chrome.zip` there. The managed FFmpeg build is pinned the same way in
+`HachidoriFfxiv/Host/Ffmpeg.cs`, and GitHub Actions are pinned to commits in
+`.github/workflows`; update the hash and the version comment together.
+
 The offline checks in `-Verify` run without a host (regression checks in
 `tests/HachidoriFfxiv.Checks`, architectural hygiene checks in
 `tests/HachidoriFfxiv.ArchCheck`, and release-notes validation via

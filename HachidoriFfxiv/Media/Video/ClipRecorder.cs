@@ -44,15 +44,17 @@ public readonly record struct LineClipStopInfo(bool Ended, long? EndTicks);
 /// <summary>Memory and frame-rate budget helpers for whole-line animated clips.</summary>
 public static class ClipBudget
 {
-    public const long MaxWholeLineClipBytes = 192L * 1024 * 1024, MaxCachedRawClipBytes = 320L * 1024 * 1024;
+    public const long MaxWholeLineClipBytes = 192L * 1024 * 1024, MaxCachedRawClipBytes = 96L * 1024 * 1024;
     public const int MaxWholeLineClipFrames = 160, MinWholeLineClipFrames = 24;
     public const double VoiceEndSettleSeconds = 0.5;
 
     public static int ClampMaxSeconds(int seconds) => Math.Clamp(seconds, 5, 30);
 
-    public static int MaxFramesFor(int width, int height)
+    /// <summary>Frame limit for uncompressed frames of this size.</summary>
+    public static int MaxFramesFor(int width, int height) => MaxFramesFor((long)Math.Max(1, width) * Math.Max(1, height) * 4L);
+
+    public static int MaxFramesFor(long frameBytes)
     {
-        var frameBytes = (long)Math.Max(1, width) * Math.Max(1, height) * 4L;
         return Math.Clamp((int)Math.Min(int.MaxValue, MaxWholeLineClipBytes / Math.Max(1L, frameBytes)), MinWholeLineClipFrames, MaxWholeLineClipFrames) & ~1;
     }
 
@@ -107,7 +109,7 @@ public sealed class WholeLineClipRecorder(long ticksPerSecond = 0)
 
     public void AccumulateUniqueStats(HashSet<GifFrame> seen, ref int count, ref long bytes)
     {
-        if (active) foreach (var (_, f) in frames) if (seen.Add(f)) { count++; bytes += f.Rgba.Length; }
+        if (active) foreach (var (_, f) in frames) if (seen.Add(f)) { count++; bytes += f.Data.Length; }
     }
 
     public void Clear() { ReleaseAllFrames(); (active, lineId, startTicks, maxEndTicks, stride, sampleIndex) = (false, 0, 0, 0, 1, 0); }
@@ -123,7 +125,7 @@ public sealed class WholeLineClipRecorder(long ticksPerSecond = 0)
         if (frames.Count > 0 && (frames[^1].Frame.Width != frame.Width || frames[^1].Frame.Height != frame.Height)) { ReleaseAllFrames(); stride = 1; sampleIndex = 0; }
         var idx = sampleIndex++;
         if (idx % stride != 0) return;
-        if (frames.Count >= ClipBudget.MaxFramesFor(frame.Width, frame.Height))
+        if (frames.Count >= ClipBudget.MaxFramesFor(frame.Data.Length))
         {
             var write = 0;
             for (var read = 0; read < frames.Count; read++)

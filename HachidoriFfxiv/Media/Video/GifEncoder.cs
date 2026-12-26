@@ -1,8 +1,11 @@
 namespace HachidoriFfxiv.Media;
 
-/// <summary>One RGBA frame: rows of Width × 4 bytes from the start of the array.</summary>
-public sealed record GifFrame(byte[] Rgba, int Width, int Height)
+/// <summary>One frame, as RGBA rows of Width × 4 bytes from the start of the array or as a JPEG (<see cref="JpegFrames"/>).</summary>
+public sealed record GifFrame(byte[] Data, int Width, int Height, bool IsJpeg = false)
 {
+    /// <summary>The pixels. A JPEG is decoded on every read, so keep the result while working on a frame.</summary>
+    public byte[] Rgba => IsJpeg ? JpegFrames.Decode(Data, Width, Height) : Data;
+
     private Action<byte[]>? returnToPool;
     private int refCount;
 
@@ -24,7 +27,7 @@ public sealed record GifFrame(byte[] Rgba, int Width, int Height)
     {
         if (returnToPool is null) return;
         if (Interlocked.Decrement(ref refCount) == 0)
-            Interlocked.Exchange(ref returnToPool, null)?.Invoke(Rgba);
+            Interlocked.Exchange(ref returnToPool, null)?.Invoke(Data);
     }
 }
 
@@ -56,8 +59,9 @@ public static class GifEncoder
         foreach (var frame in frames)
         {
             if (frame.Width != width || frame.Height != height) throw new ArgumentException("All frames must be the same size.", nameof(frames));
-            var palCount = BuildPalette(frame.Rgba, pixelCount * 4, histogram, colors, boxes, palR, palG, palB);
-            Index(frame, palCount, palR, palG, palB, lookup, indices);
+            var rgba = frame.Rgba;
+            var palCount = BuildPalette(rgba, pixelCount * 4, histogram, colors, boxes, palR, palG, palB);
+            Index(rgba, width, height, palCount, palR, palG, palB, lookup, indices);
 
             w.Write([0x21, 0xF9, 0x04, 0x04]);
             w.Write(delay);
@@ -166,11 +170,9 @@ public static class GifEncoder
         return palCount;
     }
 
-    private static void Index(GifFrame frame, int palCount, int[] palR, int[] palG, int[] palB, short[] lookup, byte[] indices)
+    private static void Index(byte[] rgba, int width, int height, int palCount, int[] palR, int[] palG, int[] palB, short[] lookup, byte[] indices)
     {
         Array.Fill(lookup, (short)-1);
-        var rgba = frame.Rgba;
-        int width = frame.Width, height = frame.Height;
         for (var y = 0; y < height; y++)
         {
             int rowPix = y * width, bayerRow = (y & 3) * 4;

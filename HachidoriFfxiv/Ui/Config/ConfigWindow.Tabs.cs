@@ -22,13 +22,14 @@ public sealed partial class ConfigWindow
             FlowCheckbox("Speech bubbles", () => config.NativeSpeechBubbleHover, v => config.NativeSpeechBubbleHover = v, 18 * scale);
             ImGui.Spacing();
             ConfigStyle.KeySetting(() => S("scan-mod"));
-            S("freeze-key");
             if (!Advanced) return;
             AdvancedDivider();
+            S("freeze-key");
             ConfigStyle.Grid("##popup-scan-adv", 200f,
                 () => { Checkbox("Whole-word hover (tokenizer)", () => config.TokenizedHover, v => config.TokenizedHover = v); Checkbox("Japanese characters only", () => config.ScanOnlyJapanese, v => config.ScanOnlyJapanese = v); },
                 () => { Checkbox("Other native windows (exp.)", () => config.NativeOtherTextHover, v => config.NativeOtherTextHover = v); Checkbox("Personal dictionary", () => config.UsePersonalDictionary, v => config.UsePersonalDictionary = v); });
             ImGui.Spacing();
+            if (config.TokenizedHover) S("prepare-next");
             S("scan-len", "max-res", "max-depth");
             Checkbox("Show hover target boxes (debug)", () => config.NativeHoverDebug, v => config.NativeHoverDebug = v);
             if (config.NativeHoverDebug) { ImGui.TextDisabled($"Targets under mouse: {nativeHover.RegionCount}"); if (nativeHover.LastError is { } err) ImGui.TextWrapped(err); }
@@ -37,13 +38,15 @@ public sealed partial class ConfigWindow
         ConfigStyle.Card("popup-look", "Look, Renderer & Size", () =>
         {
             ConfigStyle.KeySetting(() => S("renderer"));
-            if (config.FollowHachidoriTheme) S("theme", "variant");
+            if (config.FollowHachidoriTheme) S("theme");
             DrawRendererStatus();
-            ConfigStyle.SubHeading("Size & Opacity", ConfigStyle.Secondary);
-            S("pop-w", "pop-h", "pop-font");
-            if (!config.FollowHachidoriTheme || !config.FollowHachidoriOpacity) S("pop-alpha");
+            ConfigStyle.SubHeading("Size", ConfigStyle.Secondary);
+            S("pop-font");
             if (!Advanced) return;
             AdvancedDivider();
+            if (config.FollowHachidoriTheme) S("variant");
+            S("pop-w", "pop-h");
+            if (!config.FollowHachidoriTheme || !config.FollowHachidoriOpacity) S("pop-alpha");
             S("hide-delay");
             Checkbox("Hide popup when mouse leaves", () => config.AutoHideRootPopup, v => config.AutoHideRootPopup = v);
             if (!config.FollowHachidoriTheme) return;
@@ -55,15 +58,15 @@ public sealed partial class ConfigWindow
         ConfigStyle.Card("popup-contents", "Contents & Audio", () =>
         {
             ConfigStyle.Grid("##popup-contents-grid", 180f,
-                () => { Checkbox("Frequencies", () => config.ShowFrequencies, v => config.ShowFrequencies = v); Checkbox("Dictionary names", () => config.ShowDictionaryNames, v => config.ShowDictionaryNames = v); },
-                () => { Checkbox("Pitch accent", () => config.ShowPitchAccent, v => config.ShowPitchAccent = v); ConfigStyle.KeySetting(() => Checkbox("Auto-play audio", () => config.AutoPlayAudio, v => config.AutoPlayAudio = v)); });
+                () => { Checkbox("Frequencies", () => config.ShowFrequencies, v => config.ShowFrequencies = v); Checkbox("Pitch accent", () => config.ShowPitchAccent, v => config.ShowPitchAccent = v); },
+                () => ConfigStyle.KeySetting(() => Checkbox("Auto-play audio", () => config.AutoPlayAudio, v => config.AutoPlayAudio = v)));
             ImGui.Spacing();
             S("audio-vol");
             if (!Advanced) return;
             AdvancedDivider();
             ConfigStyle.Grid("##popup-adv-grid", 180f,
-                () => { Checkbox("Deinflection trace", () => config.ShowInflections, v => config.ShowInflections = v); Checkbox("Definition tags", () => config.ShowDefinitionTags, v => config.ShowDefinitionTags = v); Checkbox("Attribution", () => config.ShowAttribution, v => config.ShowAttribution = v); },
-                () => { Checkbox("Lookup counts", () => config.ShowLookupCounts, v => config.ShowLookupCounts = v); Checkbox("Honour lookup blur", () => config.HonourDefinitionBlur, v => config.HonourDefinitionBlur = v); });
+                () => { Checkbox("Dictionary names", () => config.ShowDictionaryNames, v => config.ShowDictionaryNames = v); Checkbox("Deinflection trace", () => config.ShowInflections, v => config.ShowInflections = v); Checkbox("Definition tags", () => config.ShowDefinitionTags, v => config.ShowDefinitionTags = v); },
+                () => { Checkbox("Attribution", () => config.ShowAttribution, v => config.ShowAttribution = v); Checkbox("Lookup counts", () => config.ShowLookupCounts, v => config.ShowLookupCounts = v); Checkbox("Honour lookup blur", () => config.HonourDefinitionBlur, v => config.HonourDefinitionBlur = v); });
         }, ConfigStyle.Primary);
     }
 
@@ -93,38 +96,31 @@ public sealed partial class ConfigWindow
         {
             ConfigStyle.KeySetting(() => S("visual-cap"));
             if (media.Frames.Error is { } frameErr) ImGui.TextColored(ConfigStyle.Emphasis, frameErr);
-            if (config.CaptureGif)
+            var usingGifFallback = config.AnimationFormat == AnimationFormat.Gif;
+            if (config.CaptureGif && !usingGifFallback)
             {
                 using var indent = ImRaii.PushIndent();
-                var keepStill = !config.GifReplacesScreenshot;
-                if (ImGui.Checkbox("Also keep still screenshot (uses separate GIF field)", ref keepStill)) { config.GifReplacesScreenshot = !keepStill; config.Save(); }
-                S("gif-whole");
-                var usingGifFallback = config.AnimationFormat == AnimationFormat.Gif;
-                if (!usingGifFallback)
+                var ffmpeg = media.FfmpegPath;
+                var caps = ffmpeg is null ? default : Ffmpeg.Capabilities(ffmpeg);
+                if (!(config.AnimationFormat == AnimationFormat.Avif ? caps.Av1 is not null : caps.Webp))
                 {
-                    var ffmpeg = media.FfmpegPath;
-                    var caps = ffmpeg is null ? default : Ffmpeg.Capabilities(ffmpeg);
-                    if (!(config.AnimationFormat == AnimationFormat.Avif ? caps.Av1 is not null : caps.Webp))
+                    usingGifFallback = ffmpeg is null || !caps.Webp;
+                    ImGui.TextColored(ConfigStyle.Emphasis, ffmpeg is null ? "FFmpeg not found — saving GIF until installed." : "Installed FFmpeg lacks AV1/WebP support — falling back.");
+                    if (ffmpeg is null)
                     {
-                        usingGifFallback = ffmpeg is null || !caps.Webp;
-                        ImGui.TextColored(ConfigStyle.Emphasis, ffmpeg is null ? "FFmpeg not found — saving GIF until installed." : "Installed FFmpeg lacks AV1/WebP support — falling back.");
-                        if (ffmpeg is null)
-                        {
-                            var dlLabel = ffmpegDownloading ? "Downloading…" : "Download FFmpeg";
-                            UiLayout.FlowSameLine(UiLayout.ButtonWidth(dlLabel), 8 * scale);
-                            using (ImRaii.Disabled(ffmpegDownloading)) if (ConfigStyle.AccentButton(dlLabel, ConfigStyle.Emphasis)) StartManagedFfmpegDownload();
-                        }
+                        var dlLabel = ffmpegDownloading ? "Downloading…" : "Download FFmpeg";
+                        UiLayout.FlowSameLine(UiLayout.ButtonWidth(dlLabel), 8 * scale);
+                        using (ImRaii.Disabled(ffmpegDownloading)) if (ConfigStyle.AccentButton(dlLabel, ConfigStyle.Emphasis)) StartManagedFfmpegDownload();
                     }
-                    else if (Advanced) ImGui.TextDisabled($"FFmpeg: {ffmpeg}");
                 }
-                if (config.GifWholeLine && usingGifFallback) ImGui.TextColored(ConfigStyle.Emphasis, "Full-line GIFs can be large (10–25 MB) — AVIF or WebP with FFmpeg is recommended.");
+                else if (Advanced) ImGui.TextDisabled($"FFmpeg: {ffmpeg}");
             }
 
             ImGui.Spacing();
             ConfigStyle.KeySetting(() => S("sent-audio"));
             if (config.RecordVoiceLines)
             {
-                if (!PlatformInfo.Current.SupportsProcessAudioLoopback && media.Voices.HooksActive) ImGui.TextColored(ConfigStyle.Good, "Extracting clean dialogue + OST directly from FFXIV files (no background app bleed).");
+                if (media.Recorder is null && media.Voices.HooksActive) ImGui.TextColored(ConfigStyle.Good, "Voice and music come from FFXIV's own files; nothing is recorded.");
                 else if (media.Recorder is { } rec)
                 {
                     if (rec.Error is { } audioErr) ImGui.TextColored(ConfigStyle.Emphasis, audioErr);
@@ -136,37 +132,52 @@ public sealed partial class ConfigWindow
             if (config.TtsMode != TtsMode.Off)
             {
                 using var indent = ImRaii.PushIndent();
-                S("tts-url", "tts-spk");
-                if (config.TtsMode == TtsMode.Custom) Toggle("POST JSON {text, speaker}", config.TtsPost, v => config.TtsPost = v);
-                S("tts-ost");
-                if (config.TtsInjectOst)
-                {
-                    S("tts-ost-balance");
-                    if (config.TtsOstBalance == TtsOstBalance.Custom) S("tts-ost-vol");
-                    if (config.TtsOstBalance == TtsOstBalance.MatchInGame) DrawInGameMixStatus(forTts: true);
-                    if (Advanced) { if (config.TtsOstBalance != TtsOstBalance.MatchInGame) S("tts-ost-mute"); DrawCurrentOstStatus(); }
-                }
+                if (config.TtsMode == TtsMode.Custom) S("tts-url");
+                S("tts-spk");
                 if (ImGui.SmallButton("Preview")) { mediaTest = "Speaking…"; _ = PreviewTtsAsync(); }
                 HelpMarker("Plays a sample line exactly as it would be saved on a card, mixed with the music playing now. The game's own music keeps playing alongside it.");
             }
 
-            ImGui.Spacing(); S("anki-toast");
             if (!Advanced) return;
             AdvancedDivider();
             if (config.CaptureScreenshot) S("shot-w", "shot-q");
-            if (config.CaptureGif) { if (config.GifWholeLine) S("gif-max-s"); S("avif-crf", "webp-q", "ffmpeg"); }
+            if (config.CaptureGif)
+            {
+                var keepStill = !config.GifReplacesScreenshot;
+                if (ImGui.Checkbox("Also keep still screenshot (uses separate GIF field)", ref keepStill)) { config.GifReplacesScreenshot = !keepStill; config.Save(); }
+                S("gif-whole");
+                if (config.GifWholeLine && usingGifFallback) ImGui.TextColored(ConfigStyle.Emphasis, "Full-line GIFs can be large (10–25 MB) — AVIF or WebP with FFmpeg is recommended.");
+                if (config.GifWholeLine) S("gif-max-s");
+                S("avif-crf", "webp-q", "ffmpeg");
+            }
             if (config.RecordVoiceLines)
             {
-                S("voice-mix");
+                S("voice-src", "voice-mix");
                 if (config.VoiceBgmMixMode == VoiceBgmMixMode.CustomOstMix) { using var indent = ImRaii.PushIndent(); S("voice-ost-vol", "voice-ost-mute"); }
                 DrawInGameMixStatus(); S("voice-ratio", "max-line-s");
             }
+            if (config.TtsMode != TtsMode.Off)
+            {
+                if (config.TtsMode == TtsMode.Voicevox) S("tts-url");
+                if (config.TtsMode == TtsMode.Custom) Toggle("POST JSON {text, speaker}", config.TtsPost, v => config.TtsPost = v);
+                S("tts-ost");
+                if (config.TtsInjectOst)
+                {
+                    using var indent = ImRaii.PushIndent();
+                    S("tts-ost-balance");
+                    if (config.TtsOstBalance == TtsOstBalance.Custom) S("tts-ost-vol");
+                    if (config.TtsOstBalance == TtsOstBalance.MatchInGame) DrawInGameMixStatus(forTts: true);
+                    else S("tts-ost-mute");
+                    DrawCurrentOstStatus();
+                }
+            }
+            S("anki-toast");
         }, ConfigStyle.Primary, subtitle: "What gets attached when you mine a word from a popup.", defaultOpen: !keepGsm);
 
         ConfigStyle.Card("mining-anki-map", "Anki Card Mapping", () =>
         {
             ankiMapper.Draw(Advanced, source);
-            if (Advanced) { AdvancedDivider(); S("anki-url", "anki-key"); }
+            if (Advanced) { ConfigStyle.SubHeading("AnkiConnect", ConfigStyle.Secondary); S("anki-url", "anki-key"); }
         }, ConfigStyle.Primary, ankiMapper.Connected ? "READY" : "OFFLINE", ankiMapper.Connected ? ConfigStyle.Good : ConfigStyle.Emphasis, defaultOpen: !keepGsm);
 
         var hlPill = !config.MiningHighlightEnabled ? "OFF"
@@ -219,10 +230,13 @@ public sealed partial class ConfigWindow
             else ImGui.TextDisabled("Not synced yet (syncs automatically via AnkiConnect)");
         }
 
-        // 2. Display & Filtering
-        ConfigStyle.SubHeading("Display & Filtering", ConfigStyle.Secondary);
+        // 2. Display
         S("hl-mode", "hl-style");
-        ImGui.Spacing();
+
+        if (!Advanced) return;
+        AdvancedDivider();
+
+        ConfigStyle.SubHeading("Filtering & Scope", ConfigStyle.Secondary);
         ConfigStyle.Grid("##hl-display-grid", 220f,
             () =>
             {
@@ -238,12 +252,9 @@ public sealed partial class ConfigWindow
                 Toggle("Highlight in menus & other UI", config.MiningHighlightMenus, v => config.MiningHighlightMenus = v);
                 HelpMarker("Also underline/highlight unknown words in open menus, quest logs, and tooltips. Controller auto-focus still ignores random menus.");
                 Toggle("Highlight in chat log", config.MiningHighlightChat, v => config.MiningHighlightChat = v);
-                Toggle("Auto-focus in controller mode", config.ControllerAutoFocusMiningTarget, v => config.ControllerAutoFocusMiningTarget = v);
-                HelpMarker("Automatically jumps the controller cursor to the first i+1 or unknown word when entering controller mode. Only targets dialogue, subtitles, battle talk, speech bubbles, or backlog — never random menus.");
             });
 
-        // 3. Popup Buttons & Keybinds
-        ConfigStyle.SubHeading("Popup Actions & Keybinds", ConfigStyle.Secondary);
+        ConfigStyle.SubHeading("Popup Actions & Sync", ConfigStyle.Secondary);
         ConfigStyle.Grid("##hl-actions-grid", 220f,
             () =>
             {
@@ -263,22 +274,10 @@ public sealed partial class ConfigWindow
                 }
             });
         ImGui.Spacing();
-        S("hl-known-key", "hl-ignore-key");
-        if (ImGui.SmallButton("Configure controller buttons…##hl-ctrl-binds")) pendingSelectTab = KeybindsTabName;
-        UiLayout.Tooltip("Bind Mark word known and Ignore word to controller buttons in Keybinds → Controller Mode.");
+        if (ImGui.SmallButton("Configure vocabulary keybinds & controller…##hl-ctrl-binds")) pendingSelectTab = KeybindsTabName;
+        UiLayout.Tooltip("Configure Mark known / Ignore keybinds, controller buttons, and controller auto-focus in the Keybinds tab.");
 
-        // 4. Local Word Lists (only visible when non-empty)
-        if (highlights is { KnownWordCount: > 0 } && Section("hl-known-list", $"Marked known locally ({highlights.KnownWordCount})", defaultOpen: false))
-        {
-            DrawRemovableWordChips("hl-kn", highlights.GetKnownWords(), scale, w => highlights.UnmarkWordKnown(w), highlights.ClearKnownWords, "Clear all known words");
-        }
-        if (highlights is { IgnoredWordCount: > 0 } && Section("hl-ignored-list", $"Ignored words ({highlights.IgnoredWordCount})", defaultOpen: false))
-        {
-            DrawRemovableWordChips("hl-ign", highlights.GetIgnoredWords(), scale, w => highlights.UnignoreWord(w), highlights.ClearIgnoredWords, "Clear all ignored words");
-        }
-
-        if (!Advanced) return;
-        AdvancedDivider();
+        ImGui.Spacing();
         if (usesJiten) S("jiten-url");
         if (usesAnki) S("anki-known-q");
         S("hl-max-freq");
@@ -301,6 +300,10 @@ public sealed partial class ConfigWindow
                 DrawHighlightColorPicker("Unknown word color", () => config.MiningHighlightUnknownColor, v => config.MiningHighlightUnknownColor = v, Defaults.MiningHighlightUnknownColor);
                 if (config.MiningHighlightLearning) DrawHighlightColorPicker("Learning color", () => config.MiningHighlightLearningColor, v => config.MiningHighlightLearningColor = v, Defaults.MiningHighlightLearningColor);
             });
+        if (highlights is { KnownWordCount: > 0 } && Section("hl-known-list", $"Marked known locally ({highlights.KnownWordCount})", defaultOpen: false))
+            DrawRemovableWordChips("hl-kn", highlights.GetKnownWords(), scale, w => highlights.UnmarkWordKnown(w), highlights.ClearKnownWords, "Clear all known words");
+        if (highlights is { IgnoredWordCount: > 0 } && Section("hl-ignored-list", $"Ignored words ({highlights.IgnoredWordCount})", defaultOpen: false))
+            DrawRemovableWordChips("hl-ign", highlights.GetIgnoredWords(), scale, w => highlights.UnignoreWord(w), highlights.ClearIgnoredWords, "Clear all ignored words");
         ImGui.Spacing();
         if (ImGui.SmallButton("Clear highlight cache")) { highlights?.ClearCache(); jitenTest = "Cleared cached Jiten/highlight parses."; jitenTestError = false; }
         if (highlights is not null) { ImGui.SameLine(0, 8 * scale); ImGui.TextDisabled($"{highlights.CachedParseCount} cached · {highlights.Anki.SessionMinedCount} mined · {highlights.KnownWordCount} known · {highlights.IgnoredWordCount} ignored"); }
@@ -344,10 +347,10 @@ public sealed partial class ConfigWindow
         ConfigStyle.KeySetting(() => Toggle("Enable AI sentence translation", config.TranslationEnabled, v => config.TranslationEnabled = v));
         if (!config.TranslationEnabled) return;
         using var indent = ImRaii.PushIndent();
-        S("tl-prov");
+        S("tl-official", "tl-prov");
         var s = media.Translator.Settings(config.TranslationProvider);
         var cli = config.TranslationProvider is TranslationProvider.Codex or TranslationProvider.ClaudeCode;
-        if (cli) ImGui.TextColored(ConfigStyle.Muted, config.TranslationProvider == TranslationProvider.Codex ? "Uses your local `codex exec` login (read-only)." : "Uses your local `claude -p` login (no tools).");
+        if (cli) ImGui.TextColored(ConfigStyle.Muted, config.TranslationProvider == TranslationProvider.Codex ? "Uses your local `codex exec` login, without tools or your own Codex settings." : "Uses your local `claude -p` login (no tools).");
         else if (config.TranslationProvider is not (TranslationProvider.Ollama or TranslationProvider.LmStudio)) TextInput("API key", () => s.ApiKey, v => s.ApiKey = v, 512, 240f, 110f, flags: ImGuiInputTextFlags.Password);
         if (config.TranslationProvider != TranslationProvider.DeepL) TextInput("Model", () => s.Model, v => s.Model = v, 256, 240f, 110f, cli ? "blank: CLI default" : "");
         if (ImGui.SmallButton("Test translation")) { mediaTest = "Translating…"; _ = TestTranslationAsync(); }
@@ -382,13 +385,15 @@ public sealed partial class ConfigWindow
             ConfigStyle.KeySetting(() => Checkbox("Blur dialogue box when voiced", () => config.BlurVoicedDialogue, v => config.BlurVoicedDialogue = v));
             if (!config.BlurVoicedDialogue) return;
             using var indent = ImRaii.PushIndent();
+            Checkbox("Reveal on mouse hover", () => config.VoicedBlurRevealOnHover, v => config.VoicedBlurRevealOnHover = v);
+            FlowCheckbox("Reveal when voice finishes", () => config.VoicedBlurRevealAfterVoice, v => config.VoicedBlurRevealAfterVoice = v, 14 * scale);
+            if (!Advanced) return;
+            AdvancedDivider();
             ConfigStyle.Grid("##reader-blur-flags", 210f,
-                () => { S("blur-nonspk"); Checkbox("Include battle talk", () => config.VoicedBlurIncludeBattleTalk, v => config.VoicedBlurIncludeBattleTalk = v); },
-                () => { Checkbox("Reveal on mouse hover", () => config.VoicedBlurRevealOnHover, v => config.VoicedBlurRevealOnHover = v); Checkbox("Reveal when voice finishes", () => config.VoicedBlurRevealAfterVoice, v => config.VoicedBlurRevealAfterVoice = v); });
+                () => S("blur-nonspk"),
+                () => Checkbox("Include battle talk", () => config.VoicedBlurIncludeBattleTalk, v => config.VoicedBlurIncludeBattleTalk = v));
             ImGui.Spacing();
-            S("blur-str", "blur-alpha", "ctrl-blur-b");
-            if (config.ControllerBlurToggleButton != GamepadButtons.None) { using var blurIndent = ImRaii.PushIndent(); S("ctrl-blur-a"); }
-            if (Advanced) { AdvancedDivider(); S("blur-excl"); }
+            S("blur-str", "blur-alpha", "blur-excl");
         }, ConfigStyle.Primary, config.BlurVoicedDialogue ? "BLUR ON" : config.ShowVoiceFinishedIndicator ? "INDICATOR" : "OFF",
             config.BlurVoicedDialogue ? ConfigStyle.Good : config.ShowVoiceFinishedIndicator ? ConfigStyle.Secondary : ConfigStyle.Muted,
             "Visual voice-finished indicator and optional dialogue blur for listening practice (/hachidori blur).");
@@ -396,27 +401,28 @@ public sealed partial class ConfigWindow
         ConfigStyle.Card("reader-overlay", "Reader Overlay", () =>
         {
             ConfigStyle.KeySetting(() => Checkbox("Enable reader overlay", () => config.ReaderEnabled, v => config.ReaderEnabled = v));
-            FlowCheckbox("Only during dialogue", () => config.ReaderAutoShowWithDialogue, v => config.ReaderAutoShowWithDialogue = v, 14 * scale);
-            FlowCheckbox("Show history", () => config.ReaderShowHistory, v => config.ReaderShowHistory = v, 14 * scale);
             ImGui.Spacing();
             S("rdr-anchor", "rdr-font");
             if (!Advanced) return;
             AdvancedDivider();
+            Checkbox("Only during dialogue", () => config.ReaderAutoShowWithDialogue, v => config.ReaderAutoShowWithDialogue = v);
+            FlowCheckbox("Show history", () => config.ReaderShowHistory, v => config.ReaderShowHistory = v, 14 * scale);
             Checkbox("Lock window", () => config.ReaderLocked, v => config.ReaderLocked = v);
             FlowCheckbox("Hide text until hovered", () => config.ReaderHideUntilHovered, v => config.ReaderHideUntilHovered = v, 14 * scale);
             S("rdr-alpha");
         }, ConfigStyle.Primary, config.ReaderEnabled ? "ON" : "OFF", config.ReaderEnabled ? ConfigStyle.Good : ConfigStyle.Muted);
 
-        ConfigStyle.Card("reader-capture", "Captured Text & Player Name", () =>
+        ConfigStyle.Card("reader-capture", "Player Name & Captured Text", () =>
         {
+            Checkbox("Read character name as katakana", () => config.KatakanaPlayerName, v => config.KatakanaPlayerName = v);
+            if (!Advanced) return;
+            if (config.KatakanaPlayerName) { using var indent = ImRaii.PushIndent(); S("pname-kana"); }
+            AdvancedDivider();
             ConfigStyle.SubHeading("Capture Sources", ConfigStyle.Secondary);
             Checkbox("Dialogue & cutscenes", () => config.CaptureTalk, v => config.CaptureTalk = v);
             FlowCheckbox("Battle talk", () => config.CaptureBattleTalk, v => config.CaptureBattleTalk = v, 14 * scale);
             FlowCheckbox("Chat", () => config.CaptureChat, v => config.CaptureChat = v, 14 * scale);
-            ConfigStyle.SubHeading("Character Name", ConfigStyle.Secondary);
-            Checkbox("Read character name as katakana", () => config.KatakanaPlayerName, v => config.KatakanaPlayerName = v);
-            if (Advanced && config.KatakanaPlayerName) { using var indent = ImRaii.PushIndent(); S("pname-kana"); }
-            if (!Advanced || !Section("capture-channels", "Captured Chat Channels", defaultOpen: false)) return;
+            if (!Section("capture-channels", "Captured Chat Channels", defaultOpen: false)) return;
             using var disabled = ImRaii.Disabled(!config.CaptureChat);
             using var tbl = ImRaii.Table("##chat-channels-grid", UiLayout.FitColumns(UiLayout.CurrentContentRightScreenX - ImGui.GetCursorScreenPos().X, 3, 165f, 6f * scale), ImGuiTableFlags.SizingStretchSame);
             if (!tbl.Success) return;
@@ -446,7 +452,7 @@ public sealed partial class ConfigWindow
         ConfigStyle.PresetTileRow(150f,
             ("##perf-low", "Low / Steam Deck", $"Built-in UI · No anim.\nSmall caches (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.Low, supportsWv, aspect).TotalMb} MB).", detected == PerformancePreset.Low, () => ApplyPerf(PerformancePreset.Low, "Applied Low / Steam Deck performance preset.")),
             ("##perf-bal", "Balanced", $"On-demand clips.\nBalanced (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.Balanced, supportsWv, aspect).TotalMb} MB).", detected == PerformancePreset.Balanced, () => ApplyPerf(PerformancePreset.Balanced, "Applied Balanced performance preset.")),
-            ("##perf-high", "High / Instant", $"Pre-encoded clips.\nFast mine (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.High, supportsWv, aspect).TotalMb} MB).", detected == PerformancePreset.High, () => ApplyPerf(PerformancePreset.High, "Applied High / Instant performance preset.")));
+            ("##perf-high", "High / Instant", $"Larger clips and caches.\nQuality (~{PerformancePresets.EstimateForPreset(config, PerformancePreset.High, supportsWv, aspect).TotalMb} MB).", detected == PerformancePreset.High, () => ApplyPerf(PerformancePreset.High, "Applied High / Instant performance preset.")));
     }
 
     private void DrawPerformanceTab()
@@ -471,9 +477,9 @@ public sealed partial class ConfigWindow
             if (ConfigStyle.AccentButton("Clear All Caches Now", ConfigStyle.Emphasis)) { service.ClearCache(); media.ClearCaches(); highlights?.ClearCache(); resetNotice.Set("Cleared lookup, audio, screenshot, voice replay, clip, and highlight caches."); }
         }, ConfigStyle.Primary, $"~{est.TotalMb} MB EST.", ConfigStyle.Secondary);
 
-        ConfigStyle.Card("perf-quick", "Quick Performance Controls", () =>
+        if (!Advanced) return;
+        ConfigStyle.Card("perf-quick", "Manual Performance Controls (Advanced)", () =>
         {
-            ConfigStyle.KeySetting(() => S("renderer"));
             ConfigStyle.KeySetting(() => S("clip-mode"));
             ImGui.Spacing();
             Toggle("Cache line screenshots", config.CacheLineScreenshots, v => { config.CacheLineScreenshots = v; media.ApplyPerformanceSettings(); });
@@ -481,7 +487,6 @@ public sealed partial class ConfigWindow
             Toggle("Cache voice replays", config.CacheReplayAudio, v => { config.CacheReplayAudio = v; media.ApplyPerformanceSettings(); });
         }, ConfigStyle.Primary);
 
-        if (!Advanced) return;
         ConfigStyle.Card("perf-adv-caches", "Cache Sizes & Buffer Limits (Advanced)", () =>
         {
             ConfigStyle.SubHeading("Dictionary & Pronunciation Caches", ConfigStyle.Secondary);
@@ -538,20 +543,6 @@ public sealed partial class ConfigWindow
         if (!config.PublishEnabled) return;
         using var indent = ImRaii.PushIndent();
 
-        var preset = Array.FindIndex(PublishPresets, p => p.Talk == config.PublishTalk && p.Battle == config.PublishBattleTalk && p.Popups == config.PublishPopups && p.Chat == config.PublishChat);
-        var custom = preset < 0 || customPublishSources;
-        Combo("Feed scope", custom ? PublishPresets.Length : preset, PublishPresets.Select(static p => p.Name).Append("Custom").ToArray(), sel =>
-        {
-            if (!(customPublishSources = sel >= PublishPresets.Length)) { var p = PublishPresets[sel]; (config.PublishTalk, config.PublishBattleTalk, config.PublishPopups, config.PublishChat) = (p.Talk, p.Battle, p.Popups, p.Chat); Changed(true); }
-        }, 240f, 120f);
-        if (Advanced || custom)
-        {
-            ConfigStyle.Grid("##gsm-sources-grid", 180f,
-                () => { Checkbox("Dialogue & subtitles", () => config.PublishTalk, v => config.PublishTalk = v); Checkbox("Popups & choices", () => config.PublishPopups, v => config.PublishPopups = v); },
-                () => { Checkbox("Battle talk", () => config.PublishBattleTalk, v => config.PublishBattleTalk = v); Checkbox("Chat", () => config.PublishChat, v => config.PublishChat = v); });
-        }
-        Checkbox("Prepend speaker name", () => config.PublishSpeaker, v => config.PublishSpeaker = v);
-
         var portIdx = Array.FindIndex(PublishPorts, p => p.Port == config.PublishPort);
         var customPort = portIdx < 0 || customPublishPort;
         Combo("WebSocket slot", customPort ? PublishPorts.Length : portIdx, PublishPorts.Select(static p => $"{p.Name} ({p.Port})").Append("Custom").ToArray(), sel =>
@@ -563,6 +554,19 @@ public sealed partial class ConfigWindow
         if (publisher.Error is { } error) ImGui.TextColored(ConfigStyle.Bad, error);
         else if (publisher.Listening) ImGui.TextColored(publisher.ClientCount > 0 ? ConfigStyle.Good : ConfigStyle.Muted, publisher.ClientCount == 0 ? $"Listening on localhost:{config.PublishPort} — waiting for GSM…" : $"GSM connected ({publisher.ClientCount} client)");
         using (ImRaii.Disabled(publisher.ClientCount == 0)) { UiLayout.FlowSameLine(UiLayout.SmallButtonWidth("Send test line"), 10 * scale); if (ImGui.SmallButton("Send test line")) publisher.SendTest(); }
+
+        if (!Advanced) return;
+        AdvancedDivider();
+        var preset = Array.FindIndex(PublishPresets, p => p.Talk == config.PublishTalk && p.Battle == config.PublishBattleTalk && p.Popups == config.PublishPopups && p.Chat == config.PublishChat);
+        var custom = preset < 0 || customPublishSources;
+        Combo("Feed scope", custom ? PublishPresets.Length : preset, PublishPresets.Select(static p => p.Name).Append("Custom").ToArray(), sel =>
+        {
+            if (!(customPublishSources = sel >= PublishPresets.Length)) { var p = PublishPresets[sel]; (config.PublishTalk, config.PublishBattleTalk, config.PublishPopups, config.PublishChat) = (p.Talk, p.Battle, p.Popups, p.Chat); Changed(true); }
+        }, 240f, 120f);
+        ConfigStyle.Grid("##gsm-sources-grid", 180f,
+            () => { Checkbox("Dialogue & subtitles", () => config.PublishTalk, v => config.PublishTalk = v); Checkbox("Popups & choices", () => config.PublishPopups, v => config.PublishPopups = v); },
+            () => { Checkbox("Battle talk", () => config.PublishBattleTalk, v => config.PublishBattleTalk = v); Checkbox("Chat", () => config.PublishChat, v => config.PublishChat = v); });
+        Checkbox("Prepend speaker name", () => config.PublishSpeaker, v => config.PublishSpeaker = v);
     }
 
     private void DrawKeyboardMouseKeybinds()
@@ -574,15 +578,18 @@ public sealed partial class ConfigWindow
             S("freeze-key");
         }, ConfigStyle.Primary, subtitle: "Keyboard and mouse triggers for scanning text and freezing transient tooltips.");
 
-        ConfigStyle.Card("kb-km-global", "Global Shortcuts (Keyboard, Mouse & Back Paddles)", () =>
+        if (Advanced)
         {
-            S("ctrl-tkey", "ctrl-rkey", "ctrl-bkey");
-        }, ConfigStyle.Primary, subtitle: "Single-press OS shortcuts work even outside controller mode. Ideal for extra mouse buttons or Steam Deck / controller back paddles mapped to F13–F24.");
+            ConfigStyle.Card("kb-km-global", "Global Shortcuts (Keyboard, Mouse & Back Paddles)", () =>
+            {
+                S("ctrl-tkey", "ctrl-rkey", "ctrl-bkey");
+            }, ConfigStyle.Primary, subtitle: "Single-press OS shortcuts work even outside controller mode. Ideal for extra mouse buttons or Steam Deck / controller back paddles mapped to F13–F24.");
 
-        ConfigStyle.Card("kb-km-vocab", "Popup Vocabulary Shortcuts (Jiten & Highlights)", () =>
-        {
-            S("hl-known-key", "hl-ignore-key");
-        }, ConfigStyle.Primary, subtitle: "Active only while a dictionary popup is open — never intercepts normal gameplay keys when no popup is visible.");
+            ConfigStyle.Card("kb-km-vocab", "Popup Vocabulary Shortcuts (Jiten & Highlights)", () =>
+            {
+                S("hl-known-key", "hl-ignore-key");
+            }, ConfigStyle.Primary, subtitle: "Active only while a dictionary popup is open — never intercepts normal gameplay keys when no popup is visible.");
+        }
 
         ConfigStyle.Card("kb-km-macros", "Chat Commands & FFXIV Macros", () =>
         {

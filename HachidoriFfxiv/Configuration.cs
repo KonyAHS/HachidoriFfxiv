@@ -13,6 +13,13 @@ public enum ScanModifier { None, Shift, Ctrl, Alt }
 public enum ReaderAnchor { Free, AboveTalk, BelowTalk }
 public enum FreezeHotkey { CtrlShiftF, AltF, CtrlSpace, Pause, F9, ShiftMiddleClick, None }
 
+/// <summary>Writes an API key encrypted, and reads both encrypted keys and the plain ones of older versions.</summary>
+internal sealed class SecretJsonConverter : Newtonsoft.Json.JsonConverter<string>
+{
+    public override void WriteJson(Newtonsoft.Json.JsonWriter writer, string? value, Newtonsoft.Json.JsonSerializer serializer) => writer.WriteValue(SecretText.Protect(value));
+    public override string ReadJson(Newtonsoft.Json.JsonReader reader, Type objectType, string? existingValue, bool hasExistingValue, Newtonsoft.Json.JsonSerializer serializer) => SecretText.Reveal(reader.Value as string);
+}
+
 [Flags]
 internal enum ConfigSection { None = 0, Popup = 1 << 0, Theme = 1 << 1, Mining = 1 << 2, Controller = 1 << 3, Reader = 1 << 4, Capture = 1 << 5, Publish = 1 << 6, Connection = 1 << 7, Performance = 1 << 8 }
 
@@ -25,7 +32,7 @@ public sealed class Configuration : IPluginConfiguration
     private static readonly (PropertyInfo Prop, ConfigSection Sections)[] SectionProperties = typeof(Configuration).GetProperties(BindingFlags.Public | BindingFlags.Instance)
         .Select(p => (Prop: p, Attr: p.GetCustomAttribute<ConfigSectionAttribute>())).Where(x => x.Attr is not null && x.Prop.CanWrite).Select(x => (x.Prop, x.Attr!.Sections)).ToArray();
 
-    public int Version { get; set; } = 3;
+    public int Version { get; set; } = 4;
 
     // Connection & Offline
     [ConfigSection(ConfigSection.Connection)] public string RelayHost { get; set; } = "127.0.0.1";
@@ -34,6 +41,7 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Connection)] public string AnkiTemplateId { get; set; } = string.Empty;
     [ConfigSection(ConfigSection.Connection)] public string DocumentTitle { get; set; } = "FINAL FANTASY XIV";
     public bool OfflineMode { get; set; }
+    [ConfigSection(ConfigSection.Connection)] public bool PreferLocalDictionaries { get; set; } = true;
 
     // Scanning & popup appearance
     [ConfigSection(ConfigSection.Popup)] public ScanModifier ScanModifier { get; set; } = ScanModifier.None;
@@ -50,6 +58,7 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Popup)] public bool NativeOtherTextHover { get; set; }
     [ConfigSection(ConfigSection.Popup)] public bool NativeHoverDebug { get; set; }
     [ConfigSection(ConfigSection.Popup)] public bool TokenizedHover { get; set; } = true;
+    [ConfigSection(ConfigSection.Popup)] public bool PrepareUpcomingLines { get; set; } = true;
     [ConfigSection(ConfigSection.Popup)] public FreezeHotkey FreezeFrameHotkey { get; set; } = FreezeHotkey.CtrlShiftF;
     [ConfigSection(ConfigSection.Popup)] public float PopupWidth { get; set; } = 480f;
     [ConfigSection(ConfigSection.Popup)] public float PopupMaxHeight { get; set; } = 460f;
@@ -177,7 +186,7 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Mining)] public bool MiningHighlightEnabled { get; set; }
     [ConfigSection(ConfigSection.Mining)] public VocabHighlightSource MiningHighlightSource { get; set; } = VocabHighlightSource.Jiten;
     [ConfigSection(ConfigSection.Mining)] public string JitenApiUrl { get; set; } = "https://api.jiten.moe";
-    [ConfigSection(ConfigSection.Mining)] public string JitenApiKey { get; set; } = string.Empty;
+    [Newtonsoft.Json.JsonConverter(typeof(SecretJsonConverter)), ConfigSection(ConfigSection.Mining)] public string JitenApiKey { get; set; } = string.Empty;
     [ConfigSection(ConfigSection.Mining)] public VocabHighlightMode MiningHighlightMode { get; set; } = VocabHighlightMode.IPlusOneAndUnknown;
     [ConfigSection(ConfigSection.Mining)] public HighlightDrawStyle MiningHighlightStyle { get; set; } = HighlightDrawStyle.Underline;
     [ConfigSection(ConfigSection.Mining)] public uint MiningHighlightIPlusOneColor { get; set; } = 0xFF38D4FFu;
@@ -207,7 +216,7 @@ public sealed class Configuration : IPluginConfiguration
     public SetupStyle SetupStyle { get; set; } = SetupStyle.Unset;
     public DictionarySource DictionarySource { get; set; } = DictionarySource.Auto;
     [ConfigSection(ConfigSection.Performance)] public PerformancePreset PerformancePreset { get; set; } = PerformancePreset.Balanced;
-    [ConfigSection(ConfigSection.Performance)] public int LookupCacheSize { get; set; } = 512;
+    [ConfigSection(ConfigSection.Performance)] public int LookupCacheSize { get; set; } = 64;
     [ConfigSection(ConfigSection.Performance)] public int SegmentCacheSize { get; set; } = 128;
     [ConfigSection(ConfigSection.Performance)] public int AudioCacheSize { get; set; } = 64;
     [ConfigSection(ConfigSection.Performance)] public bool CacheLineScreenshots { get; set; } = true;
@@ -226,6 +235,7 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Mining)] public int ScreenshotMaxWidth { get; set; } = 1600;
     [ConfigSection(ConfigSection.Mining)] public float ScreenshotQuality { get; set; } = 0.85f;
     [ConfigSection(ConfigSection.Mining)] public bool RecordVoiceLines { get; set; } = true;
+    [ConfigSection(ConfigSection.Mining)] public VoiceSource VoiceSource { get; set; } = VoiceSource.GameFiles;
     [ConfigSection(ConfigSection.Mining)] public VoiceBgmMixMode VoiceBgmMixMode { get; set; } = VoiceBgmMixMode.MatchInGame;
     [ConfigSection(ConfigSection.Mining)] public float VoiceOstVolume { get; set; } = 0.28f;
     [ConfigSection(ConfigSection.Mining)] public bool VoiceOstRespectMute { get; set; } = true;
@@ -260,8 +270,10 @@ public sealed class Configuration : IPluginConfiguration
     [ConfigSection(ConfigSection.Mining | ConfigSection.Performance)] public int GifMaxSeconds { get; set; } = 15;
     public int AnimationDefaults { get; set; }
     [ConfigSection(ConfigSection.Mining)] public string AnkiConnectUrl { get; set; } = "http://127.0.0.1:8765";
-    [ConfigSection(ConfigSection.Mining)] public string AnkiConnectApiKey { get; set; } = string.Empty;
+    [Newtonsoft.Json.JsonConverter(typeof(SecretJsonConverter)), ConfigSection(ConfigSection.Mining)] public string AnkiConnectApiKey { get; set; } = string.Empty;
     [ConfigSection(ConfigSection.Mining)] public bool TranslationEnabled { get; set; }
+    /// <summary>Off by default: the published localisation often says something quite different from the Japanese line.</summary>
+    [ConfigSection(ConfigSection.Mining)] public bool UseOfficialTranslation { get; set; }
     [ConfigSection(ConfigSection.Mining)] public TranslationProvider TranslationProvider { get; set; } = TranslationProvider.Gemini;
     [ConfigSection(ConfigSection.Mining)] public string TranslationField { get; set; } = "SentenceTranslation";
     [ConfigSection(ConfigSection.Mining)] public string TranslationLanguage { get; set; } = "English";
@@ -306,6 +318,14 @@ public sealed class Configuration : IPluginConfiguration
         if (AnimationDefaults < 1) { if (GifWidth <= 400) GifWidth = 720; if (GifFps <= 8) GifFps = 12; AnimationDefaults = 1; changed = true; }
         if (Version < 2) { ReaderEnabled = false; Version = 2; changed = true; }
         if (Version < 3) { FirstRunCompleted = true; Version = 3; changed = true; }
+        if (Version < 4)
+        {
+            // Cards no longer wait for their clip, so the presets stopped encoding every line in advance. A Custom setup keeps its choice.
+            if (PerformancePreset != PerformancePreset.Custom) EagerEncodeClips = false;
+            // Lookup replies turned out to be far larger than the old limits assumed.
+            LookupCacheSize = PerformancePreset == PerformancePreset.Custom ? Math.Clamp(LookupCacheSize, 0, PerformanceModel.MaxLookupCache) : PerformanceModel.ValuesFor(PerformancePreset, false).LookupCacheSize;
+            Version = 4; changed = true;
+        }
         StandaloneAnki ??= new StandaloneAnkiConfig();
         YomitanDictionaries ??= new List<YomitanDictionaryHint>();
         MiningHighlightIgnoredWords ??= new List<string>();
@@ -403,8 +423,11 @@ public static class PerformancePresets
         return EstimateWith(c, supportsWebView2, v with { CaptureGif = preset == PerformancePreset.Low || c.SetupStyle is not (SetupStyle.KeepGsm or SetupStyle.Lightweight) ? v.CaptureGif : c.CaptureGif }, v.UseWebViewPopup || c.FollowHachidoriTheme, viewportAspectRatio);
     }
 
+    /// <summary>True when cards are cut from a live recording. Game files need no audio buffer.</summary>
+    public static bool RecordsLiveAudio(Configuration c) => c is { RecordVoiceLines: true, VoiceSource: VoiceSource.LiveRecording, VoiceBgmMixMode: VoiceBgmMixMode.MatchInGame };
+
     private static MemoryEstimate EstimateWith(Configuration c, bool supportsWebView2, PerformancePresetValues v, bool followTheme, double? viewportAspectRatio) =>
-        PerformanceModel.Estimate(supportsWebView2, v.UseWebViewPopup, followTheme, c.RecordVoiceLines, v.VoiceBufferSeconds, v.CaptureGif, v.EagerEncodeClips, v.GifWidth, v.GifFps, v.GifSeconds, v.MaxCachedClips,
+        PerformanceModel.Estimate(supportsWebView2, v.UseWebViewPopup, followTheme, RecordsLiveAudio(c), v.VoiceBufferSeconds, v.CaptureGif, v.EagerEncodeClips, v.GifWidth, v.GifFps, v.GifSeconds, v.MaxCachedClips,
             c.CaptureScreenshot, v.CacheLineScreenshots, v.MaxCachedScreenshots, v.CacheReplayAudio, v.MaxCachedReplayAudio, v.LookupCacheSize, v.SegmentCacheSize, v.AudioCacheSize, v.MaxConcurrentEncodes,
             c.AnimationFormat switch { AnimationFormat.Avif => 0.10, AnimationFormat.Webp => 0.45, _ => 2.00 }, c.ScreenshotMaxWidth, c.ScreenshotQuality, c.GifWholeLine, c.GifMaxSeconds, viewportAspectRatio);
 }

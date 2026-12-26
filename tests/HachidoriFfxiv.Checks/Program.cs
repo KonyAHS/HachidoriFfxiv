@@ -47,6 +47,7 @@ await PublishChecks.Run(Check);
 await OfflineChecks.Run(Check);
 await AnkiChecks.RunAsync(Check);
 StatsChecks.Run(Check);
+StoryChecks.Run(Check);
 await VocabChecks.RunAsync(Check);
 await WebViewChecks.RunAsync(Check);
 await SecurityChecks.RunAsync(Check);
@@ -337,6 +338,7 @@ else
     var protocol = 1;
     var byeMode = 0; // 0 = normal, 1 = clean bye + close, 2 = bye with stalled peer
     var connections = 0;
+    var statusCalls = 0;
     var origins = new List<string>();
     app.Map("/link", async context =>
     {
@@ -374,6 +376,8 @@ else
                 }
                 JsonObject response = type == "error-test"
                     ? new() { ["ok"] = false, ["error"] = "Expected host error" }
+                    // Chrome restarting its engine: busy with an old count first, then ready.
+                    : type == "hd_status" ? ++statusCalls == 1 ? new() { ["ok"] = true, ["ready"] = true, ["loading"] = true, ["generation"] = 3 } : new() { ["ok"] = true, ["ready"] = true, ["loading"] = false, ["generation"] = 7 }
                     : new() { ["ok"] = true, ["echo"] = frame["message"]?.DeepClone() };
                 await Send(ws, new JsonObject { ["kind"] = "reply", ["id"] = frame["id"]?.DeepClone(), ["response"] = response }, fragment: true);
             }
@@ -391,6 +395,15 @@ else
         Check(reply?["echo"]?["text"]?.ToString() == "冒険者" && payload.Count == 1, "fragmented UTF-8 reply and payload ownership");
         var replies = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => link.RequestAsync("test", $"request-{i}")));
         Check(replies.Select((r, i) => r?["echo"]?["type"]?.ToString() == $"request-{i}").All(b => b), "concurrent requests correlate replies");
+        using var hostHttp = new HttpClient();
+        var hostBackend = new LiveBackend(link, hostHttp, () => "http://127.0.0.1:1/");
+        var fromHost = new JsonObject { ["generation"] = 2 };
+        var fromCopy = new JsonObject { ["generation"] = DictionaryGeneration.FirstLocal + 1, ["sentence"] = "冒険者" };
+        var untouched = await hostBackend.ForHostAsync(fromHost);
+        var stamped = await hostBackend.ForHostAsync(fromCopy);
+        Check(ReferenceEquals(untouched, fromHost) && stamped["generation"]?.GetValue<long>() == 7 && stamped["sentence"]?.ToString() == "冒険者"
+              && DictionaryGeneration.IsLocal(fromCopy["generation"]!.GetValue<long>()) && statusCalls == 2,
+            "a card looked up in the local copy is sent with the host's own generation once its engine is ready");
         var updates = 0;
         link.SnapshotChanged += () => Interlocked.Increment(ref updates);
         await link.RequestAsync("test", "storage-test");
@@ -751,4 +764,27 @@ static void CheckGameUiInterop(Action<bool, string> check)
           && !HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(1, 4, "ChatLog")
           && !HachidoriFfxiv.Capture.GameUiHeuristics.ShouldScanSpeechBubbleOverHovered(1, 9, "ItemDetail"),
         "GameUiHeuristics scans speech bubbles over the 3D world and nameplates but yields to foreground windows");
+
+    var visibleAddon = new HachidoriFfxiv.Capture.AddonVisibilitySnapshot(
+        IsShowState: true, IsHideState: false, VisibilityFlags: 0, Alpha: 255,
+        UiFlagsHideCount: 0, NodeListCount: 12, RootVisible: true, IgnoreUiDisplayMode: false);
+    check(HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon, gameUiHidden: false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { IsShowState = false }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { IsHideState = true }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { VisibilityFlags = 1 }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { VisibilityFlags = 4 }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { Alpha = 0 }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { UiFlagsHideCount = 1 }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { NodeListCount = 0 }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { RootVisible = false }, false)
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon, gameUiHidden: true)
+          && HachidoriFfxiv.Capture.GameUiHeuristics.IsAddonEffectivelyVisible(visibleAddon with { IgnoreUiDisplayMode = true }, gameUiHidden: true),
+        "GameUiHeuristics rejects hidden UI elements (HUD layout VisibilityFlags, Hide state, zero alpha, UiFlags hide, empty node list, hidden root, global UI hide)");
+
+    check(HachidoriFfxiv.Capture.GameUiHeuristics.IsHudAddon("_DTR")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.IsHudAddon("_CastBar")
+          && HachidoriFfxiv.Capture.GameUiHeuristics.IsHudAddon("_Notification")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsHudAddon("Journal")
+          && !HachidoriFfxiv.Capture.GameUiHeuristics.IsHudAddon("Talk"),
+        "GameUiHeuristics classifies _DTR and other native HUD bars as HUD addons while keeping menus and dialogue eligible");
 }

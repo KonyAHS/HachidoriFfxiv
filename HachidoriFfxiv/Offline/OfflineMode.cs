@@ -15,7 +15,8 @@ public sealed class OfflineMode : IDisposable
         JsonObject? StoreSnapshot, OfflineManifest Manifest, bool CaptureScreenshot, string AnkiUrl, string AnkiKey,
         bool PreferStandalone, string Deck, string Model, string DupBehavior, string DupScope, string Tags, int FieldsHash, int FieldsCount);
 
-    private readonly object engineGate = new(), gate = new(), snapshotCacheGate = new();
+    private readonly object engineGate = new(), gate = new(), snapshotCacheGate = new(), mirrorGate = new();
+    private (JsonObject Live, JsonObject Saved, OfflineManifest Manifest, string HostVersion, bool Matches)? mirror;
     private readonly CancellationTokenSource lifetime = new();
     private NativeEngine? native;
     private volatile LocalEngine? engine;
@@ -59,6 +60,22 @@ public sealed class OfflineMode : IDisposable
     public bool Enabled => config.OfflineMode;
     public bool Ready => Enabled && Store.HasDictionaries && Engine() is not null;
     public string? EngineError => engineError;
+
+    /// <summary>Whether lookups can come from the synced copy while Hachidori is linked: same dictionaries, all loaded, and an engine as new as the host's.</summary>
+    public bool Mirrors(JsonObject liveSnapshot, string hostVersion)
+    {
+        if (!Ready || LoadFailures.Count > 0) return false;
+        var (saved, manifest) = (EffectiveSnapshot, Store.Manifest);
+        lock (mirrorGate)
+        {
+            if (mirror is { } known && ReferenceEquals(known.Live, liveSnapshot) && ReferenceEquals(known.Saved, saved) && ReferenceEquals(known.Manifest, manifest) && known.HostVersion == hostVersion) return known.Matches;
+            var matches = !OfflinePlan.IsNewer(hostVersion, EngineVersion?.Hachidori ?? "0") && OfflinePlan.Matches(Store, saved, liveSnapshot);
+            if (mirror?.Matches != matches) DiagnosticLog.Milestone("offline", matches ? "The local dictionary copy matches Hachidori; lookups are read from it." : "The local dictionary copy differs from Hachidori; lookups go through the link.");
+            mirror = (liveSnapshot, saved, manifest, hostVersion, matches);
+            return matches;
+        }
+    }
+
     public string? LastSyncError { get; private set; }
     public SyncResult? LastSync { get; private set; }
     public bool Importing { get; private set; }
@@ -286,6 +303,7 @@ public sealed class LocalBackend(OfflineMode offline, HttpClient http, Func<Json
     public bool IsLive => false;
     public bool Ready => offline.Ready;
     public JsonObject? SavedSnapshot => offline.EffectiveSnapshot;
+    public bool Mirrors(JsonObject liveSnapshot, string hostVersion) => offline.Mirrors(liveSnapshot, hostVersion);
     public event Action? Changed { add => offline.Changed += value; remove => offline.Changed -= value; }
 
     public Task<LookupReply> LookupAsync(JsonObject message, CancellationToken ct = default) => Run(e => HachidoriPayloads.LookupReply(e.Lookup(message), LookupResult.Str(message["text"])), ct);

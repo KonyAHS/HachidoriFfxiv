@@ -577,44 +577,8 @@ public sealed class KeybindsTab
                 if (!config.ControllerEnabled) return;
                 ImGui.Spacing();
 
-                ConfigStyle.Grid("##kb-ctrl-flags", 210f,
-                    () =>
-                    {
-                        var auto = config.ControllerAutoScan;
-                        if (ImGui.Checkbox("Auto-scan under cursor", ref auto)) { config.ControllerAutoScan = auto; onChanged(true); }
-                        UiLayout.Tooltip("When off, press the Look up word button to open the popup for the selected word.");
-                        var autoFocus = config.ControllerAutoFocusMiningTarget;
-                        if (ImGui.Checkbox("Auto-focus highlighted word", ref autoFocus)) { config.ControllerAutoFocusMiningTarget = autoFocus; onChanged(true); }
-                        UiLayout.Tooltip("When word highlighting (i+1 / Jiten.moe) is enabled, entering controller mode jumps directly to the first i+1 or unknown word in dialogue, subtitles, battle talk, speech bubbles, or backlog — never random UI menus.");
-                        var hints = config.ControllerShowHints;
-                        if (ImGui.Checkbox("Show button hints", ref hints)) { config.ControllerShowHints = hints; onChanged(true); }
-                    },
-                    () =>
-                    {
-                        var psLbl = config.ControllerPlayStationLabels;
-                        if (ImGui.Checkbox("PlayStation labels", ref psLbl)) { config.ControllerPlayStationLabels = psLbl; onChanged(true); }
-                        if (PlatformInfo.Current.IsSteamDeck)
-                        {
-                            using (ImRaii.Disabled()) { var off = false; ImGui.Checkbox("DualSense/DS4 touchpad", ref off); }
-                            UiLayout.Tooltip("Steam Deck trackpads already move the reading cursor automatically via Steam Input mouse.");
-                        }
-                        else
-                        {
-                            var tp = config.ControllerUseTouchpad;
-                            if (ImGui.Checkbox("DualSense/DS4 touchpad", ref tp)) { config.ControllerUseTouchpad = tp; onChanged(true); }
-                        }
-                    });
-
-                if (config.ControllerShowHints)
-                {
-                    ImGui.Spacing();
-                    var posIdx = Math.Clamp((int)config.ControllerHintsPosition, 0, HintsPositionChoices.Length - 1);
-                    ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Hints position", 250f, 120f));
-                    if (ImGui.Combo("Hints position", ref posIdx, HintsPositionChoices, HintsPositionChoices.Length)) { config.ControllerHintsPosition = (ControllerHintsPosition)posIdx; config.Save(); }
-                    var compact = config.ControllerCompactHints;
-                    if (ImGui.Checkbox("Compact button hints", ref compact)) { config.ControllerCompactHints = compact; onChanged(true); }
-                    UiLayout.Tooltip("Shows only the core actions (move, mine/look up, audio, entry, backlog, exit) so the hints card stays minimal.");
-                }
+                var hints = config.ControllerShowHints;
+                if (ImGui.Checkbox("Show button hints", ref hints)) { config.ControllerShowHints = hints; onChanged(true); }
                 if (!config.ControllerAutoScan && config.ControllerScanButton == GamepadButtons.None)
                     ImGui.TextColored(ConfigStyle.Emphasis, "Assign a Look up word button above so you can open popups.");
 
@@ -623,6 +587,12 @@ public sealed class KeybindsTab
                 ConfigStyle.Grid("##kb-ctrl-adv-flags", 210f,
                     () =>
                     {
+                        var auto = config.ControllerAutoScan;
+                        if (ImGui.Checkbox("Auto-scan under cursor", ref auto)) { config.ControllerAutoScan = auto; onChanged(true); }
+                        UiLayout.Tooltip("When off, press the Look up word button to open the popup for the selected word.");
+                        var autoFocus = config.ControllerAutoFocusMiningTarget;
+                        if (ImGui.Checkbox("Auto-focus highlighted word", ref autoFocus)) { config.ControllerAutoFocusMiningTarget = autoFocus; onChanged(true); }
+                        UiLayout.Tooltip("When word highlighting (i+1 / Jiten.moe) is enabled, entering controller mode jumps directly to the first i+1 or unknown word in dialogue, subtitles, battle talk, speech bubbles, or backlog — never random UI menus.");
                         var word = config.ControllerStartInWordMode;
                         if (ImGui.Checkbox("Start in word mode", ref word)) { config.ControllerStartInWordMode = word; onChanged(true); }
                         var autoBack = config.ControllerAutoOpenBacklog;
@@ -633,6 +603,16 @@ public sealed class KeybindsTab
                     },
                     () =>
                     {
+                        if (PlatformInfo.Current.IsSteamDeck)
+                        {
+                            using (ImRaii.Disabled()) { var off = false; ImGui.Checkbox("DualSense/DS4 touchpad", ref off); }
+                            UiLayout.Tooltip("Steam Deck trackpads already move the reading cursor automatically via Steam Input mouse.");
+                        }
+                        else
+                        {
+                            var tp = config.ControllerUseTouchpad;
+                            if (ImGui.Checkbox("DualSense/DS4 touchpad", ref tp)) { config.ControllerUseTouchpad = tp; onChanged(true); }
+                        }
                         var pin = config.ControllerPinOnAdvance;
                         if (ImGui.Checkbox("Pin line on auto-advance", ref pin)) { config.ControllerPinOnAdvance = pin; onChanged(true); }
                         var exitClose = config.ControllerExitWhenDialogueCloses;
@@ -641,6 +621,16 @@ public sealed class KeybindsTab
                         if (ImGui.Checkbox("Hide screen tint while active", ref hideTint)) { config.ControllerHideScreenTint = hideTint; onChanged(true); }
                         UiLayout.Tooltip("Removes Dalamud's slight dark screen tint while controller reading mode is active.");
                     });
+                if (config.ControllerShowHints)
+                {
+                    ImGui.Spacing();
+                    var posIdx = Math.Clamp((int)config.ControllerHintsPosition, 0, HintsPositionChoices.Length - 1);
+                    ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Hints position", 250f, 120f));
+                    if (ImGui.Combo("Hints position", ref posIdx, HintsPositionChoices, HintsPositionChoices.Length)) { config.ControllerHintsPosition = (ControllerHintsPosition)posIdx; config.Save(); }
+                    var compact = config.ControllerCompactHints;
+                    if (ImGui.Checkbox("Compact button hints", ref compact)) { config.ControllerCompactHints = compact; onChanged(true); }
+                    UiLayout.Tooltip("Shows only the core actions (move, mine/look up, audio, entry, backlog, exit) so the hints card stays minimal.");
+                }
                 ImGui.Spacing();
                 var speed = config.ControllerCursorSpeed;
                 ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Left stick cursor speed", 240f, 120f));
@@ -671,9 +661,12 @@ public sealed class KeybindsTab
                     config.ControllerQuickReplayTriggerMode = (ControllerTriggerMode)qrTrig;
                     config.Save();
                 }
-                var qrCut = config.ControllerQuickReplayCutsceneOnly;
-                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Cutscenes / dialogue only##kb-qr-cut"), 12f * scale);
-                if (ImGui.Checkbox("Cutscenes / dialogue only##kb-qr-cut", ref qrCut)) { config.ControllerQuickReplayCutsceneOnly = qrCut; config.Save(); }
+                if (advanced)
+                {
+                    var qrCut = config.ControllerQuickReplayCutsceneOnly;
+                    UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Cutscenes / dialogue only##kb-qr-cut"), 12f * scale);
+                    if (ImGui.Checkbox("Cutscenes / dialogue only##kb-qr-cut", ref qrCut)) { config.ControllerQuickReplayCutsceneOnly = qrCut; config.Save(); }
+                }
             }
 
             if (config.ControllerBlurToggleButton != GamepadButtons.None)
@@ -692,15 +685,18 @@ public sealed class KeybindsTab
                     config.ControllerBlurToggleAction = (VoicedBlurToggleAction)blurAct;
                     config.Save();
                 }
-                var blurCut = config.ControllerBlurToggleCutsceneOnly;
-                UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Cutscenes / dialogue only##kb-blur-cut"), 12f * scale);
-                if (ImGui.Checkbox("Cutscenes / dialogue only##kb-blur-cut", ref blurCut)) { config.ControllerBlurToggleCutsceneOnly = blurCut; config.Save(); }
+                if (advanced)
+                {
+                    var blurCut = config.ControllerBlurToggleCutsceneOnly;
+                    UiLayout.FlowSameLine(UiLayout.CheckboxWidth("Cutscenes / dialogue only##kb-blur-cut"), 12f * scale);
+                    if (ImGui.Checkbox("Cutscenes / dialogue only##kb-blur-cut", ref blurCut)) { config.ControllerBlurToggleCutsceneOnly = blurCut; config.Save(); }
+                }
             }
 
             var anyHold = (config.ControllerHoldButton != GamepadButtons.None && config.ControllerTriggerMode == ControllerTriggerMode.Hold)
                 || (config.ControllerQuickReplayButton != GamepadButtons.None && config.ControllerQuickReplayTriggerMode == ControllerTriggerMode.Hold)
                 || (config.ControllerBlurToggleButton != GamepadButtons.None && config.ControllerBlurToggleTriggerMode == ControllerTriggerMode.Hold);
-            if (anyHold)
+            if (advanced && anyHold)
             {
                 var holdSec = config.ControllerHoldSeconds;
                 ImGui.SetNextItemWidth(UiLayout.LabeledControlWidth("Hold duration", 200f, 110f));

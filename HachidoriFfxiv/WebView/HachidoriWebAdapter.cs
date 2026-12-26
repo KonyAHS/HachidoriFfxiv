@@ -13,7 +13,6 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
     private readonly Func<MediaMiner?> getMedia;
     private readonly Func<StatsTracker?> getStats;
     private readonly Func<bool> npcAvailable;
-    private readonly LruCache<string, JsonObject> offlineLookup;
     private readonly LruCache<string, JsonObject> offlineSegment;
     private long offlineGeneration = -1;
 
@@ -23,19 +22,17 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
     {
         (this.config, this.service, this.offline, this.getMedia, this.getStats, this.npcAvailable) =
             (config, service, offline, getMedia, getStats, npcAvailable);
-        offlineLookup = new(() => Math.Clamp(config.LookupCacheSize, 0, 2048), StringComparer.Ordinal);
         offlineSegment = new(() => Math.Clamp(config.SegmentCacheSize, 0, 512), StringComparer.Ordinal);
         service.CacheCleared += ClearOfflineCache;
     }
 
     public void ClearOfflineCache()
     {
-        offlineLookup.Clear();
         offlineSegment.Clear();
         Interlocked.Exchange(ref offlineGeneration, -1);
     }
 
-    public void TrimCaches() { offlineLookup.Trim(); offlineSegment.Trim(); }
+    public void TrimCaches() => offlineSegment.Trim();
 
     public static WebBridgeOptions OptionsFrom(Configuration c) => new()
     {
@@ -119,7 +116,7 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
         ApplyDefaultTemplateId(prepared);
         if (service.UseOfflineAnki)
             return DecisionJson(await service.AnkiSubmitAsync(prepared, screenshot).ConfigureAwait(false));
-        var raw = await service.Link.RequestAsync("hachidori-anki", "hd_anki_submit", HachidoriPayloads.Submit(prepared, screenshot), ct).ConfigureAwait(false);
+        var raw = await service.Link.RequestAsync("hachidori-anki", "hd_anki_submit", HachidoriPayloads.Submit(await service.ForHostAsync(prepared, ct).ConfigureAwait(false), screenshot), ct).ConfigureAwait(false);
         return raw as JsonObject ?? new JsonObject { ["ok"] = true };
     }
 
@@ -131,19 +128,42 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
     }
 
     public Task<JsonObject> SendRuntimeMessageAsync(string target, string type, JsonObject message, CancellationToken ct) =>
-        service.UsingOffline || (target == "hachidori-anki" && service.UseOfflineAnki)
-            ? HandleOfflineAsync(target, type, message, ct)
+        service.UsingOffline || (target == "hachidori-anki" && service.UseOfflineAnki) ? HandleOfflineAsync(target, type, message, ct)
+            : target == LiveBackend.EngineTarget && offline is not null && ReadsLocally(type, message) ? HandleLocalReadAsync(type, message, ct)
             : HandleLiveAsync(target, type, message, ct);
+
+    /// <summary>Pictures follow the lookup that named them; other reads use the local copy while it matches the linked host.</summary>
+    private bool ReadsLocally(string type, JsonObject message) => type switch
+    {
+        "hd_media" => DictionaryGeneration.IsLocal(JsonUtil.Long(message["generation"])),
+        "hd_lookup" or "hd_kanji" or "hd_segment" or "hd_styles" => message["language"] is null && JsonUtil.Str(message["profileId"]) is "" or "ja" && service.ReadsLocally,
+        _ => false,
+    };
+
+    private async Task<JsonObject> HandleLocalReadAsync(string type, JsonObject message, CancellationToken ct)
+    {
+        try { return await HandleOfflineAsync(LiveBackend.EngineTarget, type, message, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            service.DistrustLocal(ex);
+            return await HandleLiveAsync(LiveBackend.EngineTarget, type, message, ct).ConfigureAwait(false);
+        }
+    }
 
     private async Task<JsonObject> HandleLiveAsync(string target, string type, JsonObject message, CancellationToken ct)
     {
         var payload = (JsonObject)message.DeepClone();
         payload.Remove("target"); payload.Remove("type"); payload.Remove("requestId");
+        payload = await service.ForHostAsync(payload, ct).ConfigureAwait(false);
 
         if (target == "hachidori-anki")
         {
             if (type == "hd_anki_status") ApplyDefaultTemplateId(payload);
-            if (payload["request"] is JsonObject req) ApplyDefaultTemplateId(req);
+            if (payload["request"] is JsonObject req)
+            {
+                ApplyDefaultTemplateId(req);
+                if (await service.ForHostAsync(req, ct).ConfigureAwait(false) is var stamped && !ReferenceEquals(stamped, req)) payload["request"] = stamped;
+            }
             if (type == "hd_anki_view")
             {
                 var behavior = service.TemplateDuplicateBehavior(payload["request"]?["templateId"]?.ToString());
@@ -153,22 +173,25 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
             if (type == "hd_anki_preflight" && payload["request"] is JsonObject singleReq)
                 return DecisionJson(await service.AnkiPreflightAsync(singleReq, ct).ConfigureAwait(false));
         }
-        return await service.Link.RequestAsync(target, type, payload, ct).ConfigureAwait(false) as JsonObject ?? new JsonObject { ["ok"] = true };
+        var reply = await service.Link.RequestAsync(target, type, payload, ct).ConfigureAwait(false) as JsonObject ?? new JsonObject { ["ok"] = true };
+        // One popup shows one generation: results the local engine cannot give join the local ones around them.
+        if (type == "hd_lookup_dictionary" && offline is not null && service.ReadsLocally) reply["generation"] = offline.Loaded().Generation;
+        return reply;
     }
 
-    private Task<JsonObject> RunOfflineCachedAsync(bool isSegment, string key, Func<Offline.LocalEngine, JsonObject> compute, CancellationToken ct) =>
+    /// <summary>Splits of a line are small and asked for again on every hover. A lookup is not kept: its reply is large and finding it again takes no longer than copying it.</summary>
+    private Task<JsonObject> SegmentCachedAsync(string key, JsonObject message, CancellationToken ct) =>
         Task.Run(() =>
         {
             var loaded = offline!.Loaded();
             if (Interlocked.Read(ref offlineGeneration) != loaded.Generation)
             {
-                offlineLookup.Clear(); offlineSegment.Clear();
+                offlineSegment.Clear();
                 Interlocked.Exchange(ref offlineGeneration, loaded.Generation);
             }
-            var cache = isSegment ? offlineSegment : offlineLookup;
-            if (cache.TryGet(key, out var hit)) return (JsonObject)hit.DeepClone();
-            var fresh = compute(loaded);
-            cache.Set(key, (JsonObject)fresh.DeepClone());
+            if (offlineSegment.TryGet(key, out var hit)) return (JsonObject)hit.DeepClone();
+            var fresh = loaded.Segment(message);
+            offlineSegment.Set(key, (JsonObject)fresh.DeepClone());
             return fresh;
         }, ct);
 
@@ -177,9 +200,9 @@ public sealed class HachidoriWebAdapter : IHachidoriWebBackend, IDisposable
         if (target == "hoshidicts-offscreen")
             return type switch
             {
-                "hd_lookup" => await RunOfflineCachedAsync(false, $"l\u0001{message["text"]}\u0001{message["maxResults"]}\u0001{message["scanLength"]}\u0001{message["options"]?.ToJsonString()}", e => e.Lookup(message), ct).ConfigureAwait(false),
-                "hd_kanji" => await RunOfflineCachedAsync(false, $"k\u0001{message["character"]}", e => e.Kanji(message), ct).ConfigureAwait(false),
-                "hd_segment" => await RunOfflineCachedAsync(true, $"s\u0001{message["scanLength"]}\u0001{message["options"]?.ToJsonString()}\u0001{message["chunks"]?.ToJsonString()}", e => e.Segment(message), ct).ConfigureAwait(false),
+                "hd_lookup" => await Task.Run(() => offline!.Loaded().Lookup(message), ct).ConfigureAwait(false),
+                "hd_kanji" => await Task.Run(() => offline!.Loaded().Kanji(message), ct).ConfigureAwait(false),
+                "hd_segment" => await SegmentCachedAsync($"{message["scanLength"]}\u0001{message["options"]?.ToJsonString()}\u0001{message["chunks"]?.ToJsonString()}", message, ct).ConfigureAwait(false),
                 "hd_styles" => await Task.Run(() =>
                 {
                     var loaded = offline!.Loaded();

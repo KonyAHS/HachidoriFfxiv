@@ -18,6 +18,7 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
     private readonly Fonts fonts;
     private readonly List<PopupLayer> layers = new();
     private readonly ConcurrentQueue<(string Expression, string Reading)> pendingNpcCaptures = new();
+    private readonly Media.PendingAttachments attachments = new();
 
     private PendingHit? frameHit;
     private DateTime ankiStatusAt = DateTime.MinValue, webSustainedAt = DateTime.MinValue, mouseMovedAt = DateTime.MinValue;
@@ -51,6 +52,9 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
     public Stats.StatsTracker? Stats { get; set; }
     public Vocab.MiningHighlightService? Highlights { get; set; }
     public Action<string>? OnVocabActionNotice { get; set; }
+
+    /// <summary>Reports what happened after the card already showed as saved.</summary>
+    public Action<string, double>? OnMiningNotice { get; set; }
 
     public bool ContainsMouse(Vector2 mouse) => UsingWebView ? WebView!.ContainsScreenPoint(mouse) : layers.Any(l => l.Visible && l.Contains(mouse));
     public void QueueNpcCapture(string expression, string reading) { if (!string.IsNullOrWhiteSpace(expression)) pendingNpcCaptures.Enqueue((expression, reading)); }
@@ -483,16 +487,23 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
 
     private async Task MineAsync(LookupState state, EntryView entry, bool force)
     {
+        if (entry.Saving) return;
+        var showedAdded = false;
         try
         {
             if (entry.Anki is AnkiState.Added || (entry.Anki is AnkiState.Duplicate && !force))
             {
-                await service.AnkiBrowseAsync(entry.Decision?.NoteIds ?? [], entry.Result.Term.Expression, (await AnkiStatus().ConfigureAwait(false)).ConfigKey).ConfigureAwait(false);
+                var noteIds = entry.Decision?.NoteIds ?? [];
+                // Anki drops field updates for a note that is open in its browser, so let the media land first.
+                await attachments.WaitAsync(noteIds, TimeSpan.FromSeconds(8)).ConfigureAwait(false);
+                await service.AnkiBrowseAsync(noteIds, entry.Result.Term.Expression, (await AnkiStatus().ConfigureAwait(false)).ConfigKey).ConfigureAwait(false);
                 return;
             }
             if (entry.Anki is AnkiState.Error) { ankiStatusAt = DateTime.MinValue; await CheckAnkiEntriesAsync(state, [entry]).ConfigureAwait(false); return; }
 
-            (entry.Anki, entry.AnkiMessage) = (AnkiState.Busy, "Saving to Anki…");
+            // Anki already said this note can be added, so show it as added now and roll back if the save fails.
+            showedAdded = entry.Decision is { CanAdd: true };
+            (entry.Saving, entry.Anki, entry.AnkiMessage) = (true, showedAdded ? AnkiState.Added : AnkiState.Busy, showedAdded ? null : "Saving to Anki…");
             var request = (JsonObject)(entry.MiningRequest ?? service.BuildMiningRequest(state.Reply!, entry.Result, state.Context, (await AnkiStatus().ConfigureAwait(false)).ConfigKey)).DeepClone();
             if (force) request["allowDuplicate"] = true;
             if (entry.Decision?.ClientSpeech is { } speech) request["clientSpeech"] = speech.DeepClone();
@@ -508,32 +519,48 @@ public sealed class PopupManager : IDisposable, Capture.INativeHoverSink
             var result = await service.AnkiSubmitAsync(request, screenshot).ConfigureAwait(false);
             if (result.State is "added" or "updated")
             {
-                entry.Decision = result;
                 var (noteId, warnings) = (result.NoteIds.FirstOrDefault(), result.Warnings.Length > 0 ? " " + string.Join(" ", result.Warnings) : string.Empty);
-                var (added, attachedText) = ($"{(result.State == "added" ? "Added" : "Updated")} note {noteId}.{screenshotWarning}{warnings}", string.Empty);
-                if (Media is { AttachesMedia: true } media && noteId != 0)
-                {
-                    entry.AnkiMessage = $"{added} Adding media…";
-                    try
-                    {
-                        attachedText = await media.AttachAsync(noteId, state.Context.Sentence, screenshot?.Filename, state.Context.LineId).ConfigureAwait(false);
-                        entry.AnkiMessage = attachedText.Length > 0 ? $"{added} {attachedText}" : added;
-                        DiagnosticLog.Write("anki", $"Media attach for note {noteId}: {(attachedText.Length > 0 ? attachedText : "(nothing added)")}");
-                    }
-                    catch (Exception ex) { entry.AnkiMessage = $"{added} Media not attached: {ex.Message}"; DiagnosticLog.Write("anki", $"Media attach failed for note {noteId}: {ex}"); }
-                }
-                else entry.AnkiMessage = added;
-
-                entry.Anki = AnkiState.Added;
-                RecordMinedStats(noteId, entry.Result, state.Context, screenshot is not null, attachedText);
+                var added = $"{(result.State == "added" ? "Added" : "Updated")} note {noteId}.{screenshotWarning}{warnings}";
+                (entry.Decision, entry.AnkiMessage, entry.Anki) = (result, added, AnkiState.Added);
                 var expr = entry.Result.Term.Expression.Length > 0 ? entry.Result.Term.Expression : entry.Result.Matched;
                 service.NotifyWordMined(expr, entry.Result.Term.Reading);
                 DalamudServices.NotifyAnkiCardCreated(config.NotifyOnAnkiMine, expr, entry.Result.Term.Reading, updated: result.State == "updated");
+                if (Media is { AttachesMedia: true } media && noteId != 0)
+                {
+                    entry.AnkiMessage = $"{added} Adding media…";
+                    _ = attachments.Run(noteId, () => AttachMediaAsync(media, state, entry, noteId, added, screenshot));
+                }
+                else RecordMinedStats(noteId, entry.Result, state.Context, screenshot is not null, string.Empty);
+                return;
             }
-            else if (result.State == "duplicate") (entry.Anki, entry.Decision, entry.AnkiMessage) = (AnkiState.Duplicate, result, "Already in Anki.");
+            if (result.State == "duplicate") (entry.Anki, entry.Decision, entry.AnkiMessage) = (AnkiState.Duplicate, result, "Already in Anki.");
             else (entry.Anki, entry.AnkiMessage) = (AnkiState.Error, result.Error ?? $"Anki answered {result.State}.");
+            if (showedAdded) OnMiningNotice?.Invoke($"Card not saved: {entry.AnkiMessage}", 6);
         }
-        catch (Exception ex) { (entry.Anki, entry.AnkiMessage) = (AnkiState.Error, ex.Message); }
+        catch (Exception ex)
+        {
+            (entry.Anki, entry.AnkiMessage) = (AnkiState.Error, ex.Message);
+            if (showedAdded) OnMiningNotice?.Invoke($"Card not saved: {ex.Message}", 6);
+        }
+        finally { entry.Saving = false; }
+    }
+
+    private async Task AttachMediaAsync(Media.MediaMiner media, LookupState state, EntryView entry, long noteId, string added, ScreenshotMedia? screenshot)
+    {
+        var attached = string.Empty;
+        try
+        {
+            attached = await media.AttachAsync(noteId, state.Context.Sentence, screenshot?.Filename, state.Context.LineId).ConfigureAwait(false);
+            entry.AnkiMessage = attached.Length > 0 ? $"{added} {attached}" : added;
+            DiagnosticLog.Write("anki", $"Media attach for note {noteId}: {(attached.Length > 0 ? attached : "(nothing added)")}");
+        }
+        catch (Exception ex)
+        {
+            entry.AnkiMessage = $"{added} Media not attached: {ex.Message}";
+            DiagnosticLog.Write("anki", $"Media attach failed for note {noteId}: {ex}");
+            OnMiningNotice?.Invoke($"Card saved without its media: {ex.Message}", 6);
+        }
+        RecordMinedStats(noteId, entry.Result, state.Context, screenshot is not null, attached);
     }
 
     private void RecordMinedStats(long noteId, LookupResult result, ScanContext context, bool hadScreenshot, string attached)

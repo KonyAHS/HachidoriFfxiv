@@ -27,7 +27,7 @@ static class MediaChecks
             "audio ring fills silent gaps from packet timestamps");
         ring.Write(Enumerable.Repeat(0.1f, rate * 3).ToArray(), t0 + Stopwatch.Frequency);
         var old = ring.Read(0, rate / 10);
-        check(old.All(v => v == 0) && ring.Read(ring.Written - 10, ring.Written).All(v => v == 0.1f),
+        check(old.All(v => v == 0) && ring.Read(ring.Written - 10, ring.Written).All(v => Math.Abs(v - 0.1f) < 1e-4f),
             "audio ring forgets samples older than its capacity");
 
         // Long silent gap (e.g. 10 min AFK/muted) must clear buffer in O(capacity) and preserve subsequent samples.
@@ -38,6 +38,11 @@ static class MediaChecks
         var afterGap = longGapRing.Read(longGapRing.Written - 960, longGapRing.Written);
         check(afterGap.Take(480).All(v => v == 0f) && afterGap.Skip(480).All(v => v == 0.25f),
             "audio ring handles multi-minute silent gaps cleanly without stale audio or stalls");
+
+        var loud = new AudioRing(rate, 1);
+        loud.Write([1.5f, -1.5f, 1f, -1f, 0.5f, -0.5f, 0f], t0);
+        check(loud.Read(0, 7).Zip([1f, -1f, 1f, -1f, 0.5f, -0.5f, 0f]).All(p => Math.Abs(p.First - p.Second) < 1e-4f),
+            "the audio ring's 16-bit samples clamp loud input and keep silence exact");
 
         // ------------------------------------------------------- voice detection
         var music = Tone(2, 0.05f, 220);
@@ -138,6 +143,17 @@ static class MediaChecks
         var noFfmpeg = await AnimationEncoder.EncodeAsync(frames, 7.5, AnimationFormat.Avif, null, 32, 75);
         check(noFfmpeg.Extension == "gif" && noFfmpeg.Note?.Contains("FFmpeg not found") == true,
             "without FFmpeg, AVIF falls back to the built-in GIF (including fractional FPS) and says so");
+        // Live capture keeps frames as JPEGs; every encoder must accept them, including odd sizes.
+        static GifFrame Jpeg(GifFrame f) => new(JpegFrames.TryEncode(f.Rgba, f.Width, f.Height, f.Width * 4, bgra: false) ?? throw new InvalidOperationException("WIC JPEG encoding failed"), f.Width, f.Height, IsJpeg: true);
+        var jpegFrames = frames.Select(Jpeg).ToList();
+        var fromJpeg = DecodeGif(GifEncoder.Encode(jpegFrames, 125));
+        worst = 0;
+        for (var f = 0; f < 3; f++)
+            for (var p = 0; p < 64 * 32; p++)
+                for (var c = 0; c < 3; c++)
+                    worst = Math.Max(worst, Math.Abs(fromJpeg[f][p * 3 + c] - frames[f].Rgba[p * 4 + c]));
+        check(jpegFrames.All(f => f.Data.Length < f.Width * f.Height * 4 / 4) && fromJpeg.Count == 3 && worst <= 40,
+            $"GIFs encode from compressed frames with the same picture (worst channel error {worst})");
         var ffmpeg = Ffmpeg.Find(string.Empty);
         if (ffmpeg is null || Ffmpeg.Capabilities(ffmpeg).Av1 is null)
         {
@@ -149,6 +165,11 @@ static class MediaChecks
             var webp = await AnimationEncoder.EncodeAsync(paddedFrames, 7.5, AnimationFormat.Webp, ffmpeg, 32, 75);
             check(avif.Extension == "avif" && avif.Note is null && avif.Data.AsSpan(4, 8).SequenceEqual("ftypavis"u8),
                 "AVIF animations are AV1 image sequences (avis) with fractional FPS support");
+            var odd = Jpeg(new GifFrame(new byte[65 * 33 * 4], 65, 33));
+            var avifJpeg = await AnimationEncoder.EncodeAsync(jpegFrames, 7.5, AnimationFormat.Avif, ffmpeg, 32, 75);
+            var webpOdd = await AnimationEncoder.EncodeAsync([odd, odd, odd], 7.5, AnimationFormat.Webp, ffmpeg, 32, 75);
+            check(avifJpeg is { Extension: "avif", Note: null } && avifJpeg.Data.AsSpan(4, 8).SequenceEqual("ftypavis"u8) && webpOdd is { Extension: "webp", Note: null },
+                $"FFmpeg encodes compressed frames directly, odd sizes included ({avifJpeg.Note ?? webpOdd.Note ?? "no fallback"})");
             check(webp.Extension == "webp" && webp.Data.AsSpan(0, 4).SequenceEqual("RIFF"u8) && webp.Data.AsSpan(8, 4).SequenceEqual("WEBP"u8)
                   && System.Text.Encoding.ASCII.GetString(webp.Data).Contains("ANIM"),
                 "WebP animations are animated WebP");
@@ -228,12 +249,12 @@ static class MediaChecks
             "Balanced performance preset defaults to on-demand clip encoding and round-trips detection");
 
         var high = PerformanceModel.ValuesFor(PerformancePreset.High, supportsWebView2: true);
-        check(high.EagerEncodeClips && high.LookupCacheSize >= 1024
+        check(!high.EagerEncodeClips && high.LookupCacheSize == PerformanceModel.MaxLookupCache && high.MaxCachedClips >= 16
               && PerformanceModel.Detect(high.UseWebViewPopup, high.EagerEncodeClips, high.VoiceBufferSeconds,
                   high.LookupCacheSize, high.SegmentCacheSize, high.AudioCacheSize,
                   high.MaxCachedScreenshots, high.MaxCachedReplayAudio, high.MaxCachedClips,
                   high.CaptureGif, high.MaxConcurrentEncodes, high.GifWidth, high.GifFps, high.GifSeconds) == PerformancePreset.High,
-            "High / Instant performance preset enables eager clip encoding and large caches");
+            "High / Instant performance preset keeps the largest caches, encodes clips on demand and round-trips detection");
 
         check(PerformanceModel.Detect(bal.UseWebViewPopup, bal.EagerEncodeClips, bal.VoiceBufferSeconds,
                   bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize,
@@ -254,9 +275,9 @@ static class MediaChecks
         var estLow = EstimatePreset(low);
         var estBal = EstimatePreset(bal);
         var estHigh = EstimatePreset(high);
-        check(estLow.WebViewMb == 0 && estLow.AnimationBufferMb == 0 && estLow.VoiceBufferMb == 9 && estLow.LineCachesMb == 2 && estLow.TotalMb == 15
-              && estBal.WebViewMb == 300 && estBal.VoiceBufferMb == 22 && estBal.AnimationBufferMb == 214 && estBal.LineCachesMb == 5 && estBal.TotalMb == 554
-              && estHigh.WebViewMb == 300 && estHigh.VoiceBufferMb == 44 && estHigh.AnimationBufferMb == 243 && estHigh.LineCachesMb == 12 && estHigh.TotalMb == 624
+        check(estLow.WebViewMb == 0 && estLow.AnimationBufferMb == 0 && estLow.VoiceBufferMb == 5 && estLow.LineCachesMb == 2 && estLow.TotalMb == 20
+              && estBal.WebViewMb == 300 && estBal.VoiceBufferMb == 11 && estBal.AnimationBufferMb == 16 && estBal.LineCachesMb == 5 && estBal.TotalMb == 359
+              && estHigh.WebViewMb == 300 && estHigh.VoiceBufferMb == 22 && estHigh.AnimationBufferMb == 108 && estHigh.LineCachesMb == 12 && estHigh.TotalMb == 496
               && estLow.PluginProcessMb < estBal.PluginProcessMb && estBal.PluginProcessMb < estHigh.PluginProcessMb
               && estLow.TotalMb < estBal.TotalMb && estBal.TotalMb < estHigh.TotalMb,
             $"memory footprint estimates scale monotonically across Low < Balanced < High (low={estLow.TotalMb}, bal={estBal.TotalMb}, high={estHigh.TotalMb})");
@@ -265,23 +286,25 @@ static class MediaChecks
             true, eagerEncodeClips: true, bal.GifWidth, bal.GifFps, bal.GifSeconds, bal.MaxCachedClips,
             true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
             bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, maxConcurrentEncodes: 1);
-        var estHigh4Encodes = EstimatePreset(high with { MaxConcurrentEncodes = 4 });
-        var estHighGif = EstimatePreset(high, encodedBaseMb: 2.00);
+        var eager = high with { EagerEncodeClips = true };
+        var estEager = EstimatePreset(eager);
+        var estHigh4Encodes = EstimatePreset(eager with { MaxConcurrentEncodes = 4 });
+        var estHighGif = EstimatePreset(eager, encodedBaseMb: 2.00);
         var estHigh4kShots = EstimatePreset(high, shotW: 3840, shotQ: 0.95f);
         var estHighWhole16x9 = EstimatePreset(high, wholeLine: true, maxSecs: 10);
         var estHighWholeUltrawide = EstimatePreset(high, wholeLine: true, maxSecs: 10, aspect: 960.0 / 402.0);
         check(estBalEager.AnimationBufferMb < estBal.AnimationBufferMb
-              && estHigh4Encodes.AnimationBufferMb > estHigh.AnimationBufferMb
-              && estHighGif.AnimationBufferMb > estHigh.AnimationBufferMb
+              && estHigh4Encodes.AnimationBufferMb > estEager.AnimationBufferMb
+              && estHighGif.AnimationBufferMb > estEager.AnimationBufferMb
               && estHigh4kShots.LineCachesMb > estHigh.LineCachesMb
-              && estHighWhole16x9.AnimationBufferMb == 292 && estHighWhole16x9.TotalMb == 673
-              && estHighWholeUltrawide.AnimationBufferMb == 268 && estHighWholeUltrawide.LineCachesMb == 10 && estHighWholeUltrawide.TotalMb == 647,
+              && estHighWhole16x9.AnimationBufferMb == 119 && estHighWhole16x9.TotalMb == 507
+              && estHighWholeUltrawide.AnimationBufferMb == 113 && estHighWholeUltrawide.LineCachesMb == 10 && estHighWholeUltrawide.TotalMb == 499,
             $"memory estimator reflects eager-vs-on-demand, parallel encodes, format, screenshot size, whole-line and display aspect (whole16:9={estHighWhole16x9.AnimationBufferMb}/{estHighWhole16x9.TotalMb}, ultrawide={estHighWholeUltrawide.AnimationBufferMb}/{estHighWholeUltrawide.TotalMb})");
 
         var estZeroClips = PerformanceModel.Estimate(true, false, true, false, 45,
             captureGif: true, eagerEncodeClips: true, 720, 12, 3, maxCachedClips: 0,
             captureScreenshot: false, false, 0, false, 0, 0, 0, 0, maxConcurrentEncodes: 4, gifWholeLine: true, gifMaxSeconds: 10);
-        check(estZeroClips.AnimationBufferMb == 54 && estZeroClips.LineCachesMb == 0 && estZeroClips.LookupCachesMb == 0,
+        check(estZeroClips.AnimationBufferMb == 4 && estZeroClips.LineCachesMb == 0 && estZeroClips.LookupCachesMb == 0,
             "zero cached clips counts only the live rolling frame ring even in whole-line mode (no phantom in-flight, active-extra, or encoded clips)");
 
         check(Ffmpeg.ManagedPath(@"C:\cfg").EndsWith(@"bin\ffmpeg.exe", StringComparison.OrdinalIgnoreCase),
@@ -380,8 +403,8 @@ static class MediaChecks
             true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
             bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, bal.MaxConcurrentEncodes,
             gifWholeLine: false, gifMaxSeconds: 15);
-        var estWhole4 = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
-            true, eagerEncodeClips: false, bal.GifWidth, bal.GifFps, bal.GifSeconds, maxCachedClips: 4,
+        var estWhole8 = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
+            true, eagerEncodeClips: false, bal.GifWidth, bal.GifFps, bal.GifSeconds, maxCachedClips: 8,
             true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
             bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, bal.MaxConcurrentEncodes,
             gifWholeLine: true, gifMaxSeconds: 15);
@@ -390,9 +413,9 @@ static class MediaChecks
             true, true, bal.MaxCachedScreenshots, true, bal.MaxCachedReplayAudio,
             bal.LookupCacheSize, bal.SegmentCacheSize, bal.AudioCacheSize, bal.MaxConcurrentEncodes,
             gifWholeLine: true, gifMaxSeconds: 15);
-        check(estWhole4.AnimationBufferMb > estFixed.AnimationBufferMb
-              && estWhole20.AnimationBufferMb == estWhole4.AnimationBufferMb,
-            $"PerformanceModel.Estimate accounts for whole-line RAM and raw cache byte ceiling (fixed={estFixed.AnimationBufferMb} MB, whole4={estWhole4.AnimationBufferMb} MB, whole20={estWhole20.AnimationBufferMb} MB)");
+        check(estWhole8.AnimationBufferMb > estFixed.AnimationBufferMb
+              && estWhole20.AnimationBufferMb == estWhole8.AnimationBufferMb,
+            $"PerformanceModel.Estimate accounts for whole-line RAM and raw cache byte ceiling (fixed={estFixed.AnimationBufferMb} MB, whole8={estWhole8.AnimationBufferMb} MB, whole20={estWhole20.AnimationBufferMb} MB)");
 
         // 7. Pooled GifFrame ref-counting returns buffers to FrameBufferPool on thinning, snapshot release, and finalization.
         var pool = new FrameBufferPool(maxBuffers: 8);

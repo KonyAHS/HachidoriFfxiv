@@ -31,7 +31,7 @@ public sealed class LocalEngine(NativeEngine native, Func<KanjiFurigana>? furiga
     private Dictionary<string, Dictionary<string, JsonObject>>? tagBanks;
 
     public NativeVersion Version => native.Version;
-    public long Generation { get; private set; }
+    public long Generation { get; private set; } = DictionaryGeneration.FirstLocal;
     public int DictionaryCount { get; private set; }
     public IReadOnlyList<LocalDictionary> Loaded { get; private set; } = [];
     public IReadOnlyList<(LocalDictionary Dictionary, string Error)> Failures { get; private set; } = [];
@@ -90,6 +90,12 @@ public sealed class LocalEngine(NativeEngine native, Func<KanjiFurigana>? furiga
             throw new OfflineEngineException("hdw_lookup returned a malformed lookup response");
         WithoutKanjiWordFrequencies(results);
         WithoutPersonalDictionary(results, options);
+        if (JsonUtil.TryDouble(message["firstResults"], out var first) && first >= 1 && first == Math.Truncate(first) && results.Count > first)
+        {
+            // The reader draws these at once and asks for the rest of the same lookup next.
+            while (results.Count > first) results.RemoveAt(results.Count - 1);
+            reply["partial"] = true;
+        }
         WithDefinitionTags(results);
         WithFurigana(results);
         reply["generation"] = generation;

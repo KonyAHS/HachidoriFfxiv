@@ -16,6 +16,9 @@
 | **Built-in or Offline dictionaries not answering** | Check **Setup → Connection Doctor** and **Connection** for warnings. In **Built-in Dictionaries** mode, ensure at least one dictionary is imported and enabled; in **Hachidori Browser Extension** mode, open Chrome with Hachidori once and click **Sync Now**. |
 | **Yomitan settings import fails ("too large")** | Export Settings JSON from **Yomitan → Settings → Backup → Export Settings** (not a Dictionary Collection database dump). Import dictionary `.zip` files separately via **Import Yomitan `.zip`…**. |
 | **High RAM or CPU spikes during cutscenes** | Open `/hachidori` → **Performance**, choose **Balanced** (uses on-demand clip encoding) or **Low / Steam Deck**, or click **Clear All Caches Now**. |
+| **An API key is empty after moving to another PC** | Translation, AnkiConnect and Jiten keys are encrypted for your Windows account, so a copied config cannot be read elsewhere. Enter the key again. The same applies after going back to a plugin version from before this change. |
+| **A pronunciation source stays silent in WebView2 popups** | The popup may only load audio from sources that are enabled in Hachidori's audio settings. Check that the source is enabled there; `/hachidori logs` lists blocked addresses. |
+| **Voice cards miss sound effects** | **Voice source: Game files** contains only the voice and the music. Choose **Live recording** in **Mining → Card Media → Show advanced**. |
 | **Controller still moves the game** | Enable **"Enable plugin gamepad input"** in Dalamud settings. |
 | **GSM not connecting** | Check the **GSM** tab for a port-in-use warning and pick another port (`6677`, `2333`, `9001`, or custom). |
 | **Old development build** | Disable any old local dev copy before installing the release build. `/hoshi` stays available as an alias and `Hoshidori.json` migrates automatically when possible. |

@@ -6,6 +6,10 @@ using System.Text.Json.Nodes;
 using HachidoriFfxiv.Hachidori;
 using HachidoriFfxiv.Media;
 using HachidoriFfxiv.WebView;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
 
 /// <summary>
@@ -205,9 +209,10 @@ internal static class WebViewChecks
               && submitReply["type"]?.ToString() == "hd_anki_submit_result"
               && submitReply["requestId"]?.ToString() == "submit-1"
               && backend.SubmittedScreenshot?.Token == token
-              && backend.AttachedNoteId == 12345
-              && backend.RecordedMinedNoteId == 12345,
+              && backend.RecordedMinedNoteId == 12345
+              && await Eventually(() => backend.AttachedNoteId == 12345),
             "bridge attaches FFXIV screenshot, runs post-mine media hook, and records immersion stats on Anki submit");
+        await CheckBackgroundMiningAsync(check, bridge, backend);
 
         // NormalizeLookupContext joins single FFXIV line wraps, turns paragraph breaks into spaces, and remaps offsets.
         var wrappedRaw = "  待て、ラウバーン局長！\nだが、思\n案の末に殺めたこともまた事実！  ";
@@ -268,7 +273,7 @@ internal static class WebViewChecks
         });
         var enrichedDicts = (backend.SubmittedRequest?["term"]?["glossaries"] as JsonArray ?? [])
             .Select(g => g?["dictionary"]?.ToString() ?? string.Empty).ToArray();
-        check(backend.AttachedSentence == fullBox && backend.AttachedLineId == 4242L,
+        check(await Eventually(() => backend.AttachedSentence == fullBox && backend.AttachedLineId == 4242L),
             "the Anki media hook receives the full FFXIV text box and exact historical lineId");
         check(enrichedDicts.SequenceEqual(["FFXIV", "Jitendex"]),
             $"bridge restores remaining lookup dictionaries while keeping clicked Crystal section first ([{string.Join(", ", enrichedDicts)}])");
@@ -297,6 +302,61 @@ internal static class WebViewChecks
               && backend.SubmittedRequest?["matchOffset"]?.GetValue<int>() == 0,
             "bridge preserves definition sentence when mining from a nested popup");
         bridge.ClearActiveLookupContext();
+    }
+
+    private static async Task<bool> Eventually(Func<bool> condition, int seconds = 2)
+    {
+        for (var i = 0; i < seconds * 100 && !condition(); i++) await Task.Delay(10);
+        return condition();
+    }
+
+    /// <summary>The popup's answer must not wait for media, and what happens later has to reach the player.</summary>
+    private static async Task CheckBackgroundMiningAsync(Action<bool, string> check, HachidoriWebBridge bridge, MockBackend backend)
+    {
+        var notices = new ConcurrentQueue<string>();
+        bridge.OnMiningNotice = (message, _) => notices.Enqueue(message);
+        Task<JsonObject> Send(string type, JsonObject? request = null) =>
+            bridge.HandleRpcAsync(new JsonObject { ["target"] = "hachidori-anki", ["type"] = type, ["requestId"] = type, ["request"] = request });
+        JsonObject Card(string? token = null)
+        {
+            var card = new JsonObject { ["sentence"] = "冒険者さん。", ["term"] = new JsonObject { ["expression"] = "冒険者", ["reading"] = "ぼうけんしゃ" } };
+            if (token is not null) card["screenshot"] = new JsonObject { ["token"] = token, ["filename"] = "ffxiv-shot.jpg" };
+            return card;
+        }
+
+        var media = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.OnAttach = () => media.Task;
+        var saved = await Send("hd_anki_submit", Card()).WaitAsync(TimeSpan.FromSeconds(2));
+        var browse = Send("hd_anki_browse", new JsonObject { ["noteIds"] = new JsonArray(12345L) });
+        await Task.Delay(150);
+        var waited = !browse.IsCompleted && !backend.SentTypes.Contains("hd_anki_browse");
+        media.SetResult("Added: voice");
+        await browse.WaitAsync(TimeSpan.FromSeconds(5));
+        check(saved["state"]?.ToString() == "added" && waited && backend.SentTypes.Contains("hd_anki_browse") && notices.Contains("Added: voice"),
+            "a card is answered before its media is ready, opening it in Anki waits for the media, and the result is reported");
+
+        backend.OnAttach = () => throw new InvalidOperationException("no voice");
+        await Send("hd_anki_submit", Card());
+        check(await Eventually(() => notices.Any(n => n.StartsWith("Card saved without its media", StringComparison.Ordinal))),
+            "media that fails after the card was saved is reported");
+
+        backend.OnSubmit = () => throw new InvalidOperationException("Anki is closed");
+        var failed = await Send("hd_anki_submit", Card());
+        backend.OnSubmit = () => new JsonObject { ["ok"] = true, ["state"] = "duplicate", ["noteIds"] = new JsonArray(7L) };
+        await Send("hd_anki_submit", Card());
+        check(failed["ok"]?.GetValue<bool>() == false && notices.Contains("Card not saved: Anki is closed") && notices.Any(n => n.Contains("already in Anki", StringComparison.Ordinal)),
+            "a save that fails or finds a duplicate after the click is reported");
+        (backend.OnSubmit, backend.OnAttach) = (null, null);
+
+        var tokens = new List<string>();
+        for (var i = 0; i < 10; i++) tokens.Add((await Send("hd_anki_screenshot"))["token"]!.ToString());
+        await Send("hd_anki_submit", Card(tokens[^1]));
+        var newest = backend.SubmittedScreenshot?.Token;
+        await Send("hd_anki_submit", Card(tokens[0]));
+        check(newest == tokens[^1] && backend.SubmittedScreenshot?.Token is { } retaken && !tokens.Contains(retaken),
+            "unused screenshots are dropped after eight, and a card that lost its own takes a new one");
+        bridge.OnMiningNotice = null;
+        backend.ResetSubmit();
     }
 
     private static async Task CheckSmokeTestAndDomFallbackAsync(Action<bool, string> check)
@@ -330,6 +390,21 @@ internal static class WebViewChecks
                           }
                           popup.hidden = false;
                           popup.textContent = reply?.results?.[0]?.term?.expression || "テスト";
+                          const button = document.createElement("button");
+                          button.className = "gsm-hoshidicts-mine-button";
+                          button.dataset.state = "checking";
+                          popup.append(button);
+                          const states = [];
+                          const steps = ["mining", "ready", "mining", "added"];
+                          const step = () => {
+                            if (steps.length === 0) {
+                              chrome.runtime.sendMessage({ target: "hoshidicts-offscreen", type: "hd_kanji", character: states.join(",") });
+                              return;
+                            }
+                            button.dataset.state = steps.shift();
+                            requestAnimationFrame(() => { states.push(`${button.dataset.state}:${button.dataset.ffxivOptimistic === "true"}`); step(); });
+                          };
+                          step();
                         });
                         return true;
                       }
@@ -356,6 +431,9 @@ internal static class WebViewChecks
                     await Task.Delay(100);
                 check(ok && host.GetPopupRects().Any(rect => rect.Right > rect.Left && rect.Bottom > rect.Top),
                     "a bundle with renamed popup elements still exposes a hit-testable popup");
+                const string expected = "mining:false,ready:false,mining:true,added:false";
+                check(await Eventually(() => mockBackend.KanjiQueries.Contains(expected)),
+                    $"a checked mining button looks saved from the click until Anki answers ({mockBackend.KanjiQueries.LastOrDefault()})");
             }
 
             // 2. Broken upstream bundle (boots HDReaderReady cleanly, but renders no popup rects) triggers automatic rollback.
@@ -410,7 +488,7 @@ internal static class WebViewChecks
             {
                 var ok = await host.WaitUntilReadyAsync(TimeSpan.FromSeconds(25));
                 check(ok && host.LoadedVersion == "1.0.0" && rollbackBundles.ActiveVersion == "1.0.0" && host.SmokeTestPassed,
-                    $"WebView2 boot smoke test catches silent DOM breakage in v2.0.0 and rolls back to v1.0.0 (ok={ok}, loaded={host.LoadedVersion})");
+                    $"WebView2 boot smoke test catches silent DOM breakage in v2.0.0 and rolls back to v1.0.0 (ok={ok}, loaded={host.LoadedVersion}, error={host.LastError})");
             }
         }
         finally
@@ -499,7 +577,7 @@ internal static class WebViewChecks
                 ownerHwnd: 0,
                 headless: true,
                 initialWidth: 900,
-                initialHeight: 600);
+                initialHeight: 600) { SleepAfter = TimeSpan.FromSeconds(1.5) };
 
             var ready = await host.WaitUntilReadyAsync(TimeSpan.FromSeconds(20));
             check(ready, $"real WebView2 ({wvVersion}) boots unmodified Hachidori v{bundles.ActiveVersion} frontend{(ready ? "" : $" [error: {host.LastError}]")}");
@@ -676,6 +754,8 @@ internal static class WebViewChecks
             check(def is { Renderer: "default", Theme: "solarized-light", VisibleCount: > 0 } && def.BorderColor.Contains("255, 0, 128"),
                 $"WebView2 hot-swaps to Default/solarized-light + applies custom CSS (border={def?.BorderColor})");
 
+            await CheckPopupAudioSitesAsync(check, host, bridge, mockSnapshot);
+
             host.CloseAll();
             WebViewInspectResult? closed = null;
             for (var i = 0; i < 15; i++)
@@ -685,6 +765,11 @@ internal static class WebViewChecks
                 if (closed.VisibleCount == 0) break;
             }
             check(closed is { VisibleCount: 0 } && host.VisibleCount == 0, "CloseAll dismisses WebView2 popups and clears hit-test rects");
+
+            check(await Eventually(() => host.IsAsleep, 8), "the popup page is suspended when it has nothing to do");
+            host.ShowLookup("冒険者さん、お待たせしました！", 0, new Vector2(80, 60), new Vector2(140, 84), "FINAL FANTASY XIV", tokenLength: 3);
+            check(await Eventually(() => host.VisibleCount > 0, 3) && !host.IsAsleep && (await host.InspectAsync()).Text.Contains("冒険者"), "a lookup wakes the suspended page and shows its popup");
+            host.CloseAll();
 
             // Non-headless visibility + cross-thread click-through check:
             // Starts hidden (SW_HIDE) with visibleCount==0, shows only when a popup opens, stays click-through, hides on CloseAll.
@@ -745,6 +830,11 @@ internal static class WebViewChecks
         public long AttachedNoteId { get; private set; }
         public long RecordedMinedNoteId { get; private set; }
         public Func<IReadOnlyList<JsonObject>, CancellationToken, Task<JsonObject[]>>? OnPreflightBatch { get; set; }
+        public Func<Task<string?>>? OnAttach { get; set; }
+        public Func<JsonObject>? OnSubmit { get; set; }
+        public ConcurrentQueue<string> SentTypes { get; } = new();
+        public ConcurrentQueue<string> KanjiQueries { get; } = new();
+        private int screenshots;
 
         public void ResetSubmit()
         {
@@ -771,13 +861,14 @@ internal static class WebViewChecks
         public Task<ScreenshotMedia?> CaptureScreenshotAsync(long? lineId, string? sentence, CancellationToken ct)
         {
             LastScreenshotLineId = lineId;
-            return Task.FromResult<ScreenshotMedia?>(new ScreenshotMedia("tok-1", "ffxiv-shot.jpg", "AQID"));
+            return Task.FromResult<ScreenshotMedia?>(new ScreenshotMedia($"tok-{Interlocked.Increment(ref screenshots)}", "ffxiv-shot.jpg", "AQID"));
         }
 
         public Task<JsonObject> SubmitAnkiAsync(JsonObject request, ScreenshotMedia? screenshot, CancellationToken ct)
         {
             SubmittedRequest = (JsonObject)request.DeepClone();
             SubmittedScreenshot = screenshot;
+            if (OnSubmit is { } submit) return Task.FromResult(submit());
             return Task.FromResult(new JsonObject
             {
                 ["ok"] = true,
@@ -793,7 +884,7 @@ internal static class WebViewChecks
             AttachedNoteId = noteId;
             AttachedSentence = sentence;
             AttachedLineId = lineId;
-            return Task.FromResult<string?>("attached voice + AVIF");
+            return OnAttach?.Invoke() ?? Task.FromResult<string?>("attached voice + AVIF");
         }
 
         public void RecordLookup(JsonObject lookupReply) { }
@@ -803,6 +894,8 @@ internal static class WebViewChecks
 
         public Task<JsonObject> SendRuntimeMessageAsync(string target, string type, JsonObject message, CancellationToken ct)
         {
+            SentTypes.Enqueue(type);
+            if (type == "hd_kanji") KanjiQueries.Enqueue(message["character"]?.ToString() ?? string.Empty);
             if (type == "hd_lookup")
             {
                 var query = message["text"]?.ToString() ?? string.Empty;
@@ -871,6 +964,40 @@ internal static class WebViewChecks
                 return Task.FromResult(new JsonObject { ["ok"] = true, ["descriptor"] = new JsonObject { ["generation"] = "g1", ["revision"] = 1 }, ["statistics"] = new JsonObject { ["term"] = "冒険者", ["reading"] = "ぼうけんしゃ", ["lookupCount"] = 4 } });
             return Task.FromResult(new JsonObject { ["ok"] = true });
         }
+    }
+
+    /// <summary>Pronunciation from a source set up in Hachidori plays, also when it redirects; any other site is out of reach for the page.</summary>
+    private static async Task CheckPopupAudioSitesAsync(Action<bool, string> check, WebViewPopupHost host, HachidoriWebBridge bridge, JsonObject snapshot)
+    {
+        var (asked, served) = (0, 0);
+        async Task<WebApplication> Serve(Func<HttpContext, Task> answer)
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            var app = builder.Build();
+            app.Run(ctx => { ctx.Response.Headers.AccessControlAllowOrigin = "*"; return answer(ctx); });
+            await app.StartAsync();
+            return app;
+        }
+        var wav = new byte[44 + 3200];
+        "RIFF"u8.CopyTo(wav); BitConverter.TryWriteBytes(wav.AsSpan(4), wav.Length - 8); "WAVEfmt "u8.CopyTo(wav.AsSpan(8)); BitConverter.TryWriteBytes(wav.AsSpan(16), 16);
+        BitConverter.TryWriteBytes(wav.AsSpan(20), (short)1); BitConverter.TryWriteBytes(wav.AsSpan(22), (short)1); BitConverter.TryWriteBytes(wav.AsSpan(24), 16000); BitConverter.TryWriteBytes(wav.AsSpan(28), 32000);
+        BitConverter.TryWriteBytes(wav.AsSpan(32), (short)2); BitConverter.TryWriteBytes(wav.AsSpan(34), (short)16); "data"u8.CopyTo(wav.AsSpan(36)); BitConverter.TryWriteBytes(wav.AsSpan(40), wav.Length - 44);
+        await using var recordings = await Serve(ctx => { Interlocked.Increment(ref served); ctx.Response.ContentType = "audio/wav"; return ctx.Response.Body.WriteAsync(wav).AsTask(); });
+        await using var source = await Serve(ctx => { Interlocked.Increment(ref asked); ctx.Response.Redirect($"{recordings.Urls.First()}/word.wav"); return Task.CompletedTask; });
+
+        snapshot["options"]!["audioSources"] = new JsonArray(new JsonObject { ["id"] = "server", ["type"] = "custom", ["enabled"] = true, ["url"] = $"{source.Urls.First()}/?term={{term}}&reading={{reading}}", ["voice"] = "" });
+        host.PushStorageUpdate(bridge.BuildProjectedSnapshot(), 0f, npcPicturesAvailable: true);
+        await Task.Delay(250);
+        bridge.Network.Use(new JsonObject());
+        host.SendCommand("playAudio");
+        await Task.Delay(700);
+        var blocked = asked;
+        bridge.BuildProjectedSnapshot();
+        host.SendCommand("playAudio");
+        var played = await Eventually(() => Volatile.Read(ref served) > 0, 5);
+        check(blocked == 0 && played && asked > 0, $"the popup page reaches the audio sources set up in Hachidori and no other site (blocked first={blocked == 0}, asked={asked}, recordings={served})");
     }
 
     private static void WriteMinimalBundle(string dir, string version, string[] themeSlugs)

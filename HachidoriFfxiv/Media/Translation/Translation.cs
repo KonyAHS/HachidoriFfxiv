@@ -1,3 +1,4 @@
+
 namespace HachidoriFfxiv.Media;
 
 public enum TranslationProvider { Gemini, Groq, OpenAI, Ollama, LmStudio, Zai, DeepL, Codex, ClaudeCode }
@@ -7,7 +8,7 @@ public sealed class AiProviderSettings
 {
     public string Model { get; set; } = string.Empty;
     public string BackupModel { get; set; } = string.Empty;
-    public string ApiKey { get; set; } = string.Empty;
+    [Newtonsoft.Json.JsonConverter(typeof(SecretJsonConverter))] public string ApiKey { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
     public string ReasoningEffort { get; set; } = string.Empty;
 }
@@ -133,13 +134,15 @@ public sealed partial class Translator(Configuration config) : IDisposable
         return JsonNode.Parse(text);
     }
 
-    private Task<string> CodexAsync(string model, string prompt, CancellationToken ct)
+    private async Task<string> CodexAsync(string model, string prompt, CancellationToken ct)
     {
         const string answerFile = "answer.txt";
-        List<string> args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never", "-o", answerFile];
+        var exe = Cli("codex", config.CodexPath);
+        List<string> args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never", .. await CodexLockdown.OptionsAsync(exe, ct).ConfigureAwait(false), "-o", answerFile];
         if (ValidateCliModel(model) is { Length: > 0 } m) { args.Add("-m"); args.Add(m); }
         args.Add("-");
-        return RunCliAsync(Cli("codex", config.CodexPath), args, prompt, answerFile, ct);
+        try { return await RunCliAsync(exe, args, prompt, answerFile, ct).ConfigureAwait(false); }
+        catch (InvalidOperationException) { CodexLockdown.Forget(exe); throw; }
     }
 
     private Task<string> ClaudeAsync(string model, string prompt, CancellationToken ct)

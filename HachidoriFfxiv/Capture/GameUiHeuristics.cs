@@ -4,10 +4,37 @@ internal readonly record struct TalkTextNodeCandidate(
     int Index, uint NodeId, float X, float Y, ushort Width, ushort Height,
     bool Visible, bool MultiLine, bool WordWrap, bool HasText);
 
+internal readonly record struct AddonVisibilitySnapshot(
+    bool IsShowState,
+    bool IsHideState,
+    ushort VisibilityFlags,
+    byte Alpha,
+    byte UiFlagsHideCount,
+    int NodeListCount,
+    bool RootVisible,
+    bool IgnoreUiDisplayMode);
+
 /// <summary>Pure, ClientStructs-free UI classification and node-selection heuristics.</summary>
 internal static class GameUiHeuristics
 {
     internal const uint TooltipDepthLayer = 9;
+
+    /// <summary>
+    /// Determines whether an FFXIV UI addon is actually visible on screen.
+    /// <c>AtkUnitBase.IsVisible</c> only tests <c>VisibilityState.Show</c> and stays true when an element
+    /// is hidden in HUD Layout (<c>VisibilityFlags</c> bit 0), hidden by the game (<c>VisibilityFlags</c> bit 2),
+    /// hidden behind a modal (<c>VisibilityState.Hide</c>), faded out (<c>Alpha == 0</c>), hidden via
+    /// <c>UiFlags</c>, stripped of draw nodes (<c>NodeListCount == 0</c>), or hidden by Toggle UI Display Mode.
+    /// </summary>
+    internal static bool IsAddonEffectivelyVisible(in AddonVisibilitySnapshot state, bool gameUiHidden) =>
+        state.IsShowState
+        && !state.IsHideState
+        && state.VisibilityFlags == 0
+        && state.Alpha != 0
+        && state.UiFlagsHideCount == 0
+        && state.NodeListCount > 0
+        && state.RootVisible
+        && (!gameUiHidden || state.IgnoreUiDisplayMode);
 
     internal static (int SpeakerIndex, int BodyIndex) SelectTalkNodeIndices(ReadOnlySpan<TalkTextNodeCandidate> candidates)
     {
@@ -75,8 +102,10 @@ internal static class GameUiHeuristics
     private static readonly HashSet<string> HudAddonNames = new(StringComparer.Ordinal)
     {
         "ScenarioTree", "_ToDoList", "_NaviMap", "_Exp", "_ParameterWidget", "_MainCommand", "_Money", "_BagWidget",
-        "_Status", "_StatusCustom0", "_StatusCustom1", "_StatusCustom2", "_StatusCustom3", "ServerInfo", "MiniMap",
+        "_Status", "_StatusCustom0", "_StatusCustom1", "_StatusCustom2", "_StatusCustom3", "_DTR", "ServerInfo", "MiniMap",
         "_LocationTitle", "_ActionBar", "_ActionCross", "_ActionDoubleCrossL", "_ActionDoubleCrossR",
+        "_ActionContents", "_ActionContents2", "_PetHotBar", "_CastBar", "_Notification", "Notification",
+        "_HudLayout", "HudLayout", "_FlyText", "_PopUpText", "_ScreenText",
         "ChatLog", "ChatLogPanel_0", "ChatLogPanel_1", "ChatLogPanel_2", "ChatLogPanel_3", "NowLoading", "FadeBack", "FadeMiddle", "EventFade",
         "NamePlate", "_TargetInfo", "_TargetInfoMainTarget", "_TargetInfoBuffDebuff", "_TargetInfoCastBar", "_FocusTargetInfo",
         "_PartyList", "_AllianceList1", "_AllianceList2", "_LimitBreak", "_EnemyList", "JobHud*",

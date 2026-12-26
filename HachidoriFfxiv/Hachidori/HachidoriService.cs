@@ -14,11 +14,12 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
     private IOfflineDictionaryBackend? local;
     private IOfflineAnkiMiner? offlineAnki;
     private string? lastCacheKey;
+    private long localRetryAt;
 
     public HachidoriService(Configuration config)
     {
         this.config = config;
-        cache = new(() => Math.Clamp(config.LookupCacheSize, 0, 2048), StringComparer.Ordinal, static t => !t.IsFaulted && !t.IsCanceled);
+        cache = new(() => Math.Clamp(config.LookupCacheSize, 0, PerformanceModel.MaxLookupCache), StringComparer.Ordinal, static t => !t.IsFaulted && !t.IsCanceled);
         segmentCache = new(() => Math.Clamp(config.SegmentCacheSize, 0, 512), StringComparer.Ordinal, static t => !t.IsFaulted && !t.IsCanceled);
         audioCache = new(() => Math.Clamp(config.AudioCacheSize, 0, 256), StringComparer.Ordinal, static t => !t.IsFaulted && !t.IsCanceled && !(t.IsCompletedSuccessfully && t.Result is null));
         Link = new HachidoriLink(() => new UriBuilder("ws", config.RelayHost, config.RelayPort, "/link").Uri, ex => DiagnosticLog.Fault("relay", ex, "Dropped a sharing frame"));
@@ -53,6 +54,28 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
 
     public IDictionaryBackend Backend => (config.DictionarySource == DictionarySource.BuiltIn || !Link.Connected) && local is { Ready: true } ? local : live;
     public bool UsingOffline => !Backend.IsLive;
+
+    /// <summary>
+    /// While Hachidori is linked, dictionary reads still come from the synced copy when it holds the same dictionaries:
+    /// that skips the relay and the browser. Settings, statistics, audio and cards stay with the host.
+    /// </summary>
+    public bool ReadsLocally => config.PreferLocalDictionaries && Environment.TickCount64 >= Interlocked.Read(ref localRetryAt)
+        && local is { Ready: true } copy && !UsingOffline && copy.Mirrors(Link.Snapshot, Link.HostVersion);
+
+    public void DistrustLocal(Exception ex)
+    {
+        Interlocked.Exchange(ref localRetryAt, Environment.TickCount64 + 60_000);
+        DiagnosticLog.Write("offline", $"Reading the local dictionary copy failed ({ex.Message}); lookups go through the link for a minute.", DiagLevel.Warn);
+    }
+
+    public Task<JsonObject> ForHostAsync(JsonObject request, CancellationToken ct = default) => live.ForHostAsync(request, ct);
+
+    private async Task<T> ReadAsync<T>(Func<IDictionaryBackend, Task<T>> read)
+    {
+        if (!ReadsLocally || local is not { } copy) return await read(Backend).ConfigureAwait(false);
+        try { return await read(copy).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { DistrustLocal(ex); return await read(Backend).ConfigureAwait(false); }
+    }
     public JsonObject Snapshot => !UsingOffline && Link.Connected ? Link.Snapshot : local?.SavedSnapshot ?? Link.Snapshot;
     public JsonObject Options => Snapshot["options"] as JsonObject ?? new JsonObject();
     public string? AnkiApiKey => NullIfBlank(JsonUtil.Str((Options["anki"] as JsonObject)?["apiKey"])?.Trim());
@@ -101,22 +124,25 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         return created;
     }
 
-    public Task<IReadOnlyList<WordSpan>> SegmentAsync(string text) =>
+    public Task<IReadOnlyList<WordSpan>> SegmentAsync(string text) => text.IndexOfAny(['\r', '\n']) < 0 ? SegmentUnwrappedAsync(text)
+        : GetOrCreateCached(segmentCache, $"wrapped|{config.ScanLength}|{config.UsePersonalDictionary}|{text}", () => SegmentWrappedAsync(text));
+
+    private Task<IReadOnlyList<WordSpan>> SegmentUnwrappedAsync(string text) =>
         GetOrCreateCached(segmentCache, $"{config.ScanLength}|{config.UsePersonalDictionary}|{text}", () =>
         {
-            var backend = Backend;
             var personal = config.UsePersonalDictionary && OptionBool("personalDictionaryEnabled", true);
-            return TrackAsync("segment", async () =>
-            {
-                if (text.IndexOfAny(['\r', '\n']) < 0)
-                    return await backend.SegmentAsync(HachidoriPayloads.Segment(text, config.ScanLength, personal), text).ConfigureAwait(false);
-                var (collapsed, toSource) = CollapseSingleWraps(text, '\n');
-                var raw = await backend.SegmentAsync(HachidoriPayloads.Segment(collapsed, config.ScanLength, personal), collapsed).ConfigureAwait(false);
-                var mapped = new List<WordSpan>(raw.Count);
-                foreach (var s in raw) if (s.Start >= 0 && s.End <= collapsed.Length && s.Length >= 1) mapped.Add(new(toSource[s.Start], toSource[s.End - 1] + 1 - toSource[s.Start]));
-                return (IReadOnlyList<WordSpan>)mapped;
-            }, (res, ms) => DiagnosticLog.Write("segment", $"characters={text.Length}, words={res.Count}, backend={backend.Name}", DiagLevel.Debug, ms: Math.Round(ms, 1)));
+            return TrackAsync("segment", () => ReadAsync(b => b.SegmentAsync(HachidoriPayloads.Segment(text, config.ScanLength, personal), text)), (res, ms) => DiagnosticLog.Write("segment", $"characters={text.Length}, words={res.Count}, local={UsingOffline || ReadsLocally}", DiagLevel.Debug, ms: Math.Round(ms, 1)));
         });
+
+    /// <summary>The same line wraps differently in each window, so every layout shares the words of the unwrapped line.</summary>
+    private async Task<IReadOnlyList<WordSpan>> SegmentWrappedAsync(string text)
+    {
+        var (collapsed, toSource) = CollapseSingleWraps(text, '\n');
+        var words = await SegmentUnwrappedAsync(collapsed).ConfigureAwait(false);
+        var mapped = new List<WordSpan>(words.Count);
+        foreach (var s in words) if (s.Start >= 0 && s.End <= collapsed.Length && s.Length >= 1) mapped.Add(new(toSource[s.Start], toSource[s.End - 1] + 1 - toSource[s.Start]));
+        return mapped;
+    }
 
     /// <summary>Strips single line wraps while keeping paragraph breaks (\n\n) as <paramref name="paragraphSeparator"/>, returning collapsed text and a char-to-source index map.</summary>
     internal static (string Collapsed, int[] ToSource) CollapseSingleWraps(string text, char paragraphSeparator)
@@ -144,7 +170,7 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
 
     public Task<byte[]?> GetImageAsync(string dictionary, string path, long generation, CancellationToken ct)
     {
-        var backend = Backend;
+        var backend = DictionaryGeneration.IsLocal(generation) && local is { Ready: true } copy ? copy : Backend;
         return TrackAsync("image.fetch", () => backend.MediaAsync(dictionary, path, generation, ct),
             (b, ms) => DiagnosticLog.Write("image", $"generation={generation}, bytes={b?.Length ?? 0}, backend={backend.Name}", DiagLevel.Debug, ms: Math.Round(ms, 1)), b => b?.Length ?? 0);
     }
@@ -164,11 +190,11 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
 
     public Task<LookupReply> LookupAsync(string text) =>
         GetOrCreateCached(cache, $"t\u0001{config.ScanLength}\u0001{config.MaxResults}\u0001{config.UsePersonalDictionary}\u0001{text}",
-            () => TrackAsync("lookup.term", () => Backend.LookupAsync(HachidoriPayloads.Lookup(text, config.MaxResults, config.ScanLength,
-                HachidoriPayloads.LookupOptions(config.UsePersonalDictionary && OptionBool("personalDictionaryEnabled", true), Options)))));
+            () => TrackAsync("lookup.term", () => ReadAsync(b => b.LookupAsync(HachidoriPayloads.Lookup(text, config.MaxResults, config.ScanLength,
+                HachidoriPayloads.LookupOptions(config.UsePersonalDictionary && OptionBool("personalDictionaryEnabled", true), Options))))));
 
     public Task<LookupReply> KanjiAsync(string character) =>
-        GetOrCreateCached(cache, $"k\u0001{character}", () => TrackAsync("lookup.kanji", () => Backend.KanjiAsync(character)));
+        GetOrCreateCached(cache, $"k\u0001{character}", () => TrackAsync("lookup.kanji", () => ReadAsync(b => b.KanjiAsync(character))));
 
     public Task<int?> LookupStatsAsync(string term, string reading, bool record) => Backend.LookupStatsAsync(term, reading, record);
     public bool UseOfflineAnki => (UsingOffline || config.StandaloneAnki.PreferStandalone) && offlineAnki is not null;
@@ -215,7 +241,7 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         if (IsLocalRelayHost && offlineAnki is not null && await offlineAnki.TryLivePreflightManyAsync(requests, ct).ConfigureAwait(false) is { } fast) return fast;
         return await Task.WhenAll(requests.Select(async req =>
         {
-            try { return AnkiDecision.FromJson(await Link.RequestAsync(AnkiTarget, "hd_anki_preflight", new() { ["request"] = req.DeepClone() }, ct).ConfigureAwait(false)); }
+            try { return AnkiDecision.FromJson(await Link.RequestAsync(AnkiTarget, "hd_anki_preflight", new() { ["request"] = (await ForHostAsync(req, ct).ConfigureAwait(false)).DeepClone() }, ct).ConfigureAwait(false)); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex) { return new AnkiDecision { State = "error", CanAdd = false, Error = ex.Message }; }
         })).ConfigureAwait(false);
@@ -229,7 +255,7 @@ public sealed class HachidoriService : IDisposable, INpcPictureHost
         {
             var decision = route == "offline"
                 ? await offlineAnki!.SubmitAsync(request, screenshot).ConfigureAwait(false)
-                : AnkiDecision.FromJson(await Link.RequestAsync(AnkiTarget, "hd_anki_submit", HachidoriPayloads.Submit(request, screenshot)).ConfigureAwait(false));
+                : AnkiDecision.FromJson(await Link.RequestAsync(AnkiTarget, "hd_anki_submit", HachidoriPayloads.Submit(await ForHostAsync(request).ConfigureAwait(false), screenshot)).ConfigureAwait(false));
             var elapsed = PerfTelemetry.ElapsedMs(started);
             PerfTelemetry.RecordOp("anki.submit", elapsed, ok: decision.Error is null);
             DiagnosticLog.Write("anki", $"Submit finished: state={decision.State}, notes={decision.NoteIds.Length}, error={decision.Error ?? "none"}", decision.Error is null ? DiagLevel.Info : DiagLevel.Warn, op, Math.Round(elapsed, 1));

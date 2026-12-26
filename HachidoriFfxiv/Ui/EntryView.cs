@@ -57,6 +57,9 @@ public sealed class EntryView
     public bool Revealed { get; set; }
     public AnkiState Anki { get; set; } = AnkiState.Unknown;
     public string? AnkiMessage { get; set; }
+
+    /// <summary>The card already shows as added while Anki is still writing the note.</summary>
+    public bool Saving { get; set; }
     public AnkiDecision? Decision { get; set; }
     public JsonObject? MiningRequest { get; set; }
     public float TopY { get; set; }
@@ -177,6 +180,7 @@ public sealed class EntryView
             AnkiState.Ready => (FontAwesomeIcon.Plus, "Add to Anki with your Hachidori Template", true),
             AnkiState.Duplicate => (FontAwesomeIcon.Search, "Already in Anki: view the note (Shift-click to add anyway)", true),
             AnkiState.Busy => (FontAwesomeIcon.Spinner, "Saving to Anki…", false),
+            AnkiState.Added when Saving => (FontAwesomeIcon.Check, "Saved — finishing in Anki", false),
             AnkiState.Added => (FontAwesomeIcon.Check, "Added: view the note in Anki", true),
             _ => (FontAwesomeIcon.ExclamationTriangle, AnkiMessage ?? "Anki is unavailable", true),
         };
