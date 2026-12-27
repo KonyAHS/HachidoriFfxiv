@@ -4,27 +4,28 @@ All notable changes to **Hachidori for FFXIV** are documented in this file.
 
 > **Release policy:** Every release MUST have a `## v<version>` section below with bullet-point feature descriptions. Both `./build.ps1 -Verify` and the GitHub Actions release workflow enforce this and refuse to publish releases without feature notes.
 
-## Unreleased
+## v2.6.0
 
-Cards save at once, voice comes from the game's own files, and the plugin needs far less memory.
+Cards save at once, voice comes straight from the game's sound files, popups sleep when idle, and a security hardening sweep locks down keys, downloads, WebView2, and CLI translation.
 
 ### Mining & Media
-- **Cards save immediately:** The card button reacts at once and the card is saved with its text. Voice, screenshot, clip and translation are added in the background.
-- **Voice from the game files:** Voiced lines and their music are read from FFXIV's own sound files instead of being recorded. **Voice source → Live recording** brings back recording, which includes sound effects.
-- **Lighter clips:** The screen is filmed only around dialogue, and frames are kept as JPEGs.
-- **Optional official translation:** **Prefer the game's official translation** uses the published English, German or French text for story lines. It is off by default; AI translation stays the default.
+- **Cards save immediately:** The card button reacts at once and the card is saved with its text, while voice, screenshot, animated clip, and translation attach in the background.
+- **Voice from the game files:** Voiced lines and their music are read directly from FFXIV's own `.scd` sound files by default instead of running a continuous live audio buffer. **Voice source → Live recording** brings back live recording with sound effects.
+- **Lighter clips:** Dialogue-scoped screen capture films only around active dialogue and stores queued clip frames as JPEGs instead of raw bitmaps, drastically reducing RAM usage.
+- **Optional official translation:** **Prefer the game's official translation** uses FFXIV's published English, German, or French text for story lines (off by default; AI translation remains the default).
 
-### Lookups & Popups
-- **Faster lookups with Chrome linked:** Lookups use the offline copy while it matches Hachidori's dictionaries. The offline engine now follows Hachidori 0.6.0.
-- **Prepared story lines:** The next lines of a story scene are split into words before they appear.
-- **Popup sleeps when unused:** The WebView2 page is suspended after 20 seconds without a popup and wakes on the next lookup.
-- **New cache defaults:** Lookup caches are smaller, and the **High / Instant** preset encodes clips only when mining. Existing presets are updated once.
+### Lookups, Popups & Performance
+- **Faster lookups with Chrome linked:** Reads dictionaries from the synced offline copy whenever it matches Hachidori's dictionaries, and updates the bundled native engine (`hdw_native.dll`) to Hachidori 0.6.0.
+- **Prepared story lines:** Builds a compact game-text index (`story-text.bin`, ~5.2 MB) once per game patch and pre-splits upcoming cutscene lines into words before they appear.
+- **Popup sleeps when unused:** Suspends the WebView2 page after 20 seconds without a popup (~366 MB → ~22 MB) and wakes it on the next lookup, with live sleep status shown in `/hachidori` → **Performance**.
+- **Tighter cache defaults & updated estimates:** Smaller default lookup caches, on-demand clip encoding across all presets (including **High / Instant**), and updated performance figures in `docs/PERFORMANCE.md` calibrated from live sessions.
+- **Cleaner Settings layout:** Moved rarely changed tuning options into **Show advanced** so everyday tabs stay focused.
 
 ### Security
-- **Encrypted keys:** API keys for translation, AnkiConnect and Jiten are encrypted for your Windows account. Enter them again on another PC, or after going back to an older version.
-- **Checked downloads:** Automatic popup UI updates install only releases checked for this plugin version, and the managed FFmpeg is a fixed build. Both are verified by SHA-256.
-- **Popup page limited to known sites:** Themes and dictionary content can no longer contact other sites. Only the audio sources enabled in Hachidori are reachable.
-- **Codex without tools:** Translation through the Codex CLI can no longer read files or run commands. It ignores your own Codex configuration, so a blank model means Codex's default.
+- **Encrypted API keys:** Translation, AnkiConnect, and Jiten API keys are encrypted with Windows DPAPI for your local account. Re-enter them if you copy your config to another PC or downgrade to an older version.
+- **Checked downloads & pinned CI:** Automatic popup UI updates only install releases reviewed for this plugin version, managed FFmpeg uses a fixed build verified by SHA-256, and release workflows pin GitHub Actions by commit SHA.
+- **Restricted popup network access:** The WebView2 popup can only reach the local plugin bridge and audio sources enabled in Hachidori; themes and dictionary content cannot contact other sites.
+- **Locked-down Codex CLI translation:** Runs without shell, file, browser, or plugin tools and ignores custom local Codex configuration.
 
 ## v2.5.0
 
