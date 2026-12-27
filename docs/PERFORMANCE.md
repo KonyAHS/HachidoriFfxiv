@@ -2,7 +2,7 @@
 
 What Hachidori for FFXIV costs in memory, CPU, GPU, disk and network, and which settings change it. Use it to decide whether the plugin fits your machine, and which features to turn off if it doesn't.
 
-Figures come from the plugin's default settings and one Windows 11 session with WebView2 popups and offline mode on. Measured values are marked *measured*. The others are worked out from buffer sizes in the code. Your numbers will differ with resolution, settings and dictionaries.
+Figures come from the plugin's default settings and Windows 11 play sessions with WebView2 popups, offline mode, and 21 dictionaries (latest session: Hachidori 0.6.0 native engine, game-file voice, dialogue-scoped JPEG clip frames, and on-demand AVIF encoding). Measured values are marked *measured*. The others are worked out from buffer sizes in the code. Your numbers will differ with resolution, settings and dictionaries.
 
 ---
 
@@ -15,11 +15,11 @@ Figures come from the plugin's default settings and one Windows 11 session with 
 | Voice lines | None with **Voice source: Game files** (default); ~11 MB (2-minute buffer) with **Live recording** | Reads the line's sound file when you mine | **Sentence audio** includes game voice | Keep **Game files** |
 | Screenshots & voiced blur | One full-resolution copy of the game image in VRAM (continuous with **Voiced blur**; with **Animation** only around dialogue; screenshot-only uses one-shot captures) | One GPU copy per frame during those times | **Screenshot**, **Animation**, or **Voiced blur** on | Turn them off or use **Screenshot only** |
 | Animated clips | ~16 MB with the default 4 clips cached, as JPEG frames | Screen sampling 12×/s while a dialogue line is being filmed; FFmpeg runs only when mining (default) | **Visual capture** set to an animation format | Smaller, shorter, lower FPS, or **Screenshot only** |
-| Offline / Built-in dictionaries | Dictionary files mapped from disk, not copied into RAM | Only on lookups | Built-in mode, or whenever an up-to-date offline copy exists | — |
-| Story text index | ~5 MB once a story line needs it | Built once per game version in 2–4 s on a low-priority thread (*measured*) | A story line is on screen, or its voice or official translation is needed | Turn off **Prepare upcoming story lines** |
+| Offline / Built-in dictionaries | Dictionary files mapped from disk, not copied into RAM | Prewarms in background at startup (16–42 ms warm, *measured*); only touches pages on lookups | Built-in mode, or whenever an up-to-date offline copy exists | — |
+| Story text index | ~5.2 MB once a story line needs it (*measured*) | Built once per game version in ~2.7 s (376,868 lines, *measured*) on a low-priority thread; loads in <10 ms | A story line is on screen, or its voice or official translation is needed | Turn off **Prepare upcoming story lines** |
 | Immersion stats | Small | Saves every 15 s, off the game thread | Always | — |
 
-With everything on at default (**Balanced**) settings, expect up to **~48 MB at full caches** in the game process, plus **~300 MB in WebView2's own processes** while popups are in use (open `/hachidori` → **Performance** to see your live estimated ceiling scaled to your display aspect ratio and current cache usage). On Linux, Steam Deck and macOS the WebView2 part does not exist.
+With everything on at default (**Balanced**) settings, expect up to **~48 MB at full caches** in the game process, plus **~300 MB in WebView2's own processes** while popups are in use (dropping to **~22 MB** after 20 s without a popup, or **~70 MB** total while idle; open `/hachidori` → **Performance** to see your live estimated ceiling scaled to your display aspect ratio and current cache usage). On Linux, Steam Deck and macOS the WebView2 part does not exist.
 
 ---
 
@@ -38,9 +38,10 @@ Open `/hachidori` → **Performance → Performance Presets** to switch hardware
 | **Cached animated clips** | 2 | 4 | 20 |
 | **Parallel FFmpeg encodes** | 1 | 1 | 2 |
 | **History size** | 50 | 100 | 250 |
-| **Est. ceiling (In-Game / Total w/ WebView2, 16:9)** | **~15 MB / ~15 MB** | **~48 MB / ~348 MB** | **~174 MB / ~474 MB** |
+| **Est. ceiling (In-Game / Total w/ WebView2 active, 16:9)** | **~15 MB / ~15 MB** | **~48 MB / ~348 MB** | **~174 MB / ~474 MB** |
+| **Est. ceiling w/ WebView2 asleep (after 20 s idle, 16:9)** | **~15 MB** | **~70 MB** | **~196 MB** |
 
-Turn on **Show advanced** in **Performance** to tune any cache or buffer limit individually (setting a cache to `0` disables it), or click **Clear All Caches Now** to flush memory immediately.
+Ceilings assume default **Game files** voice (add +5 / +11 / +22 MB when **Live recording** is enabled). With **Whole-line animations** (10 s cap) on a 21:9 ultrawide (`960×402`), the **High / Instant** ceiling is **~177 MB** in-game (**~477 MB** active / **~199 MB** with WebView2 asleep). Turn on **Show advanced** in **Performance** to tune any cache or buffer limit individually (setting a cache to `0` disables it), or click **Clear All Caches Now** to flush memory immediately.
 
 ---
 
@@ -51,7 +52,7 @@ The plugin runs some work on every game frame. That work is kept small so it doe
 - **Dialogue capture** reads the dialogue, subtitle and battle talk windows each frame. It compares the raw bytes with the previous frame and only parses text when they differ, so a line on screen costs one byte comparison per frame.
 - **Hover lookups** only look at the game window directly under the mouse, not every window on screen. Controller mode and Freeze Frame scan more, but only while they are active.
 - **Slow work stays off the game thread.** Lookups, dictionary loading, audio cutting, clip encoding, AnkiConnect calls and stats saving all run in the background. A slow Chrome, Anki or disk delays the popup or card, not your frame.
-- **Mining does not wait for media.** The card button reacts at once and the card is saved with its text. Voice, screenshot, clip and translation are added to it in the background as each one is ready.
+- **Mining does not wait for media.** The card button reacts at once and the card is saved with its text. Voice, screenshot, clip and translation are added to it in the background as each one is ready. *Measured* across 10 cards in a live session (TTS + OST, whole-line `960×402` AVIF, AI translation): initial card save median **~278 ms** (163–378 ms typical; occasional 3.4–4.6 s spikes when the browser extension fetches online audio/media), and full background media attachment finishes in **~2.0 s median** (1.6–2.5 s) off the game thread.
 
 ---
 
@@ -85,24 +86,24 @@ The live recording buffer:
 
 The plugin films a few seconds of the screen when a dialogue line appears, so the line can become a short animated clip. It does not film between conversations.
 
-- Each frame is stored as a JPEG of about 0.3 bytes per pixel. At the default 720 px wide on a 16:9 screen, that is **~90 KB per frame**.
+- Each frame is stored as a JPEG of about 0.3 bytes per pixel. At the default 720 px wide on a 16:9 screen, that is **~85–90 KB per frame**.
 - Filming keeps the clip length plus one second. Defaults (3 s at 12 FPS) mean ~48 frames, **~4 MB**, dropped again once no line needs them.
 - High settings (1280 px, 24 FPS, 8 s) mean ~216 frames of ~270 KB, **~57 MB**, plus up to 96 MB of recent clips.
-- By default (**On-demand when mining**), recent lines (4 by default, configurable via **Cached animated clips**) keep their frames in RAM and FFmpeg only runs when you mine. The clip is added after the card is saved, so you do not wait for it. **Pre-encode every line** runs FFmpeg for every line, mined or not.
+- By default (**On-demand when mining**), recent lines (4 by default, configurable via **Cached animated clips**) keep their frames in RAM and FFmpeg only runs when you mine. The clip is added after the card is saved, so you do not wait for it. *Measured* across 9 whole-line `960×402` AVIF clips (75–142 frames at 12–14 FPS): **~428 ms median** (331–453 ms) to encode, **65–283 KB** output (**~153 KB** median). **Pre-encode every line** runs FFmpeg for every line, mined or not.
 
 ### Offline & built-in dictionaries
 
-Built-in and synced offline dictionaries are memory-mapped: Windows reads pages from disk when a lookup touches them, and can drop them under memory pressure. A large dictionary collection does not become an equal amount of RAM. Dictionaries load on the first local lookup, not at startup.
+Built-in and synced offline dictionaries are memory-mapped: Windows reads pages from disk when a lookup touches them, and can drop them under memory pressure. A large dictionary collection does not become an equal amount of RAM. Dictionaries prewarm on a background thread at startup so the first lookup has no cold stall (*measured* for 21 dictionaries: **16–42 ms** warm, ~1.0 s on a cold OS file cache).
 
-With Chrome linked, lookups are answered from the offline copy whenever it holds the same dictionaries as Hachidori (**Setup → Dictionary Source → Read dictionaries from the offline copy when it is up to date**). *Measured* time to split a line into words: 6 ms median from the offline copy, 29 ms through the browser. Settings, statistics, audio and cards still go through Hachidori.
+With Chrome linked, lookups are answered from the offline copy whenever it holds the same dictionaries as Hachidori (**Setup → Dictionary Source → Read dictionaries from the offline copy when it is up to date**). *Measured* time to split a line into words: **6 ms** median from the offline copy vs **29 ms** through the browser in controlled tests; in a live 21-dictionary session averaging ~39 characters per line, **~14 ms** median for short lines (≤25 chars) and **~29 ms** median overall locally (vs **~43 ms** median through the browser), while upcoming story lines are pre-split before they appear. Settings, statistics, audio and cards still go through Hachidori.
 
 ### Story text index
 
-Finds the game's own text row for a story line. It lets the plugin split the next few lines into words before they appear, find a line's voice file, and offer the official translation if you turn that on. The index (`story-text.bin`, ~5 MB) is built once per game version and loads in under 10 ms (*measured*).
+Finds the game's own text row for a story line. It lets the plugin split the next few lines into words before they appear, find a line's voice file, and offer the official translation if you turn that on. The index (`story-text.bin`, **5.2 MB**, 376,868 lines) is built once per game version in **~2.7 s** (*measured*) and loads in under **10 ms** (*measured*).
 
 ### Everything else
 
-Lookup results (64 by default), word segments (128), pronunciation audio (64), line screenshots (24), voice replays (24), and line history (100) are all capped and configurable under **Performance → Cache Sizes & Buffer Limits (Advanced)**. Stats keep capped lists (500 mined cards, 200 recent dialogue lines) and grow slowly with days played. *Measured:* 80 KB on disk. Together these stay in the low tens of MB.
+Lookup results (64 by default), word segments (128), pronunciation audio (64), line screenshots (24), voice replays (24), and line history (100) are all capped and configurable under **Performance → Cache Sizes & Buffer Limits (Advanced)**. Stats keep capped lists (500 mined cards, 200 recent dialogue lines) and grow slowly with days played. *Measured:* **~625 KB** on disk for `stats.json` (plus optional `history.csv` ~1.1 MB and SQLite ~2.8 MB after extended play). Together these stay in the low tens of MB.
 
 ---
 
@@ -128,13 +129,13 @@ Lookup results (64 by default), word segments (128), pronunciation audio (64), l
 
 | Item | Size | Notes |
 | --- | --- | --- |
-| Plugin + offline engine | ~6 MB | Plugin DLL plus `hdw_native.dll` |
-| Offline / Built-in dictionaries | Same as in Hachidori / Yomitan | *Measured:* 18 dictionaries ≈ 620 MB. Only changed dictionaries are downloaded on each sync. |
-| WebView2 data | ~140 MB (*measured*) | Browser cache and profile in the plugin config folder |
-| Hachidori Web bundle | ~5 MB | Cached copy of Hachidori's popup UI |
-| Story text index | ~5 MB (*measured*) | `story-text.bin`, rebuilt after each game patch |
-| Managed FFmpeg *(optional)* | ~130 MB | Only present if you click **Download FFmpeg** (`bin/ffmpeg.exe`); works on Windows and Wine/SteamOS |
-| Stats | Tens to hundreds of KB | Saved every 15 s when changed. Optional CSV/SQLite exports append as you read. |
+| Plugin + offline engine | ~8.4 MB (*measured*) | `HachidoriFfxiv.dll` (~2.9 MB), `hdw_native.dll` (~4.1 MB), and bundled audio/WebView2 libraries (~3.0 MB zipped) |
+| Offline / Built-in dictionaries | Same as in Hachidori / Yomitan | *Measured:* 21 dictionaries ≈ 766 MB (18 dictionaries ≈ 620 MB). Only changed dictionaries are downloaded on each sync. |
+| WebView2 data | ~71–140 MB (*measured*) | Browser cache and profile in the plugin config folder (~71 MB in the latest session) |
+| Hachidori Web bundle | ~4.5 MB per version (*measured*) | Cached copy of Hachidori's popup UI (~8.7 MB when keeping one previous version for rollback) |
+| Story text index | ~5.2 MB (*measured*) | `story-text.bin` (376,868 lines), rebuilt after each game patch |
+| Managed FFmpeg *(optional)* | ~130 MB (~115 MB download) | Only present if you click **Download FFmpeg** (`bin/ffmpeg.exe`); works on Windows and Wine/SteamOS |
+| Stats | Hundreds of KB to a few MB | *Measured:* `stats.json` ~625 KB (saved every 15 s when changed). Optional `history.csv` (~1.1 MB) and SQLite (~2.8 MB) exports append as you read. |
 
 All of it lives under `%AppData%\XIVLauncher\pluginConfigs\HachidoriFfxiv`. Screenshots, audio and clips are not saved there. They go straight to Anki through AnkiConnect. FFmpeg uses one short-lived temporary file per encode.
 

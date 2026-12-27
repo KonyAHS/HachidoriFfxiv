@@ -266,8 +266,8 @@ static class MediaChecks
                   captureGif: true, low.MaxConcurrentEncodes, low.GifWidth, low.GifFps, low.GifSeconds) == PerformancePreset.Custom,
             "modifying parallel encodes or enabling animations on Low detects as Custom");
 
-        static MemoryEstimate EstimatePreset(PerformancePresetValues v, bool webView2 = true, double encodedBaseMb = 0.10, int shotW = 1600, float shotQ = 0.85f, bool wholeLine = false, int maxSecs = 15, double? aspect = null) =>
-            PerformanceModel.Estimate(webView2, v.UseWebViewPopup, followTheme: true, recordVoiceLines: true, v.VoiceBufferSeconds,
+        static MemoryEstimate EstimatePreset(PerformancePresetValues v, bool webView2 = true, bool recordVoice = true, double encodedBaseMb = 0.10, int shotW = 1600, float shotQ = 0.85f, bool wholeLine = false, int maxSecs = 15, double? aspect = null) =>
+            PerformanceModel.Estimate(webView2, v.UseWebViewPopup, followTheme: true, recordVoiceLines: recordVoice, v.VoiceBufferSeconds,
                 v.CaptureGif, v.EagerEncodeClips, v.GifWidth, v.GifFps, v.GifSeconds, v.MaxCachedClips,
                 captureScreenshot: true, v.CacheLineScreenshots, v.MaxCachedScreenshots, v.CacheReplayAudio, v.MaxCachedReplayAudio,
                 v.LookupCacheSize, v.SegmentCacheSize, v.AudioCacheSize, v.MaxConcurrentEncodes, encodedBaseMb, shotW, shotQ, wholeLine, maxSecs, aspect);
@@ -281,6 +281,16 @@ static class MediaChecks
               && estLow.PluginProcessMb < estBal.PluginProcessMb && estBal.PluginProcessMb < estHigh.PluginProcessMb
               && estLow.TotalMb < estBal.TotalMb && estBal.TotalMb < estHigh.TotalMb,
             $"memory footprint estimates scale monotonically across Low < Balanced < High (low={estLow.TotalMb}, bal={estBal.TotalMb}, high={estHigh.TotalMb})");
+
+        var estLowGameVoice = EstimatePreset(low, recordVoice: false);
+        var estBalGameVoice = EstimatePreset(bal, recordVoice: false);
+        var estHighGameVoice = EstimatePreset(high, recordVoice: false);
+        var estHighGameVoiceUltrawide = EstimatePreset(high, recordVoice: false, wholeLine: true, maxSecs: 10, aspect: 960.0 / 402.0);
+        check(estLowGameVoice.PluginProcessMb == 15 && estLowGameVoice.TotalMb == 15
+              && estBalGameVoice.PluginProcessMb == 48 && estBalGameVoice.TotalMb == 348
+              && estHighGameVoice.PluginProcessMb == 174 && estHighGameVoice.TotalMb == 474
+              && estHighGameVoiceUltrawide.PluginProcessMb == 177 && estHighGameVoiceUltrawide.TotalMb == 477,
+            $"default game-file voice preset ceilings match documented numbers (low={estLowGameVoice.PluginProcessMb}/{estLowGameVoice.TotalMb}, bal={estBalGameVoice.PluginProcessMb}/{estBalGameVoice.TotalMb}, high={estHighGameVoice.PluginProcessMb}/{estHighGameVoice.TotalMb}, highUW={estHighGameVoiceUltrawide.PluginProcessMb}/{estHighGameVoiceUltrawide.TotalMb})");
 
         var estBalEager = PerformanceModel.Estimate(true, true, true, true, bal.VoiceBufferSeconds,
             true, eagerEncodeClips: true, bal.GifWidth, bal.GifFps, bal.GifSeconds, bal.MaxCachedClips,
